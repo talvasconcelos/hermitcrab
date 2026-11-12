@@ -148,6 +148,55 @@ def test_fact_provenance_round_trips_and_is_rendered(tmp_path) -> None:
     assert f"Corrects: {reloaded.id}" in context_output
 
 
+def test_correction_snapshots_the_prior_fact_and_restores_it_byte_for_byte(tmp_path) -> None:
+    store = MemoryStore(tmp_path)
+    target = store.write_fact("Alice lends books", "Alice lends books to Bob.")
+    original_bytes = target.file_path.read_bytes()
+
+    store.write_fact("Alice lends books", "Alice lends books to Carol.", corrects=target.id)
+
+    versions = store.list_versions(target.id)
+    assert len(versions) == 1
+    assert versions[0].read_bytes() == original_bytes
+    assert target.file_path.read_bytes() != original_bytes
+
+    restored = store.restore_version(target.id)
+
+    assert restored is not None
+    assert restored.id == target.id
+    assert restored.content == "Alice lends books to Bob."
+    assert target.file_path.read_bytes() == original_bytes
+
+
+def test_correction_leaves_neighbouring_facts_untouched(tmp_path) -> None:
+    store = MemoryStore(tmp_path)
+    target = store.write_fact("Alice lends books", "Alice lends books to Bob.")
+    reversed_fact = store.write_fact("Bob lends books", "Bob lends books to Alice.")
+    negated_fact = store.write_fact("Alice and coffee", "Alice does not like coffee.")
+    reversed_bytes = reversed_fact.file_path.read_bytes()
+    negated_bytes = negated_fact.file_path.read_bytes()
+
+    store.write_fact("Alice lends books", "Alice lends books to Carol.", corrects=target.id)
+
+    assert reversed_fact.file_path.read_bytes() == reversed_bytes
+    assert negated_fact.file_path.read_bytes() == negated_bytes
+    assert len(store.list_versions(target.id)) == 1
+    assert store.list_versions(reversed_fact.id) == []
+
+
+def test_restore_version_rejects_missing_snapshot(tmp_path) -> None:
+    store = MemoryStore(tmp_path)
+    fact = store.write_fact("Alice lends books", "Alice lends books to Bob.")
+
+    with pytest.raises(ValueError, match="No stored versions"):
+        store.restore_version(fact.id)
+
+    store.write_fact("Alice lends books", "Alice lends books to Carol.", corrects=fact.id)
+
+    with pytest.raises(ValueError, match="No stored version"):
+        store.restore_version(fact.id, "missing.md")
+
+
 def test_fact_confidence_is_clamped_on_write(tmp_path) -> None:
     store = MemoryStore(tmp_path)
     store.write_fact("Odd confidence", "An overconfident fact.", confidence=3.5)

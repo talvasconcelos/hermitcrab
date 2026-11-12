@@ -321,6 +321,10 @@ class MemoryStore:
             target = self._find_fact_correction_target(corrects.strip(), facts)
             if target is None:
                 raise ValueError(f"No fact matched correction target: {corrects!r}")
+            new_title = title.strip() or target.title
+            new_content = content.strip()
+            if new_title != target.title or new_content != target.content:
+                self._snapshot_fact_version(target)
             updates: dict[str, Any] = {"corrects": target.id}
             if tags is not None:
                 updates["tags"] = list(dict.fromkeys([*target.tags, *tags]))
@@ -333,8 +337,8 @@ class MemoryStore:
             updated = self.update_memory(
                 MemoryCategory.FACTS,
                 target.id,
-                title=title.strip() or target.title,
-                content=content.strip(),
+                title=new_title,
+                content=new_content,
                 **updates,
             )
             if updated is None:
@@ -358,6 +362,64 @@ class MemoryStore:
                 )
 
         return None
+
+    def _snapshot_fact_version(self, item: MemoryItem) -> Path:
+        """Copy a fact file into ``facts/versions/`` before it is overwritten."""
+        versions_dir = ensure_dir(self.category_dirs[MemoryCategory.FACTS] / "versions")
+        stamp = item.updated_at.strftime("%Y-%m-%dT%H-%M-%S")
+        snapshot_path = versions_dir / f"{item.id}-{stamp}.md"
+        counter = 2
+        while snapshot_path.exists():
+            snapshot_path = versions_dir / f"{item.id}-{stamp}-{counter}.md"
+            counter += 1
+        snapshot_path.write_bytes(item.file_path.read_bytes())
+        logger.info("Snapshotted fact version: {} -> {}", item.id, snapshot_path.name)
+        return snapshot_path
+
+    def list_versions(self, id: str) -> list[Path]:
+        """List stored version snapshots for a fact, newest first."""
+        versions_dir = self.category_dirs[MemoryCategory.FACTS] / "versions"
+        if not versions_dir.exists():
+            return []
+        return sorted(
+            (path for path in versions_dir.glob(f"{id}-*.md")),
+            key=lambda path: (path.stat().st_mtime, path.name),
+            reverse=True,
+        )
+
+    def restore_version(self, id: str, version: str | Path | None = None) -> MemoryItem | None:
+        """Restore a fact from a stored snapshot; ``version`` defaults to the newest.
+
+        Args:
+            id: Fact id.
+            version: Snapshot filename or path, as returned by ``list_versions``.
+
+        Returns:
+            The restored memory item.
+
+        Raises:
+            ValueError: If the fact or the requested snapshot does not exist.
+        """
+        versions = self.list_versions(id)
+        if not versions:
+            raise ValueError(f"No stored versions for fact: {id}")
+        if version is None:
+            snapshot_path = versions[0]
+        else:
+            name = Path(version).name
+            snapshot_path = next((path for path in versions if path.name == name), None)
+            if snapshot_path is None:
+                raise ValueError(f"No stored version {name!r} for fact: {id}")
+
+        items = self.read_memory(MemoryCategory.FACTS, id=id)
+        if not items:
+            raise ValueError(f"Fact not found: {id}")
+        item = items[0]
+        snapshot = snapshot_path.read_bytes()
+        item.file_path.write_bytes(snapshot)
+        restored = self._read_file(item.file_path)
+        logger.info("Restored fact version: {} <- {}", id, snapshot_path.name)
+        return restored
 
     def _slugify(self, text: str) -> str:
         """Convert text to a safe URL-friendly slug."""
