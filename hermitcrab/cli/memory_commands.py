@@ -125,7 +125,11 @@ def memory_forget(id: str = typer.Argument(..., help="Memory item id")):
 def memory_restore(id: str = typer.Argument(..., help="Forgotten memory item id")):
     """Bring a forgotten item back so the assistant can use it again."""
     store = build_memory_store()
-    restored = store.restore_memory(id)
+    try:
+        restored = store.restore_memory(id)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from exc
     if restored is None:
         console.print(f"[red]No forgotten item found: {id}[/red]")
         raise typer.Exit(1)
