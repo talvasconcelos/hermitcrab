@@ -33,6 +33,7 @@ from typing import Any
 import frontmatter
 from loguru import logger
 
+from hermitcrab.agent.audit import AuditTrail
 from hermitcrab.utils.helpers import ensure_dir, journal_day_wikilink
 
 
@@ -681,6 +682,14 @@ class MemoryStore:
             raise ValueError("Fact content cannot be empty")
         if not title.strip():
             raise ValueError("Fact title cannot be empty")
+
+        tombstone = self._forgotten_tombstone(content)
+        if tombstone is not None:
+            self._audit_forgotten_write_block(tombstone, title)
+            raise ValueError(
+                f"Content was forgotten (id={tombstone['id']}); "
+                f"run `hermitcrab memory restore {tombstone['id']}` to allow it again"
+            )
 
         existing = self._resolve_existing_fact(
             title=title,
@@ -1389,6 +1398,40 @@ class MemoryStore:
                 continue
             kept.append(line)
         ledger_path.write_text("".join(kept), encoding="utf-8")
+
+    def _read_forgotten_rows(self) -> list[dict[str, str]]:
+        """Read tombstone rows from the owner-editable forgotten ledger."""
+        ledger_path = self.forgotten_ledger_path()
+        if not ledger_path.exists():
+            return []
+        rows: list[dict[str, str]] = []
+        for line in ledger_path.read_text(encoding="utf-8").splitlines():
+            row = self._parse_forgotten_row(line)
+            if row is not None:
+                rows.append(row)
+        return rows
+
+    def _forgotten_tombstone(self, content: str) -> dict[str, str] | None:
+        """Return the tombstone whose fingerprint matches this content, if any."""
+        fingerprint = self._content_fingerprint(content)
+        facts_value = MemoryCategory.FACTS.value
+        for row in self._read_forgotten_rows():
+            if row["category"] == facts_value and row["fingerprint"] == fingerprint:
+                return row
+        return None
+
+    def _audit_forgotten_write_block(self, tombstone: dict[str, str], title: str) -> None:
+        """Record a refused write for content the owner asked to forget."""
+        try:
+            AuditTrail(self.workspace).record(
+                "memory.write_blocked_forgotten",
+                forgotten_id=tombstone["id"],
+                category=tombstone["category"],
+                fingerprint=tombstone["fingerprint"],
+                title=title,
+            )
+        except OSError as exc:
+            logger.warning("Failed to append audit event memory.write_blocked_forgotten: {}", exc)
 
     def restore_memory(
         self,

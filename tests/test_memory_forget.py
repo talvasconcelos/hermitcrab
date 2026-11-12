@@ -67,6 +67,52 @@ def test_forget_still_refuses_decisions_and_reflections(tmp_path) -> None:
         store.delete_memory(MemoryCategory.REFLECTIONS, reflection.id)
 
 
+def test_write_fact_refuses_forgotten_content_and_names_the_id(tmp_path) -> None:
+    store = MemoryStore(tmp_path)
+    fact = store.write_fact("Alice lends books", "Alice lends books to Bob.")
+    store.delete_memory(MemoryCategory.FACTS, fact.id)
+
+    with pytest.raises(ValueError, match=f"id={fact.id}"):
+        store.write_fact("Alice lends books", "Alice lends books to Bob.")
+
+    assert store.read_memory(MemoryCategory.FACTS) == []
+    audit = (tmp_path / "logs" / "audit.jsonl").read_text(encoding="utf-8")
+    assert "memory.write_blocked_forgotten" in audit
+    assert fact.id in audit
+
+
+def test_resurrection_guard_blocks_only_exact_normalized_content(tmp_path) -> None:
+    store = MemoryStore(tmp_path)
+    fact = store.write_fact("Alice lends books", "Alice lends books to Bob.")
+    store.delete_memory(MemoryCategory.FACTS, fact.id)
+
+    store.write_fact("Bob lends books", "Bob lends books to Alice.")
+    store.write_fact("Alice lends books", "Alice lends books to Carol.")
+    store.write_fact("Alice and coffee", "Alice does not like coffee.")
+    assert len(store.read_memory(MemoryCategory.FACTS)) == 3
+
+    with pytest.raises(ValueError, match="Content was forgotten"):
+        store.write_fact("Alice lends books", "  alice LENDS books to   Bob. ")
+
+
+def test_removing_the_ledger_row_re_enables_the_content(tmp_path) -> None:
+    store = MemoryStore(tmp_path)
+    fact = store.write_fact("Alice lends books", "Alice lends books to Bob.")
+    store.delete_memory(MemoryCategory.FACTS, fact.id)
+    ledger_path = store.forgotten_ledger_path()
+    kept = [
+        line
+        for line in ledger_path.read_text(encoding="utf-8").splitlines(keepends=True)
+        if fact.id not in line
+    ]
+    ledger_path.write_text("".join(kept), encoding="utf-8")
+
+    rewritten = store.write_fact("Alice lends books", "Alice lends books to Bob.")
+
+    assert rewritten.content == "Alice lends books to Bob."
+    assert [item.id for item in store.read_memory(MemoryCategory.FACTS)] == [rewritten.id]
+
+
 def test_forget_leaves_completed_task_archiving_alone(tmp_path) -> None:
     store = MemoryStore(tmp_path)
     task = store.write_task("Book flights", "Book the flights for the offsite.", assignee="owner")
