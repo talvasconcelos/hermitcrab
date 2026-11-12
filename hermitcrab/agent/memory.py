@@ -1433,27 +1433,16 @@ class MemoryStore:
         except OSError as exc:
             logger.warning("Failed to append audit event memory.write_blocked_forgotten: {}", exc)
 
-    def restore_memory(
-        self,
-        id: str,
-        category: MemoryCategory | str | None = None,
-    ) -> MemoryItem | None:
+    def restore_memory(self, id: str) -> MemoryItem | None:
         """Move a forgotten item back into its category directory.
 
         Args:
             id: Memory item id.
-            category: Optional category hint; all categories are searched otherwise.
 
         Returns:
             The restored item, or ``None`` when no forgotten item has that id.
         """
-        if isinstance(category, str):
-            if category not in self.VALID_CATEGORIES:
-                raise ValueError(f"Invalid category: {category}")
-            category = MemoryCategory(category)
-        categories = [category] if category else list(MemoryCategory)
-
-        for cat in categories:
+        for cat in MemoryCategory:
             forgotten_dir = self.category_dirs[cat] / "forgotten"
             if not forgotten_dir.exists():
                 continue
