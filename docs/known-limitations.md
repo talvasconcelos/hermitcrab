@@ -87,3 +87,20 @@ crash between producing and dispatching those messages can still lose them.
 The session database contains authoritative conversation history. Markdown
 memory, indexes, and distilled knowledge are derived or user-facing stores; do not
 assume they can reconstruct a deleted session.
+
+## Forget suppresses, it does not purge
+
+`hermitcrab memory forget <id>` is a suppression contract, not a scrub. A forgotten fact is moved to
+`memory/facts/forgotten/` and recorded in `memory/forgotten.md`, so it stops reaching the assistant:
+it is absent from context injection, reflection and distillation input, `read_memory`,
+`search_memory`, and `memory list`. The assistant also refuses to write the same content again.
+
+The content is **not** removed from session histories, session checkpoints, journals, reflections
+already written, exports, or backups. Those records remain readable by anyone with filesystem access,
+and tools such as `session_search` still find the conversation in which the fact was mentioned.
+Inventory and retention of that material is a separate problem; treat forget as "the assistant will
+not use this", not as "this never existed".
+
+The resurrection guard matches exact normalized content only. A reworded version of a forgotten fact
+is accepted as a new fact, because near-match blocking would refuse legitimate distinctions
+("Alice lends books to Bob" vs. "Bob lends books to Alice").
