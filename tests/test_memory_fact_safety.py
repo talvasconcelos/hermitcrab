@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from hermitcrab.agent.memory import MemoryCategory, MemoryStore
+from hermitcrab.agent.tools.memory import _format_memory_items
 
 
 def _fact_contents(store: MemoryStore) -> list[str]:
@@ -112,6 +113,39 @@ def test_fact_confidence_survives_a_write_read_round_trip(tmp_path) -> None:
 
     assert item.metadata["confidence"] == pytest.approx(0.8)
     assert item.metadata["source"] == "user statement"
+
+
+def test_fact_provenance_round_trips_and_is_rendered(tmp_path) -> None:
+    store = MemoryStore(tmp_path)
+    target = store.write_fact(
+        "Alice lends books",
+        "Alice lends books to Bob.",
+        source="user statement",
+        evidence="chat 2026-11-10",
+    )
+    store.write_fact(
+        "Alice lends books",
+        "Alice lends books to Carol.",
+        corrects=target.id,
+        evidence="chat 2026-11-12",
+    )
+
+    [reloaded] = MemoryStore(tmp_path).read_memory(MemoryCategory.FACTS)
+
+    assert reloaded.metadata["source"] == "user statement"
+    assert reloaded.metadata["evidence"] == "chat 2026-11-12"
+    assert reloaded.metadata["corrects"] == target.id
+
+    tool_output = _format_memory_items([reloaded])
+    assert "Source: user statement" in tool_output
+    assert "Evidence: chat 2026-11-12" in tool_output
+    assert f"Corrects: {reloaded.id}" in tool_output
+    assert f"Updated: {reloaded.updated_at.strftime('%Y-%m-%d')}" in tool_output
+
+    context_output = store._format_memory_item(reloaded, MemoryCategory.FACTS)
+    assert "Source: user statement" in context_output
+    assert "Evidence: chat 2026-11-12" in context_output
+    assert f"Corrects: {reloaded.id}" in context_output
 
 
 def test_fact_confidence_is_clamped_on_write(tmp_path) -> None:

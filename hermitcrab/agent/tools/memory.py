@@ -36,6 +36,16 @@ def _format_memory_items(items: list[MemoryItem], *, limit: int | None = None) -
             )
             if item.metadata.get("deadline"):
                 lines.append(f"Deadline: {item.metadata['deadline']}")
+        if item.category == MemoryCategory.FACTS:
+            fact_lines: list[str] = []
+            if item.metadata.get("source"):
+                fact_lines.append(f"Source: {item.metadata['source']}")
+            if item.metadata.get("evidence"):
+                fact_lines.append(f"Evidence: {item.metadata['evidence']}")
+            if item.metadata.get("corrects"):
+                fact_lines.append(f"Corrects: {item.metadata['corrects']}")
+            fact_lines.append(f"Updated: {item.updated_at.strftime('%Y-%m-%d')}")
+            lines.append(" | ".join(fact_lines))
         if item.content:
             lines.append(_truncate(item.content))
     return "\n".join(lines)
