@@ -92,3 +92,57 @@ def test_memory_undo_without_versions_fails(monkeypatch, tmp_path) -> None:
 
     assert result.exit_code == 1
     assert "No stored versions" in result.stdout
+
+
+def test_memory_forget_hides_the_fact_and_points_at_restore(monkeypatch, tmp_path) -> None:
+    store = _store(monkeypatch, tmp_path)
+    fact = store.write_fact("Alice lends books", "Alice lends books to Bob.")
+
+    result = runner.invoke(app, ["memory", "forget", fact.id])
+
+    assert result.exit_code == 0
+    assert "Forgotten" in result.stdout
+    assert fact.id in result.stdout
+    assert store.read_memory(MemoryCategory.FACTS) == []
+    assert fact.id in store.forgotten_ledger_path().read_text(encoding="utf-8")
+
+
+def test_memory_forget_refuses_categories_outside_facts(monkeypatch, tmp_path) -> None:
+    store = _store(monkeypatch, tmp_path)
+    task = store.write_task("Book flights", "Book the flights.", assignee="owner")
+
+    result = runner.invoke(app, ["memory", "forget", task.id])
+
+    assert result.exit_code == 1
+    assert "Only facts can be forgotten" in result.stdout
+
+
+def test_memory_forget_rejects_unknown_id(monkeypatch, tmp_path) -> None:
+    _store(monkeypatch, tmp_path)
+
+    result = runner.invoke(app, ["memory", "forget", "missing-id"])
+
+    assert result.exit_code == 1
+    assert "not found" in result.stdout
+
+
+def test_memory_restore_brings_a_forgotten_fact_back(monkeypatch, tmp_path) -> None:
+    store = _store(monkeypatch, tmp_path)
+    fact = store.write_fact("Alice lends books", "Alice lends books to Bob.")
+    store.delete_memory(MemoryCategory.FACTS, fact.id)
+
+    result = runner.invoke(app, ["memory", "restore", fact.id])
+
+    assert result.exit_code == 0
+    assert "Restored" in result.stdout
+    assert [item.id for item in store.read_memory(MemoryCategory.FACTS)] == [fact.id]
+    assert fact.id not in store.forgotten_ledger_path().read_text(encoding="utf-8")
+
+
+def test_memory_restore_rejects_unknown_id(monkeypatch, tmp_path) -> None:
+    _store(monkeypatch, tmp_path)
+
+    result = runner.invoke(app, ["memory", "restore", "missing-id"])
+
+    assert result.exit_code == 1
+    assert "No forgotten item found" in result.stdout

@@ -239,6 +239,10 @@ class MemoryStore:
         """Normalize text for duplicate detection."""
         return " ".join(value.casefold().split())
 
+    def _content_fingerprint(self, content: str) -> str:
+        """Stable hash of normalized content, used for tombstone matching."""
+        return hashlib.sha256(self._normalize_text(content).encode()).hexdigest()[:16]
+
     @staticmethod
     def _coerce_confidence(value: Any) -> float | None:
         """Return a stored confidence clamped to 0.0-1.0, or ``None`` when unusable."""
@@ -1229,7 +1233,7 @@ class MemoryStore:
         Delete a memory item.
 
         Category-specific rules:
-        - FACTS: Rarely deleted - requires explicit confirmation
+        - FACTS: Moved aside to facts/forgotten/ with a tombstone row, never purged
         - DECISIONS: Never deleted - this will refuse
         - GOALS: Not silently removed - archive instead
         - TASKS: Completed tasks archived, not deleted
@@ -1284,6 +1288,9 @@ class MemoryStore:
                 )
                 return self._archive_goal(item)
 
+        if category == MemoryCategory.FACTS:
+            return self._forget_fact(item)
+
         # Delete the file
         file_path = Path(item.metadata.get("_file_path", ""))
         if file_path.exists():
@@ -1316,6 +1323,107 @@ class MemoryStore:
             logger.info("Archived goal: {} -> {}", item.title, new_path)
             return True
         return False
+
+    # ========================================================================
+    # FORGET / RESTORE
+    # ========================================================================
+
+    def forgotten_ledger_path(self) -> Path:
+        """Path of the owner-readable ledger of forgotten memory items."""
+        return self.memory_dir / "forgotten.md"
+
+    def _forget_fact(self, item: MemoryItem) -> bool:
+        """Move a fact aside and record a tombstone row instead of purging it."""
+        if not item.file_path.exists():
+            return False
+        forgotten_dir = ensure_dir(self.category_dirs[MemoryCategory.FACTS] / "forgotten")
+        moved_path = forgotten_dir / item.file_path.name
+        item.file_path.rename(moved_path)
+        self._append_forgotten_row(item)
+        logger.info("Forgot fact: {} -> {}", item.id, moved_path.name)
+        return True
+
+    def _append_forgotten_row(self, item: MemoryItem) -> None:
+        """Append a tombstone row for a forgotten item to the ledger."""
+        ledger_path = self.forgotten_ledger_path()
+        if not ledger_path.exists():
+            ledger_path.write_text(
+                "# Forgotten memory\n"
+                "\n"
+                "Items listed here are hidden from every memory read and the assistant\n"
+                "refuses to re-create their content. The item's file is kept under\n"
+                "`<category>/forgotten/`. Delete a row to allow that content again.\n"
+                "\n"
+                "| id | category | title | content_fingerprint | forgotten_at |\n"
+                "| --- | --- | --- | --- | --- |\n"
+            )
+        title = self._normalize_text(item.title).replace("|", "/")
+        fingerprint = self._content_fingerprint(item.content)
+        forgotten_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+        row = (
+            f"| {item.id} | {item.category.value} | {title} "
+            f"| {fingerprint} | {forgotten_at} |\n"
+        )
+        with ledger_path.open("a", encoding="utf-8") as handle:
+            handle.write(row)
+
+    @staticmethod
+    def _parse_forgotten_row(line: str) -> dict[str, str] | None:
+        """Parse one ledger row into named fields, or ``None`` for non-rows."""
+        fields = [field.strip() for field in line.strip().strip("|").split("|")]
+        if len(fields) != 5 or not fields[0] or fields[0] == "id":
+            return None
+        if set(fields[0]) <= {"-"}:
+            return None
+        return dict(zip(("id", "category", "title", "fingerprint", "forgotten_at"), fields))
+
+    def _remove_forgotten_row(self, id: str, category: MemoryCategory) -> None:
+        """Drop the ledger row for one forgotten item, keeping the rest."""
+        ledger_path = self.forgotten_ledger_path()
+        if not ledger_path.exists():
+            return
+        kept: list[str] = []
+        for line in ledger_path.read_text(encoding="utf-8").splitlines(keepends=True):
+            row = self._parse_forgotten_row(line)
+            if row and row["id"] == id and row["category"] == category.value:
+                continue
+            kept.append(line)
+        ledger_path.write_text("".join(kept), encoding="utf-8")
+
+    def restore_memory(
+        self,
+        id: str,
+        category: MemoryCategory | str | None = None,
+    ) -> MemoryItem | None:
+        """Move a forgotten item back into its category directory.
+
+        Args:
+            id: Memory item id.
+            category: Optional category hint; all categories are searched otherwise.
+
+        Returns:
+            The restored item, or ``None`` when no forgotten item has that id.
+        """
+        if isinstance(category, str):
+            if category not in self.VALID_CATEGORIES:
+                raise ValueError(f"Invalid category: {category}")
+            category = MemoryCategory(category)
+        categories = [category] if category else list(MemoryCategory)
+
+        for cat in categories:
+            forgotten_dir = self.category_dirs[cat] / "forgotten"
+            if not forgotten_dir.exists():
+                continue
+            for file_path in sorted(forgotten_dir.glob("*.md")):
+                item = self._read_file(file_path)
+                if item is None or item.id != id:
+                    continue
+                restored_path = self.category_dirs[cat] / file_path.name
+                file_path.rename(restored_path)
+                self._remove_forgotten_row(id, cat)
+                logger.info("Restored forgotten item: {}:{}", cat.value, id)
+                return self._read_file(restored_path)
+        return None
 
     # ========================================================================
     # CONTEXT BUILDING
