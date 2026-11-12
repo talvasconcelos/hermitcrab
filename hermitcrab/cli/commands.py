@@ -33,6 +33,7 @@ from hermitcrab.cli.interactive import (
     run_interactive_mode,
 )
 from hermitcrab.cli.journal_commands import journal_app
+from hermitcrab.cli.memory_commands import memory_app
 from hermitcrab.cli.model_commands import model_app
 from hermitcrab.cli.onboarding_commands import onboarding_app
 from hermitcrab.cli.people_commands import people_app
@@ -344,6 +345,7 @@ app.add_typer(model_app, name="model")
 
 register_diagnostic_commands(app)
 app.add_typer(journal_app, name="journal")
+app.add_typer(memory_app, name="memory")
 app.add_typer(provider_app, name="provider")
 
 
