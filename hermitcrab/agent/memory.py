@@ -1455,6 +1455,11 @@ class MemoryStore:
             meta_lines.append(f"Confidence: {item.metadata['confidence']}")
         if item.metadata.get("source"):
             meta_lines.append(f"Source: {item.metadata['source']}")
+        if item.metadata.get("evidence"):
+            meta_lines.append(f"Evidence: {item.metadata['evidence']}")
+        if item.metadata.get("corrects"):
+            meta_lines.append(f"Corrects: {item.metadata['corrects']}")
+        meta_lines.append(f"Updated: {item.updated_at.strftime('%Y-%m-%d')}")
         return meta_lines
 
     def _get_decision_metadata(self, item: MemoryItem) -> list[str]:
