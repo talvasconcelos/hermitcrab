@@ -184,6 +184,26 @@ def test_correction_leaves_neighbouring_facts_untouched(tmp_path) -> None:
     assert store.list_versions(reversed_fact.id) == []
 
 
+def test_restore_version_snapshots_the_value_it_displaces(tmp_path) -> None:
+    store = MemoryStore(tmp_path)
+    target = store.write_fact("Alice lends books", "Alice lends books to Bob.")
+    corrected = store.write_fact(
+        "Alice lends books", "Alice lends books to Carol.", corrects=target.id
+    )
+    corrected_bytes = corrected.file_path.read_bytes()
+
+    store.restore_version(target.id)
+
+    versions = store.list_versions(target.id)
+    assert len(versions) == 2
+    assert corrected_bytes in [path.read_bytes() for path in versions]
+
+    again = store.restore_version(target.id)
+
+    assert again is not None
+    assert again.content == "Alice lends books to Carol."
+
+
 def test_restore_version_rejects_missing_snapshot(tmp_path) -> None:
     store = MemoryStore(tmp_path)
     fact = store.write_fact("Alice lends books", "Alice lends books to Bob.")

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from hermitcrab.agent.memory import MemoryCategory, MemoryStore, TaskStatus
@@ -111,6 +113,40 @@ def test_removing_the_ledger_row_re_enables_the_content(tmp_path) -> None:
 
     assert rewritten.content == "Alice lends books to Bob."
     assert [item.id for item in store.read_memory(MemoryCategory.FACTS)] == [rewritten.id]
+
+
+def test_forget_removes_the_tombstone_when_the_move_fails(tmp_path, monkeypatch) -> None:
+    store = MemoryStore(tmp_path)
+    fact = store.write_fact("Alice lends books", "Alice lends books to Bob.")
+
+    def fail_rename(self, target):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "rename", fail_rename)
+    with pytest.raises(OSError, match="disk full"):
+        store.delete_memory(MemoryCategory.FACTS, fact.id)
+    monkeypatch.undo()
+
+    assert fact.file_path.exists()
+    assert [item.id for item in store.read_memory(MemoryCategory.FACTS)] == [fact.id]
+    assert fact.id not in _ledger(tmp_path)
+    assert store.write_fact("Alice lends books", "Alice lends books to Bob.").id == fact.id
+
+
+def test_restore_refuses_to_overwrite_an_active_fact(tmp_path) -> None:
+    store = MemoryStore(tmp_path)
+    fact = store.write_fact("Alice lends books", "Alice lends books to Bob.")
+    store.delete_memory(MemoryCategory.FACTS, fact.id)
+    forgotten_file = tmp_path / "memory" / "facts" / "forgotten" / fact.file_path.name
+    squatter = tmp_path / "memory" / "facts" / fact.file_path.name
+    squatter.write_bytes(forgotten_file.read_bytes())
+
+    with pytest.raises(ValueError, match="already exists"):
+        store.restore_memory(fact.id)
+
+    assert squatter.exists()
+    assert forgotten_file.exists()
+    assert fact.id in _ledger(tmp_path)
 
 
 def test_forget_leaves_completed_task_archiving_alone(tmp_path) -> None:

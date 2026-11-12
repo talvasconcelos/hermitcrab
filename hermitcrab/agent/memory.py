@@ -421,6 +421,7 @@ class MemoryStore:
             raise ValueError(f"Fact not found: {id}")
         item = items[0]
         snapshot = snapshot_path.read_bytes()
+        self._snapshot_fact_version(item)
         item.file_path.write_bytes(snapshot)
         restored = self._read_file(item.file_path)
         logger.info("Restored fact version: {} <- {}", id, snapshot_path.name)
@@ -1347,8 +1348,14 @@ class MemoryStore:
             return False
         forgotten_dir = ensure_dir(self.category_dirs[MemoryCategory.FACTS] / "forgotten")
         moved_path = forgotten_dir / item.file_path.name
-        item.file_path.rename(moved_path)
+        # Record the tombstone first so the file is never hidden without one; undo the
+        # row if the move fails so the fact stays visible and writable.
         self._append_forgotten_row(item)
+        try:
+            item.file_path.rename(moved_path)
+        except OSError:
+            self._remove_forgotten_row(item.id, MemoryCategory.FACTS)
+            raise
         logger.info("Forgot fact: {} -> {}", item.id, moved_path.name)
         return True
 
@@ -1451,6 +1458,11 @@ class MemoryStore:
                 if item is None or item.id != id:
                     continue
                 restored_path = self.category_dirs[cat] / file_path.name
+                if restored_path.exists():
+                    raise ValueError(
+                        f"Cannot restore {id}: an active item already exists at "
+                        f"{restored_path.name}"
+                    )
                 file_path.rename(restored_path)
                 self._remove_forgotten_row(id, cat)
                 logger.info("Restored forgotten item: {}:{}", cat.value, id)
