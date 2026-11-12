@@ -5,7 +5,7 @@ from __future__ import annotations
 import typer
 from rich.console import Console
 
-from hermitcrab.agent.memory import MemoryItem, MemoryStore
+from hermitcrab.agent.memory import MemoryCategory, MemoryItem, MemoryStore
 from hermitcrab.cli.config_helpers import load_runtime_config
 
 memory_app = typer.Typer(help="Inspect and undo long-term memory")
@@ -95,3 +95,38 @@ def memory_undo(id: str = typer.Argument(..., help="Memory item id")):
         raise typer.Exit(1)
     console.print(f"[green]Restored[/green] {restored.id}: {restored.title}")
     console.print(f"Updated: {restored.updated_at.strftime('%Y-%m-%d %H:%M')}")
+
+
+@memory_app.command("forget")
+def memory_forget(id: str = typer.Argument(..., help="Memory item id")):
+    """Hide a fact from the assistant. The file is moved aside, not purged."""
+    store = build_memory_store()
+    item = _find_item(store, id)
+    if item is None:
+        console.print(f"[red]Memory item not found: {id}[/red]")
+        raise typer.Exit(1)
+    if item.category != MemoryCategory.FACTS:
+        console.print(
+            f"[red]Only facts can be forgotten. {item.category.value} items keep their "
+            "normal lifecycle.[/red]"
+        )
+        raise typer.Exit(1)
+
+    if not store.delete_memory(item.category, id):
+        console.print(f"[red]Could not forget {id}[/red]")
+        raise typer.Exit(1)
+
+    console.print(f"[green]Forgotten[/green] {item.id}: {item.title}")
+    console.print("The file is kept under facts/forgotten/ and will not be re-created.")
+    console.print(f"Undo with: hermitcrab memory restore {item.id}")
+
+
+@memory_app.command("restore")
+def memory_restore(id: str = typer.Argument(..., help="Forgotten memory item id")):
+    """Bring a forgotten item back so the assistant can use it again."""
+    store = build_memory_store()
+    restored = store.restore_memory(id)
+    if restored is None:
+        console.print(f"[red]No forgotten item found: {id}[/red]")
+        raise typer.Exit(1)
+    console.print(f"[green]Restored[/green] {restored.id}: {restored.title}")
