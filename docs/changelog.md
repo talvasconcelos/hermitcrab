@@ -4,6 +4,11 @@ All notable changes to HermitCrab.
 
 ## [Unreleased]
 
+### Added
+
+- **Memory governance** — `hermitcrab memory list|show|undo|forget|restore` lets you see what the assistant stored, where each fact came from, and what changed. A correction now snapshots the previous value into `memory/facts/versions/` before overwriting, so `memory undo` restores it byte-for-byte. `memory forget` moves a fact to `memory/facts/forgotten/` and records a tombstone in `memory/forgotten.md`; forgotten facts stop reaching context injection, reflection, distillation, and both memory read tools, and `write_fact` refuses to re-create the same normalized content. Forget suppresses rather than purges — see [Known limitations](known-limitations.md).
+- **Fact provenance** — `read_memory`/`search_memory` output and injected memory context now include a fact's source, evidence, correction target, and last update date.
+
 ### Fixed
 
 - **Exec approvals** — quoted metacharacters (`"*.md"`, `?` in URLs) no longer count as shell syntax, and plain `|`, `;`, `&&`, and `||` pipelines run as argv without a shell, so ordinary agent commands no longer prompt for approval. Redirects, substitutions, expansions, globs, and destructive commands still require approval. A blocked command that differs from an already-approved exact command now reports the approved command so the model can retry it in the same turn.

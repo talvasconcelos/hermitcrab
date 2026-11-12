@@ -56,10 +56,13 @@ Markdown file with YAML frontmatter.
 ```text
 ~/.hermitcrab/identities/owner/memory/
 ├── facts/
+│   ├── versions/          # prior values saved before a correction overwrote them
+│   └── forgotten/         # forgotten facts, kept on disk but hidden from every read
 ├── decisions/
 ├── goals/
 ├── tasks/
-└── reflections/
+├── reflections/
+└── forgotten.md           # tombstone ledger: what you asked the assistant to forget
 ```
 
 ## Knowledge
@@ -89,10 +92,56 @@ People profiles live under the identity root:
 └── interactions/
 ```
 
-## Manual Edits
+## Inspecting And Correcting Memory
 
-Memory files are plain Markdown. Open them in any editor and modify or delete the relevant file.
-HermitCrab reads the filesystem state on future turns.
+Memory files are plain Markdown, and HermitCrab reads filesystem state on future turns. Prefer the
+commands below over editing files by hand: they keep the version snapshots and the forgotten ledger
+consistent.
+
+1. **Inspect** what is stored before changing it.
+
+   ```bash
+   hermitcrab memory list            # all items, newest update first
+   hermitcrab memory list facts      # one category
+   hermitcrab memory show <id>       # title, provenance, version count, content
+   ```
+
+2. **Correct** through the assistant: when you contradict a fact, it passes the fact id as the
+   correction target. The prior value is copied to `facts/versions/` before the file is rewritten.
+
+3. **Undo** a correction when the new value was wrong.
+
+   ```bash
+   hermitcrab memory undo <id>       # restores the most recent saved version
+   ```
+
+4. **Forget** something the assistant should not use. Forgotten facts are hidden from every read
+   path (context injection, reflection, distillation, `read_memory`, `search_memory`, `list`), and the
+   assistant refuses to write that content again.
+
+   ```bash
+   hermitcrab memory forget <id>
+   ```
+
+5. **Restore** a forgotten fact.
+
+   ```bash
+   hermitcrab memory restore <id>
+   ```
+
+### What Forget Does Not Remove
+
+Forget **suppresses**; it does not purge. The fact's file is moved to `facts/forgotten/` and a row is
+added to `memory/forgotten.md`. The content is still on disk and still present in:
+
+- session histories and session checkpoints,
+- journals and reflections already written,
+- backups and exports taken earlier.
+
+Deleting a row from `memory/forgotten.md` re-enables that content; the file itself is not
+re-created. Only `facts` can be forgotten: decisions are immutable, reflections are append-only, and
+completed tasks and achieved goals keep their archive behavior. Restoring a forgotten fact returns it
+with the same id.
 
 ## Privacy
 
