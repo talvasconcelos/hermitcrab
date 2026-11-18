@@ -1564,14 +1564,15 @@ class AgentLoop:
                 if isinstance(message_tool, MessageTool) and message_tool.has_sent_in_turn:
                     return None
 
+            metadata = {**(msg.metadata or {}), **self._active_model_reply_metadata(session)}
+            if turn_result.prompt_usage is not None:
+                tokens, estimated = turn_result.prompt_usage
+                metadata["_context_usage"] = (tokens, estimated, self.context_window)
             return OutboundMessage(
                 channel=msg.channel,
                 chat_id=msg.chat_id,
                 content=final_content,
-                metadata={
-                    **(msg.metadata or {}),
-                    **self._active_model_reply_metadata(session),
-                },
+                metadata=metadata,
             )
 
     async def _maybe_sync_onboarding_profiles(self, session: Session) -> None:

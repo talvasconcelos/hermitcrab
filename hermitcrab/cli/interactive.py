@@ -211,6 +211,7 @@ async def consume_outbound_loop(
     *,
     render_markdown: bool,
     console: Console,
+    show_context: bool = False,
 ) -> None:
     """Consume outbound bus messages, render progress, and collect turn responses."""
     while True:
@@ -227,6 +228,12 @@ async def consume_outbound_loop(
                     console.print(f"  [dim]↳ {msg.content}[/dim]")
             elif not turn_done.is_set():
                 if msg.content:
+                    if show_context and (usage := msg.metadata.get("_context_usage")):
+                        tokens, estimated, window = usage
+                        label = f"{'~' if estimated else ''}{tokens:,} input tokens"
+                        if window:
+                            label += f" / {window:,} budget ({tokens / window:.0%})"
+                        console.print(f"  [dim]Context: {label}[/dim]")
                     turn_response.append((msg.content, msg.metadata.get("_active_model_label")))
                 turn_done.set()
             elif msg.content:
@@ -320,6 +327,7 @@ def run_interactive_mode(
                 turn_response,
                 render_markdown=markdown,
                 console=console,
+                show_context=True,
             )
         )
 

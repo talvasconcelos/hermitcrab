@@ -2,12 +2,143 @@
 
 from __future__ import annotations
 
+import asyncio
+from io import StringIO
+from unittest.mock import AsyncMock
+
 import pytest
+from rich.console import Console
 
 from hermitcrab.agent.turn_runner import TurnOutcome, TurnResult
 from hermitcrab.bus.events import InboundMessage
+from hermitcrab.bus.inbox import STATUS_COMPLETED, InboundInbox
+from hermitcrab.bus.queue import MessageBus
+from hermitcrab.cli.gateway_runtime import run_gateway_inbound_router
+from hermitcrab.cli.interactive import consume_outbound_loop
+from hermitcrab.providers.base import LLMResponse, ProviderError, ToolCallRequest
 
 from .helpers import scenario_loop, visible_dialogue
+
+
+async def test_duplicate_gateway_message_writes_once_in_routed_workspace(tmp_path) -> None:
+    owner = scenario_loop(tmp_path)
+    guest = scenario_loop(tmp_path, identity="guest")
+    guest.provider.chat_with_retry = AsyncMock(side_effect=[
+        LLMResponse(content=None, tool_calls=[ToolCallRequest(
+            "write", "write_file", {"path": "note.md", "content": "guest note"}
+        )]),
+        LLMResponse(content="I saved note.md."),
+    ])
+    inbox = InboundInbox(tmp_path / "inbound.sqlite3")
+    bus = MessageBus(inbox=inbox)
+    inbound = InboundMessage(
+        "nostr", "guest-key", "guest-key", "Write guest note to note.md",
+        metadata={
+            "canonical_id": "nip17:synthetic", "identity_target": "identity", "identity_name": "guest",
+        },
+        session_key_override="nostr:guest:guest-key",
+    )
+    lookup = AsyncMock(side_effect={"guest": guest}.__getitem__)
+    router = asyncio.create_task(run_gateway_inbound_router(
+        bus=bus, owner_agent=owner, get_or_create_agent=lookup, identity_agent_key=str,
+    ))
+    try:
+        await bus.publish_inbound(inbound)
+        await bus.publish_inbound(inbound)
+        reply = await asyncio.wait_for(bus.consume_outbound(), timeout=5)
+        assert (reply.channel, reply.chat_id, reply.content) == (
+            "nostr", "guest-key", "I saved note.md.",
+        )
+        assert inbox.get("nip17:synthetic").status == STATUS_COMPLETED
+        lookup.assert_awaited_once_with("guest")
+        assert bus.outbound.empty()
+    finally:
+        router.cancel()
+        await asyncio.gather(router, return_exceptions=True)
+        inbox.close()
+
+    assert (guest.identity_root / "note.md").read_text() == "guest note"
+    assert not (owner.identity_root / "note.md").exists()
+    history = guest.sessions.get_or_create(inbound.session_key).messages
+    assert sum(message["role"] == "tool" for message in history) == 1
+
+
+async def test_new_session_uses_configured_model_and_preserves_archive(tmp_path) -> None:
+    loop = scenario_loop(tmp_path)
+    provider = loop.provider
+    provider.chat_with_retry = AsyncMock(return_value=LLMResponse(content="Hello there."))
+    provider._request_config_resolver.return_value = {"provider_name": "ollama"}
+
+    await loop.process_direct("/model ollama/beam:cloud")
+    await loop.process_direct("Hello from the old session")
+    assert provider.chat_with_retry.await_args.kwargs["model"] == "ollama/beam:cloud"
+
+    assert await loop.process_direct("/new") == "New session started."
+    await loop.wait_for_background_tasks()
+    restarted = scenario_loop(tmp_path)
+    restarted.provider.chat_with_retry = AsyncMock(
+        return_value=LLMResponse(content="Hello again.")
+    )
+    await restarted.process_direct("Hello from the new session")
+
+    assert restarted.provider.chat_with_retry.await_args.kwargs["model"] == "test-model"
+    assert "Hello from the old session" in restarted.sessions.export_session(
+        restarted.sessions.sqlite_store.list_sessions(archived=True)[0].key
+    )
+    assert "Hello from the old session" not in [
+        msg["content"] for msg in restarted.sessions.get_or_create("cli:direct").messages
+    ]
+    assert restarted.sessions.search_history("old session")
+
+
+async def test_provider_failure_stays_in_history_without_a_journal_entry(tmp_path) -> None:
+    loop = scenario_loop(tmp_path)
+    loop.provider.chat_with_retry = AsyncMock(side_effect=ProviderError("Ollama rejected request"))
+    assert "Provider error:" in await loop.process_direct("hello")
+
+    restarted = scenario_loop(tmp_path)
+    restarted.provider.chat_with_retry = AsyncMock(
+        return_value=LLMResponse(content="The user's goal was met. The request is now closed.")
+    )
+    await restarted.process_direct("/new")
+    _, pending = await restarted.wait_for_background_tasks()
+
+    assert pending == 0
+    assert restarted.sessions.search_history("Ollama rejected request")
+    assert not list((restarted.identity_root / "journal").glob("*.md"))
+
+
+@pytest.mark.parametrize("usage", [{"prompt_tokens": 2048}, {}])
+async def test_interactive_cli_shows_last_request_context(tmp_path, usage) -> None:
+    loop = scenario_loop(tmp_path)
+    loop.context_window = 8192
+    loop.provider.chat_with_retry = AsyncMock(
+        return_value=LLMResponse(content="Hello there.", usage=usage)
+    )
+    done = asyncio.Event()
+    responses = []
+    output = StringIO()
+    agent = asyncio.create_task(loop.run())
+    terminal = asyncio.create_task(
+        consume_outbound_loop(
+            loop.bus, loop, done, responses,
+            render_markdown=False, console=Console(file=output), show_context=True,
+        )
+    )
+    try:
+        await loop.bus.publish_inbound(InboundMessage("cli", "user", "direct", "Hello"))
+        await asyncio.wait_for(done.wait(), timeout=5)
+    finally:
+        agent.cancel()
+        terminal.cancel()
+        await asyncio.gather(agent, terminal, return_exceptions=True)
+
+    assert responses == [("Hello there.", "test-model")]
+    if usage:
+        assert "Context: 2,048 input tokens / 8,192 budget (25%)" in output.getvalue()
+    else:
+        assert "Context: ~" in output.getvalue()
+        assert "input tokens / 8,192 budget" in output.getvalue()
 
 
 @pytest.mark.asyncio

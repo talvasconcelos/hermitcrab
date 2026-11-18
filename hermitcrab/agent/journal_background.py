@@ -43,6 +43,12 @@ class JournalBackgroundManager:
         try:
             if not session.messages:
                 return
+            assistant_messages = [msg for msg in session.messages if msg.get("role") == "assistant"]
+            if assistant_messages and all(
+                (msg.get("metadata") or {}).get("turn_outcome") == "provider_error"
+                for msg in assistant_messages
+            ) and not any(msg.get("role") == "tool" for msg in session.messages):
+                return
             digest = self.digest_builder.build_session_digest(session.messages, session.key)
             prompt = self._build_journal_prompt(digest)
 
