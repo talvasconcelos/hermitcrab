@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from hermitcrab.agent.loop import AgentLoop
 from hermitcrab.agent.tools.policy import get_default_tool_metadata
 from hermitcrab.agent.turn_runner import TurnOutcome, TurnRunner, TurnRunnerConfig
 from hermitcrab.providers.base import LLMResponse, ProviderError, ToolCallRequest
+from hermitcrab.providers.ollama_provider import OllamaProvider
 
 
 class _Context:
@@ -481,3 +484,36 @@ async def test_provider_error_is_reported_as_a_provider_failure() -> None:
     assert result.outcome is TurnOutcome.PROVIDER_ERROR
     assert result.final_content.startswith("Provider error: invalid api key")
     assert "not a weak model" in result.final_content
+
+
+async def test_ollama_billing_error_names_model_and_is_not_retried(monkeypatch) -> None:
+    requested_models = []
+
+    def reject(request: httpx.Request) -> httpx.Response:
+        requested_models.append(json.loads(request.content)["model"])
+        return httpx.Response(402, json={"error": "Add usage credits"})
+
+    client_type = httpx.AsyncClient
+    transport = httpx.MockTransport(reject)
+    monkeypatch.setattr(
+        "hermitcrab.providers.ollama_provider.httpx.AsyncClient",
+        lambda **_: client_type(transport=transport),
+    )
+    provider = OllamaProvider()
+    runner = _runner([])
+    runner.get_model_for_job = lambda _: "ollama/beam:cloud"
+
+    def stream_chat(*, job_class, **kwargs):
+        return provider.stream_chat(**kwargs)
+
+    async def chat(*, job_class, **kwargs):
+        return await provider.chat(**kwargs)
+
+    runner.stream_chat_callable = stream_chat
+    runner.chat_callable = chat
+    result = await runner.run([{"role": "user", "content": "hello"}])
+
+    assert requested_models == ["beam:cloud"]
+    assert result.outcome == TurnOutcome.PROVIDER_ERROR
+    assert "Ollama (402) for beam:cloud" in result.final_content
+    assert "Not retried." in result.final_content

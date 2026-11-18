@@ -217,6 +217,8 @@ class SessionManager:
         if key in self._cache:
             return self._cache[key]
 
+        if self.sqlite_store is not None:
+            self.sqlite_store.release_archived_key(key)
         session = self._load(key)
         if session is None:
             session = Session(key=key)
@@ -472,6 +474,21 @@ class SessionManager:
             lines.extend((f"## {role}", "", content, ""))
         return "\n".join(lines).rstrip() + "\n"
 
+    def _latest_sqlite_archive(self, key: str) -> SessionRecord | None:
+        if self.sqlite_store is None:
+            return None
+        channel, chat_id = self._split_session_key(key)
+        return next(
+            (
+                record
+                for record in self.sqlite_store.list_sessions(
+                    channel=channel, chat_id=chat_id, archived=True
+                )
+                if record.key == key or record.metadata.get("original_session_key") == key
+            ),
+            None,
+        )
+
     def get_recent_archived_history(
         self,
         key: str,
@@ -486,13 +503,13 @@ class SessionManager:
         words from the previous conversation before the agent can continue.
         """
         if self.sqlite_store is not None:
-            record = self.sqlite_store.get_session(key)
-            if record is None or record.status != "archived" or not record.updated_at:
+            record = self._latest_sqlite_archive(key)
+            if record is None or not record.updated_at:
                 return []
             now = datetime.now(timezone.utc)
             if now - record.updated_at.astimezone(timezone.utc) > max_age:
                 return []
-            session = self._load_from_sqlite(key)
+            session = self._load_from_sqlite(record.key)
             return session.get_history(max_messages=max_messages) if session else []
 
         now = datetime.now(timezone.utc)
@@ -530,9 +547,11 @@ class SessionManager:
     ) -> list[dict[str, Any]]:
         """Return archived same-chat history that is recent or relevant to the new turn."""
         if self.sqlite_store is not None:
-            session = self._load_from_sqlite(key)
-            record = self.sqlite_store.get_session(key)
-            if session is None or record is None or record.status != "archived" or not record.updated_at:
+            record = self._latest_sqlite_archive(key)
+            if record is None or not record.updated_at:
+                return []
+            session = self._load_from_sqlite(record.key)
+            if session is None:
                 return []
             now = datetime.now(timezone.utc)
             age = now - record.updated_at.astimezone(timezone.utc)

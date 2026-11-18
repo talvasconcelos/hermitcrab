@@ -7,6 +7,7 @@ import re
 import sqlite3
 from pathlib import Path
 from typing import Any, Iterable, Mapping
+from uuid import uuid4
 
 from hermitcrab.session.storage import (
     MessageRecord,
@@ -156,6 +157,34 @@ class SQLiteSessionStore:
         if cursor.rowcount == 0:
             raise KeyError(f"session not found: {key}")
         self.conn.commit()
+
+    def release_archived_key(self, key: str) -> None:
+        """Move an archived conversation out of the live key without rewriting its history."""
+        self._require_open()
+        record = self.get_session(key)
+        if record is None or record.status != "archived":
+            return
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            record = self.get_session(key)
+            if record is None or record.status != "archived":
+                return
+            archive_key = f"{key}#archive:{uuid4().hex}"
+            metadata = {**record.metadata, "original_session_key": key}
+            self.conn.execute("PRAGMA defer_foreign_keys = ON")
+            self.conn.execute(
+                "UPDATE sessions SET key = ?, metadata = ? WHERE key = ?",
+                (archive_key, _json_dumps(metadata), key),
+            )
+            for table in ("messages", "tool_calls", "tool_results"):
+                self.conn.execute(
+                    f"UPDATE {table} SET session_key = ? WHERE session_key = ?", (archive_key, key)
+                )
+            if self.fts_enabled:
+                self.conn.execute(
+                    "UPDATE messages_fts SET session_key = ? WHERE session_key = ?",
+                    (archive_key, key),
+                )
 
     def save_message(self, message: MessageRecord) -> int:
         """Append a message and return its SQLite row id."""

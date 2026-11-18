@@ -435,7 +435,7 @@ class OllamaProvider(LLMProvider):
                     if response.status_code != 200:
                         text = (await response.aread()).decode("utf-8", "ignore")
                         raise ProviderError(
-                            f"Error calling Ollama ({response.status_code}): "
+                            f"Error calling Ollama ({response.status_code}) for {body['model']}: "
                             f"{text or response.reason_phrase}",
                             transient=response.status_code in {408, 429, 500, 502, 503, 504},
                         )
@@ -506,7 +506,7 @@ class OllamaProvider(LLMProvider):
                     if response.status_code != 200:
                         text = (await response.aread()).decode("utf-8", "ignore")
                         raise ProviderError(
-                            f"Error calling Ollama ({response.status_code}): "
+                            f"Error calling Ollama ({response.status_code}) for {body['model']}: "
                             f"{text or response.reason_phrase}",
                             transient=response.status_code in {408, 429, 500, 502, 503, 504},
                         )

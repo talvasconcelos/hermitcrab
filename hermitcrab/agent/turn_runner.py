@@ -29,6 +29,7 @@ from hermitcrab.providers.base import (
     TextDeltaEvent,
     ToolCallEvent,
 )
+from hermitcrab.utils.helpers import estimate_message_tokens, estimate_tokens
 
 
 @dataclass(slots=True)
@@ -63,6 +64,7 @@ class TurnResult:
     messages: list[dict[str, Any]]
     outcome: TurnOutcome
     planned_command: str | None = None
+    prompt_usage: tuple[int, bool] | None = None  # tokens, estimated
 
 
 @dataclass(slots=True)
@@ -704,6 +706,8 @@ class TurnRunner:
             except TimeoutError:
                 raise
             except Exception as exc:
+                if isinstance(exc, ProviderError) and not exc.transient:
+                    raise
                 logger.warning("Provider streaming failed; falling back to non-streaming chat: {}", exc)
 
         return await self._await_with_progress(
@@ -909,6 +913,7 @@ class TurnRunner:
         planned_command: str | None,
         job_name: str,
         iteration: int,
+        prompt_usage: tuple[int, bool] | None,
     ) -> TurnResult:
         if final_content is not None:
             final_content = self._collapse_exact_tandem_duplicate(final_content)
@@ -920,7 +925,9 @@ class TurnRunner:
             len(final_content or ""),
         )
         messages = self._append_final_assistant_message(messages, final_content)
-        return TurnResult(final_content, tools_used, messages, outcome, planned_command)
+        if outcome == TurnOutcome.PROVIDER_ERROR:
+            messages[-1].setdefault("metadata", {})["turn_outcome"] = outcome.value
+        return TurnResult(final_content, tools_used, messages, outcome, planned_command, prompt_usage)
 
     async def run(
         self,
@@ -944,6 +951,7 @@ class TurnRunner:
         memory_authority_reprompt_count = 0
         post_tool_repair_attempted = False
         planned_command: str | None = None
+        prompt_usage: tuple[int, bool] | None = None
         current_request = next(
             (
                 msg.get("content")
@@ -1000,6 +1008,14 @@ class TurnRunner:
                 )
                 outcome = TurnOutcome.TIMEOUT
                 break
+            prompt_tokens = response.usage.get("prompt_tokens")
+            if isinstance(prompt_tokens, int) and prompt_tokens > 0:
+                prompt_usage = (prompt_tokens, False)
+            else:
+                estimated = estimate_message_tokens(messages) + estimate_tokens(
+                    self.tools.get_definitions()
+                )
+                prompt_usage = (estimated, True)
             self._normalize_or_recover_tool_calls(
                 response,
                 iteration=iteration,
@@ -1263,4 +1279,5 @@ class TurnRunner:
             planned_command=planned_command,
             job_name=job_name,
             iteration=iteration,
+            prompt_usage=prompt_usage,
         )
