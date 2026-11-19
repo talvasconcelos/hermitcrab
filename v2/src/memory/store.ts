@@ -1,7 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { readdirSync, unlinkSync } from 'node:fs';
-import { join, relative } from 'node:path';
-import { parseDocument } from 'yaml';
+import { readdirSync, rmSync, unlinkSync } from 'node:fs';
+import { basename, join, relative } from 'node:path';
+import {
+  allocate,
+  categories,
+  compose,
+  fingerprint,
+  key,
+  record,
+  scan,
+  sources,
+  withSource,
+  type Category,
+} from '../records.js';
 import {
   bytes,
   digest,
@@ -17,46 +28,29 @@ import {
   Workspace,
 } from '../workspace.js';
 
-const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-export const fingerprint = (body: string) =>
-  sha(body.normalize('NFKC').toLowerCase().trim().replace(/\s+/gu, ' '));
+import { Audit } from '../audit.js';
+import { allow } from '../policy.js';
 
-function record(raw: Buffer) {
-  let text: string;
-  try {
-    text = utf8.decode(raw);
-  } catch {
-    refuse('invalid fact encoding');
-  }
-  const match = /^(---\r?\n([\s\S]*?)\r?\n---\r?\n)([\s\S]*)$/.exec(text);
-  if (!match) refuse('invalid fact frontmatter');
-  let meta: unknown;
-  try {
-    const doc = parseDocument(match[2], { schema: 'core' });
-    if (doc.errors.length || doc.warnings.length)
-      refuse('invalid fact frontmatter');
-    meta = doc.toJS({ maxAliasCount: 0 });
-  } catch {
-    refuse('invalid fact frontmatter');
-  }
-  if (!object(meta) || typeof meta.id !== 'string' || !uuid.test(meta.id))
-    refuse('invalid fact ID');
-  if (typeof meta.title !== 'string' || !meta.title.trim())
-    refuse('invalid fact title');
-  return {
-    id: meta.id,
-    title: meta.title,
-    frontmatter: match[2],
-    header: match[1],
-    body: match[3],
-    raw,
-    revision: sha(raw),
-    provenance: meta.provenance,
-  };
-}
-type Fact = ReturnType<typeof record> & { path: string };
+export { fingerprint };
+
+export const memoryCategory = (value: string): Category => {
+  if (!(categories as readonly string[]).includes(value))
+    refuse('invalid memory category');
+  return value as Category;
+};
+
+const recordLimit = 5_000;
+const ledgerHeader = '# Forgotten facts\n\n```json\n';
+const ledgerFooter = '\n```\n';
+
+type Fact = ReturnType<typeof record> & {
+  path: string;
+  name: string;
+  category: Category;
+};
 type Tombstone = {
   id: string;
+  category: Category;
   name: string;
   revision: string;
   fingerprint: string;
@@ -89,8 +83,6 @@ export type Boundary = (
     | 'restore-copy'
     | 'archive-staged',
 ) => Promise<void>;
-const ledgerHeader = '# Forgotten facts\n\n```json\n';
-const ledgerFooter = '\n```\n';
 
 export class MemoryStore {
   constructor(
@@ -98,15 +90,18 @@ export class MemoryStore {
     private readonly boundary?: Boundary,
   ) {}
 
-  private memory() {
+  private memory(create = false) {
     this.ws.authorize();
-    return folder(join(this.ws.identityRoot, 'memory'));
+    const path = join(this.ws.identityRoot, 'memory');
+    return create ? folder(path, true) : path;
   }
-  private factsDir() {
-    return folder(join(this.memory(), 'facts'));
+  private dir(category: Category, create = false) {
+    if (!categories.includes(category)) refuse('invalid memory category');
+    const path = join(this.memory(create), category);
+    return create ? folder(path, true) : path;
   }
   private versions(id: string, create = false) {
-    const root = join(this.memory(), 'versions');
+    const root = join(this.memory(create), 'versions');
     if (!create && !stat(root)) return undefined;
     const path = join(folder(root, create), id);
     return !create && !stat(path) ? undefined : folder(path, create);
@@ -116,9 +111,17 @@ export class MemoryStore {
   }
   private saveLedger(rows: Tombstone[]) {
     publish(
-      join(this.memory(), 'forgotten.md'),
+      join(folder(this.memory(), true), 'forgotten.md'),
       `${ledgerHeader}${JSON.stringify(rows, null, 2)}${ledgerFooter}`,
     );
+  }
+  private saveLedgerAudited(rows: Tombstone[], event: string, id: string) {
+    new Audit(join(this.ws.system, 'audit')).record(event, {
+      identity: this.ws.identity,
+      id,
+      rows: rows.length,
+    });
+    this.saveLedger(rows);
   }
   archiveReady() {
     const dir = join(this.ws.state, 'corrections');
@@ -132,20 +135,31 @@ export class MemoryStore {
         }
       }
   }
+  private suppression() {
+    const rows = this.ledger();
+    return {
+      ids: new Set(rows.map((row) => row.id)),
+      fingerprints: new Set(rows.map((row) => row.fingerprint)),
+    };
+  }
   private suppressed(id: string, body: string) {
-    return this.ledger().some(
+    const rows = this.ledger();
+    return rows.some(
       (row) => row.id === id || row.fingerprint === fingerprint(body),
     );
   }
   private scan() {
-    const dir = this.factsDir();
     const byId = new Map<string, Fact>();
-    for (const name of readdirSync(dir).sort().filter(filename)) {
-      const path = join(dir, name);
-      const fact = { ...record(bytes(path)!), path };
-      if (byId.has(fact.id))
-        refuse('ambiguous fact ID; inspect the identity files');
-      byId.set(fact.id, fact);
+    for (const category of categories) {
+      for (const { record: item, path, name } of scan(
+        join(this.memory(), category),
+      )) {
+        if (byId.has(item.id))
+          refuse('ambiguous fact ID; inspect the identity files');
+        if (byId.size >= recordLimit)
+          refuse('identity memory exceeds the record limit');
+        byId.set(item.id, { ...item, path, name, category });
+      }
     }
     return byId;
   }
@@ -156,21 +170,168 @@ export class MemoryStore {
     return fact;
   }
 
-  list() {
-    const rows = this.ledger();
+  list(category?: Category) {
+    const { ids, fingerprints } = this.suppression();
     return [...this.scan().values()]
       .filter(
-        ({ id, body }) =>
-          !rows.some(
-            (row) => row.id === id || row.fingerprint === fingerprint(body),
-          ),
+        ({ id, body, category: own }) =>
+          (!category || own === category) &&
+          !(ids.has(id) || fingerprints.has(fingerprint(body))),
       )
-      .map(({ id, title, revision }) => ({ id, title, revision }));
+      .map(({ id, title, revision, category: own }) => ({
+        id,
+        title,
+        revision,
+        category: own,
+      }));
   }
   show(id: string) {
-    const { title, revision, frontmatter, body } = this.fact(id);
-    return { id, title, revision, frontmatter, body };
+    const { title, revision, frontmatter, body, category } = this.fact(id);
+    return { id, category, title, revision, frontmatter, body };
   }
+
+  // Query-based recall: a bounded deterministic scan of the identity's own records.
+  // No index exists to rebuild, and forgotten content is filtered by the same rules
+  // as every other read.
+  recall(query: string, category?: Category, limit = 10) {
+    if (!query.trim() || query.length > 500) refuse('invalid recall query');
+    if (category && !categories.includes(category))
+      refuse('invalid memory category');
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)
+      refuse('invalid recall limit');
+    const terms = [
+      ...new Set(
+        query
+          .normalize('NFKC')
+          .toLowerCase()
+          .match(/[\p{L}\p{N}]+/gu) ?? [],
+      ),
+    ];
+    if (!terms.length) refuse('invalid recall query');
+    const { ids, fingerprints } = this.suppression();
+    const scored: { score: number; fact: Fact }[] = [];
+    for (const fact of this.scan().values()) {
+      if (category && fact.category !== category) continue;
+      if (ids.has(fact.id) || fingerprints.has(fingerprint(fact.body)))
+        continue;
+      const title = key(fact.title);
+      const body = fact.body.normalize('NFKC').toLowerCase();
+      let score = 0;
+      for (const term of terms) {
+        if (title.includes(term)) score += 3;
+        if (body.includes(term)) score += 1;
+      }
+      if (score) scored.push({ score, fact });
+    }
+    return scored
+      .sort(
+        (a, b) =>
+          b.score - a.score ||
+          `${a.fact.category}:${a.fact.id}`.localeCompare(
+            `${b.fact.category}:${b.fact.id}`,
+          ),
+      )
+      .slice(0, limit)
+      .map(({ fact }) => ({
+        id: fact.id,
+        category: fact.category,
+        title: fact.title,
+        revision: fact.revision,
+        excerpt: fact.body.replace(/\s+/gu, ' ').trim().slice(0, 160),
+      }));
+  }
+
+  // Explicit save. Deduplication never merges distinct claims: an exact repeat from
+  // the same source returns the stored record, a confirmed second source attaches
+  // once, and a shared title with different content goes to review unwritten.
+  async create(
+    input: {
+      category: Category;
+      title: string;
+      body: string;
+      source: string;
+    },
+    taskId?: string,
+  ) {
+    const title = input.title.trim();
+    const body = input.body;
+    if (!title || title.length > 200 || /[\u0000\r\n]/u.test(title))
+      refuse('invalid record title');
+    if (!body.trim() || body.length > 32_768 || body.includes('\0'))
+      refuse('invalid record body');
+    if (
+      !input.source.trim() ||
+      input.source.length > 500 ||
+      /[\u0000\r\n]/u.test(input.source)
+    )
+      refuse('invalid fact provenance');
+    const category = input.category;
+    const dir = this.dir(category, true);
+    if (this.ledger().some((row) => row.fingerprint === fingerprint(body)))
+      refuse(
+        'content was forgotten; restore the forgotten record before saving it again',
+      );
+    const name = key(title);
+    const matches = [...this.scan().values()]
+      .filter((fact) => key(fact.title) === name)
+      .sort((a, b) => a.id.localeCompare(b.id));
+    const exact = matches.filter(
+      (fact) => fingerprint(fact.body) === fingerprint(body),
+    );
+    if (exact.length > 1)
+      refuse('ambiguous record ID; inspect the identity files');
+    const found = exact[0];
+    if (found) {
+      if (found.category !== category)
+        refuse('a matching record exists in another memory category');
+      if (sources(found.raw).includes(input.source))
+        return {
+          status: 'unchanged',
+          id: found.id,
+          category: found.category,
+          revision: found.revision,
+        };
+      const outcome = await this.replace(
+        found.id,
+        found.revision,
+        taskId ? `pi:${taskId}` : `owner:${randomUUID()}`,
+        sha(JSON.stringify(['attach', found.id, input.source])),
+        (fact) => withSource(fact.raw, input.source),
+      );
+      return {
+        status: outcome.status === 'corrected' ? 'attached' : outcome.status,
+        id: found.id,
+        category: found.category,
+        revision: outcome.revision,
+        version: outcome.version,
+      };
+    }
+    if (matches.length)
+      return {
+        status: 'review',
+        candidates: matches.map((fact) => ({
+          id: fact.id,
+          category: fact.category,
+          title: fact.title,
+          revision: fact.revision,
+        })),
+      };
+    const path = allocate(dir, title);
+    const id = randomUUID();
+    const raw = compose(
+      { id, title, type: category, provenance: [input.source] },
+      body,
+    );
+    publish(path, raw, true);
+    return {
+      status: 'created',
+      id,
+      category,
+      name: basename(path),
+      revision: sha(raw),
+    };
+  }
+
   private orders(id: string) {
     const dir = this.versions(id);
     if (!dir) return [];
@@ -407,11 +568,12 @@ export class MemoryStore {
       const fact = this.fact(id);
       row = {
         id,
-        name: relative(this.factsDir(), fact.path),
+        category: fact.category,
+        name: fact.name,
         revision: fact.revision,
         fingerprint: fingerprint(fact.body),
       };
-      this.saveLedger([...rows, row]);
+      this.saveLedgerAudited([...rows, row], 'memory.forgotten', id);
       await this.boundary?.('forget-ledger');
     }
     const archive = join(
@@ -423,7 +585,7 @@ export class MemoryStore {
       refuse('unresolved forget: archive changed');
     if (active) {
       if (
-        active.path !== join(this.factsDir(), row.name) ||
+        active.path !== join(this.dir(row.category), row.name) ||
         active.revision !== row.revision
       )
         refuse('unresolved forget: active file changed');
@@ -432,7 +594,7 @@ export class MemoryStore {
         refuse('unresolved forget: active file changed');
       unlinkSync(active.path);
     } else if (!saved) refuse('unresolved forget: fact missing');
-    return { id, status: 'forgotten' };
+    return { id, category: row.category, status: 'forgotten' };
   }
   async restore(id: string) {
     if (!uuid.test(id)) refuse('invalid fact ID');
@@ -446,7 +608,7 @@ export class MemoryStore {
     const dir = folder(join(this.memory(), 'forgotten'), true);
     const archive = join(dir, `${id}.md`);
     const saved = bytes(archive);
-    const target = join(this.factsDir(), row.name);
+    const target = join(this.dir(row.category), row.name);
     const active = this.scan().get(id);
     const valid = (raw: Buffer) =>
       sha(raw) === row.revision &&
@@ -469,8 +631,20 @@ export class MemoryStore {
     )
       refuse('unresolved restore: files changed');
     if (saved) unlinkSync(archive);
-    this.saveLedger(remaining);
-    return { id, status: 'restored' };
+    this.saveLedgerAudited(remaining, 'memory.restored', id);
+    return { id, category: row.category, status: 'restored' };
+  }
+
+  // Irreversible. Only the owner identity, and only under an approval the CLI checks.
+  purge(id: string, category: Category) {
+    allow(this.ws, 'admin');
+    this.clearToWrite(id);
+    const fact = this.fact(id);
+    if (fact.category !== category) refuse('record is not in that category');
+    const dir = this.versions(id);
+    if (dir) rmSync(dir, { recursive: true });
+    unlinkSync(fact.path);
+    return { id, category: fact.category, status: 'purged' };
   }
 }
 
@@ -492,6 +666,8 @@ function decodeLedger(raw?: Buffer): Tombstone[] {
         !object(row) ||
         typeof row.id !== 'string' ||
         !uuid.test(row.id) ||
+        (row.category !== undefined &&
+          !categories.includes(row.category as Category)) ||
         typeof row.name !== 'string' ||
         !filename(row.name) ||
         typeof row.revision !== 'string' ||
@@ -503,11 +679,15 @@ function decodeLedger(raw?: Buffer): Tombstone[] {
   ) {
     refuse('invalid suppression ledger');
   }
-  return rows as Tombstone[];
+  return (rows as Partial<Tombstone>[]).map((row) => ({
+    ...(row as Tombstone),
+    category: (row.category as Category | undefined) ?? 'facts',
+  }));
 }
 
 export function validateMemory(files: ReadonlyMap<string, Buffer>) {
   const keys = new Map<string, Buffer>();
+  const paths = new Map<string, string>();
   const sources = new Set<string>();
   const ledger = decodeLedger(files.get('forgotten.md'));
   const active = new Set<string>();
@@ -525,7 +705,11 @@ export function validateMemory(files: ReadonlyMap<string, Buffer>) {
     if (extra !== undefined || !name) refuse('unsupported memory record');
     const fact = record(raw);
     let key: string;
-    if (dir === 'facts' && version === undefined && safeName(name)) {
+    if (
+      (categories as readonly string[]).includes(dir) &&
+      version === undefined &&
+      safeName(name)
+    ) {
       key = `fact:${fact.id}`;
       active.add(fact.id);
     } else if (
@@ -546,6 +730,7 @@ export function validateMemory(files: ReadonlyMap<string, Buffer>) {
     } else refuse('unsupported memory record');
     if (keys.has(key)) refuse('ambiguous memory record ID');
     keys.set(key, raw);
+    paths.set(key, path);
     const { provenance } = fact;
     if (provenance !== undefined) {
       if (!Array.isArray(provenance)) refuse('invalid fact provenance');
@@ -572,5 +757,5 @@ export function validateMemory(files: ReadonlyMap<string, Buffer>) {
   ) {
     refuse('unresolved suppression state; finish forget or restore first');
   }
-  return { keys, sources };
+  return { keys, paths, sources };
 }

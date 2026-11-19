@@ -19,9 +19,14 @@ import {
   type SubmissionRecord,
 } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import { obj, str } from '@earendil-works/pi-schema';
-import type { MemoryStore } from '../memory/store.js';
-import { refuse, Refusal, sha, stat } from '../workspace.js';
+import { obj, oneOf, opt, str } from '@earendil-works/pi-schema';
+import { join } from 'node:path';
+import { Audit } from '../audit.js';
+import { memoryCategory, type MemoryStore } from '../memory/store.js';
+import { categories, stores } from '../records.js';
+import { permitted } from '../policy.js';
+import { Journal, RecordStore, storeName } from '../stores.js';
+import { refuse, Refusal, sha, stat, uuid } from '../workspace.js';
 import { scriptedProvider, scriptedRef } from './scripted.js';
 import { instructions } from './guidance.js';
 import { scopeOf } from './sessions.js';
@@ -117,7 +122,26 @@ export async function openRuntime(store: MemoryStore, selected?: ModelRef) {
       if (id !== bound) refuse('wrong conversation binding');
       store.ws.authorize();
     };
-    const call = async (id: Conversation['id'], action: () => unknown) => {
+    const audit = new Audit(join(store.ws.system, 'audit'));
+    const call = async (
+      tool: string,
+      args: Record<string, unknown>,
+      id: Conversation['id'],
+      task: string,
+      action: () => unknown,
+    ) => {
+      const row = {
+        identity: store.ws.identity,
+        tool,
+        conversation: sha(String(id)).slice(0, 16),
+        task,
+        args: sha(JSON.stringify(args)).slice(0, 16),
+        fact:
+          typeof args.id === 'string' && uuid.test(args.id)
+            ? args.id
+            : undefined,
+      };
+      audit.record('tool.attempt', row);
       try {
         guard(id);
         const value = await action();
@@ -126,8 +150,16 @@ export async function openRuntime(store: MemoryStore, selected?: ModelRef) {
           value !== null &&
           'status' in value &&
           value.status === 'unresolved';
+        audit.record('tool.result', {
+          ...row,
+          status: unresolved ? 'unresolved' : 'ok',
+        });
         return { output: text(JSON.stringify(value)), isError: unresolved };
       } catch (error) {
+        audit.record('tool.result', {
+          ...row,
+          status: error instanceof Refusal ? 'denied' : 'failed',
+        });
         return {
           output: text(
             error instanceof Refusal
@@ -138,38 +170,193 @@ export async function openRuntime(store: MemoryStore, selected?: ModelRef) {
         };
       }
     };
-    registry.install(
-      defineExtension({
-        name: 'hermitcrab-memory',
-        tools: [
-          defineTool({
-            name: 'memory_inspect',
-            description:
-              'Inspect a fact by exact ID within this identity. Returns exact-byte revision and provenance.',
-            parameters: obj({ id: str() }),
-            replay: 'safe',
-            execute: (args, api) =>
-              call(api.conversationId, () => store.show(args.id)),
+    // Deny by default: the model sees only the tools its identity's capabilities
+    // permit. A capability the owner identity lacks is absent, not merely refused.
+    const tools = [];
+    // The model chooses only among known values: an invented category is not a hook
+    // for new behavior, and a small model should not have to guess the vocabulary.
+    const categoryField = oneOf(categories, {
+      description:
+        'facts for standing truths and preferences, decisions, goals, tasks, or reflections',
+    });
+    const storeField = oneOf(stores, {
+      description:
+        'knowledge, people, lists, projects, reminders or scratchpads',
+    });
+    const save = (api: { conversationId: unknown; taskId: unknown }) =>
+      `pi:${store.ws.binding.workspace}:${store.ws.identity}:${api.conversationId}:${String(api.taskId)}`;
+    if (permitted(store.ws, 'memory:read')) {
+      tools.push(
+        defineTool({
+          name: 'memory_inspect',
+          description:
+            'Inspect a record by exact ID within this identity. Returns exact-byte revision and provenance.',
+          parameters: obj({ id: str() }),
+          replay: 'safe',
+          execute: (args, api) =>
+            call(
+              'memory_inspect',
+              args,
+              api.conversationId,
+              String(api.taskId),
+              () => store.show(args.id),
+            ),
+        }),
+        defineTool({
+          name: 'memory_recall',
+          description:
+            'Recall stored records by query within this identity. Returns IDs, categories, revisions and a short excerpt. Forgotten content is never returned.',
+          parameters: obj({ query: str(), category: opt(categoryField) }),
+          replay: 'safe',
+          execute: (args, api) =>
+            call(
+              'memory_recall',
+              args,
+              api.conversationId,
+              String(api.taskId),
+              () =>
+                store.recall(
+                  args.query,
+                  args.category === undefined
+                    ? undefined
+                    : memoryCategory(args.category),
+                ),
+            ),
+        }),
+      );
+    }
+    if (permitted(store.ws, 'memory:write')) {
+      tools.push(
+        defineTool({
+          name: 'memory_save',
+          description:
+            'Save one durable fact, decision, goal, task or reflection. An exact repeat returns the stored record; a shared title with different content is returned for review instead of being merged or overwritten.',
+          parameters: obj({
+            category: categoryField,
+            title: str(),
+            body: str(),
           }),
-          defineTool({
-            name: 'memory_correct',
-            description:
-              'Replace only the Markdown body of an explicitly requested fact. Pass its inspected ID and revision. Do not retry unresolved corrections.',
-            parameters: obj({ id: str(), revision: str(), body: str() }),
-            replay: 'safe',
-            execute: (args, api) =>
-              call(api.conversationId, () =>
+          replay: 'safe',
+          execute: (args, api) =>
+            call(
+              'memory_save',
+              args,
+              api.conversationId,
+              String(api.taskId),
+              () =>
+                store.create(
+                  {
+                    category: memoryCategory(args.category),
+                    title: args.title,
+                    body: args.body,
+                    source: save(api),
+                  },
+                  String(api.taskId),
+                ),
+            ),
+        }),
+        defineTool({
+          name: 'memory_correct',
+          description:
+            'Replace only the Markdown body of an explicitly requested record. Pass its inspected ID and revision. Do not retry unresolved corrections.',
+          parameters: obj({ id: str(), revision: str(), body: str() }),
+          replay: 'safe',
+          execute: (args, api) =>
+            call(
+              'memory_correct',
+              args,
+              api.conversationId,
+              String(api.taskId),
+              () =>
                 store.correct(
                   args.id,
                   args.revision,
                   args.body,
                   String(api.taskId),
                 ),
-              ),
-          }),
-        ],
-      }),
-    );
+            ),
+        }),
+      );
+    }
+    if (permitted(store.ws, 'store:read')) {
+      tools.push(
+        defineTool({
+          name: 'store_list',
+          description:
+            'List stored records in one everyday store: knowledge, people, lists, projects, reminders or scratchpads.',
+          parameters: obj({ store: storeField }),
+          replay: 'safe',
+          execute: (args, api) =>
+            call(
+              'store_list',
+              args,
+              api.conversationId,
+              String(api.taskId),
+              () => new RecordStore(store.ws, storeName(args.store)).list(),
+            ),
+        }),
+        defineTool({
+          name: 'store_read',
+          description:
+            'Read one everyday-store record by exact ID, including its exact-byte revision.',
+          parameters: obj({ store: storeField, id: str() }),
+          replay: 'safe',
+          execute: (args, api) =>
+            call(
+              'store_read',
+              args,
+              api.conversationId,
+              String(api.taskId),
+              () =>
+                new RecordStore(store.ws, storeName(args.store)).show(args.id),
+            ),
+        }),
+      );
+    }
+    if (permitted(store.ws, 'store:write')) {
+      tools.push(
+        defineTool({
+          name: 'store_save',
+          description:
+            'Save one record to an everyday store. Removals and irreversible changes are owner-only and have no model tool.',
+          parameters: obj({ store: storeField, title: str(), body: str() }),
+          replay: 'safe',
+          execute: (args, api) =>
+            call(
+              'store_save',
+              args,
+              api.conversationId,
+              String(api.taskId),
+              () =>
+                new RecordStore(store.ws, storeName(args.store)).create({
+                  title: args.title,
+                  body: args.body,
+                  source: save(api),
+                }),
+            ),
+        }),
+      );
+    }
+    if (permitted(store.ws, 'journal:append')) {
+      tools.push(
+        defineTool({
+          name: 'journal_append',
+          description:
+            'Append one narrative entry to this identity journal for the current UTC day. Existing entries are never rewritten.',
+          parameters: obj({ text: str() }),
+          replay: 'safe',
+          execute: (args, api) =>
+            call(
+              'journal_append',
+              args,
+              api.conversationId,
+              String(api.taskId),
+              () => new Journal(store.ws).append(args.text),
+            ),
+        }),
+      );
+    }
+    registry.install(defineExtension({ name: 'hermitcrab-memory', tools }));
   }
   store.ws.checkDatabase();
   const open = async (readOnly: boolean) => {

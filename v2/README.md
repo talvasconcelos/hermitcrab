@@ -28,9 +28,32 @@ Run `hc chat`. Enter one message per line; type `/exit` or press Ctrl-D to close
 
 Use `hc session new` and then `hc chat REF` for a separate session. The configured model applies to new sessions only; existing sessions and pending turns keep their original Pi model binding. Hosted models still require explicit opt-in and credentials. `hc session list` and `hc session search TEXT` work after exit.
 
-Add owner-editable Markdown facts under `identities/owner/memory/facts/` using the format below. M2 chat can inspect or correct an existing fact by ID; saving new memories through chat and recall without an ID are not implemented yet.
+Add owner-editable Markdown records under `identities/owner/memory/<category>/` using the format below. Chat can inspect or correct a record by ID, save a new one, recall by query, write to the everyday stores, and append to the journal.
+
+Every owner mutation and model tool call is recorded in `system/hermitcrab-v2/audit/audit.jsonl` (mode 0600): one JSON row per event with a UTC timestamp, event name, identity, tool or command, record ID and digests. It never contains fact bodies, titles, prompts, tool arguments, revisions or credentials, so it is safe to share when reporting a problem. Model calls write `tool.attempt`/`tool.result`; owner commands write `owner.attempt`/`owner.result`, and a refusal writes `owner.refused` with its reason. Each mutation is recorded before it runs: if the trail cannot be written, the operation is refused instead of proceeding unrecorded. The file rotates at 256 KiB into `audit/archive/` and keeps the five newest archives. Read or copy it while no CLI process holds the workspace; do not edit it in place.
 
 Run `npm run format` from `v2/` to format source, test code, and package docs/config. Use `npm run format:check` to check without writing. Exact-byte test fixtures are excluded.
+
+## Records, stores and approvals
+
+Memory categories are `facts`, `decisions`, `goals`, `tasks` and `reflections`. Each identity also keeps the everyday stores `knowledge`, `people`, `lists`, `projects`, `reminders` and `scratchpads` as separate Markdown directories, plus the append-only `journal/<YYYY-MM-DD>.md`. All of them use the same record format: a UUID in frontmatter is record identity and the filename is only a readable hint. Memory categories keep one version and suppression space per identity rather than per directory; the everyday stores keep records and move removals to trash, without snapshots.
+
+```sh
+hc save facts 'Deployment rule' 'Deploy on Fridays only after review.'
+hc recall 'deployment rule'            # or: hc recall QUERY facts
+hc store knowledge save 'Runbook' 'Drain the queue before the swap.'
+hc store knowledge list
+hc store knowledge show ID
+hc store people remove ID              # moves the record to operational trash
+hc journal append 'Reviewed the runbook.'
+hc journal list ; hc journal show YYYY-MM-DD
+```
+
+- **Save is idempotent.** An exact repeat of the same title, body and source returns the stored record with no write and no snapshot. A confirmed match from a second source attaches that source once, with one snapshot. A shared title with different content returns `status: "review"` with the candidates and writes nothing; distinct claims need their own title. Content that was forgotten is refused.
+- **Recall is a bounded deterministic scan** over the identity's own records with suppression applied. There is no index to rebuild and no cross-identity read. A record saved in one session is recallable in the next.
+- **Deletion is reversible.** Everyday-store removals move the file to `system/hermitcrab-v2/trash/<identity>/`; memory uses `forget`/`restore`. Only `purge`, which also deletes snapshots, is irreversible.
+- **Approvals gate the irreversible.** `hc approve purge CATEGORY ID` prints a single-use, expiring token bound to the workspace, identity, action and target; `hc purge CATEGORY ID TOKEN` spends it. A stale, retargeted, expired or already-used token is refused before anything is deleted. An `archive import` that would add records to a non-empty destination needs `hc approve import BUNDLE` and the same token argument.
+- **Owner confinement.** Only the identity named by `owner` in `workspace.json` may approve, purge, or reach outside its identity root; a non-owner identity has no approval path. Critical system paths are refused for everyone. The model's tools never include delete, purge or execution: destructive changes are owner CLI actions only. `init` records the creating identity as `owner`; a workspace without that key grants these to no identity.
 
 ## Deterministic fixture smoke
 
@@ -54,12 +77,12 @@ hc forget "$id"
 hc restore "$id"
 ```
 
-Owner commands: `list`, `show ID`, `correct ID REVISION BODY`, `undo ID [VERSION]`, `forget ID`, `restore ID`. `history` views recent committed Pi entries (first 200 in transcript order for this slice). `turn PROVIDER MODEL REQUEST_ID PROMPT` prints a scoped submission token to stderr after admission. Use `resume PROVIDER MODEL SUBMISSION_TOKEN` with the same workspace, identity, and model. Request-ID deduplication is Pi-owned; recovery reacquires the original submission rather than submitting new input. Each conversation is bound to its original provider/model. Use `session new` to try a different model without changing the original conversation. The JSON `corrections` array is sourced from committed Pi results, not the assistant's explanation. A `done` answer can still contain an errored correction.
+Owner commands: `list`, `show ID`, `save CATEGORY TITLE BODY`, `recall QUERY [CATEGORY]`, `correct ID REVISION BODY`, `undo ID [VERSION]`, `forget ID`, `restore ID`, `purge CATEGORY ID TOKEN`, `approve purge|import ARGS`, `store STORE list|show ID|save TITLE BODY|remove ID`, `journal list|show [DATE]|append TEXT`. `history` views recent committed Pi entries (first 200 in transcript order for this slice). `turn PROVIDER MODEL REQUEST_ID PROMPT` prints a scoped submission token to stderr after admission. Use `resume PROVIDER MODEL SUBMISSION_TOKEN` with the same workspace, identity, and model. Request-ID deduplication is Pi-owned; recovery reacquires the original submission rather than submitting new input. Each conversation is bound to its original provider/model. Use `session new` to try a different model without changing the original conversation. The JSON `corrections` array is sourced from committed Pi results, not the assistant's explanation. A `done` answer can still contain an errored correction.
 
 ## Native fixture format
 
-- `workspace.json`: `version: 2`, `disposable: true`, workspace UUID `id`, and an `identities` object keyed by slugs. An identity has `active` and `hosted: { enabled, models }`. Roots are derived as `identities/<slug>`; identity config cannot redirect them.
-- `identities/<slug>/memory/facts/*.md`: UTF-8 Markdown with YAML frontmatter, a UUID `id`, and a nonblank `title`. Paths are rebuilt from embedded IDs. `show` reports frontmatter (including provenance) and the full-file SHA-256 revision. A correction replaces only the body; the entire frontmatter is preserved verbatim. The replacement body should retain any links still applicable to the corrected fact. A rename is fine when no write is pending; duplicate IDs instead block lookup and preserve both files.
+- `workspace.json`: `version: 2`, `disposable: true`, workspace UUID `id`, an optional `owner` identity slug (set by `init`; only that identity may approve, purge or reach outside its root), and an `identities` object keyed by slugs. An identity has `active` and `hosted: { enabled, models }`. Roots are derived as `identities/<slug>`; identity config cannot redirect them.
+- `identities/<slug>/memory/<category>/*.md` and `identities/<slug>/<store>/*.md`: UTF-8 Markdown with YAML frontmatter, a UUID `id`, and a nonblank `title`. New records also carry `type` and `provenance`; unknown fields are preserved verbatim on body-only corrections. Paths are rebuilt from embedded IDs. `show` reports frontmatter (including provenance) and the full-file SHA-256 revision. A correction replaces only the body; the entire frontmatter is preserved verbatim. The replacement body should retain any links still applicable to the corrected fact. A rename is fine when no write is pending; duplicate IDs instead block lookup and preserve both files.
 - `memory/versions/<id>/<12-digit-order>.md`: exact pre-images. Undo uses the numeric order, never mtime or a prefix ID, and snapshots what it displaces. Fixture alpha starts with a Tea preference and one version plus an alpha-only Desk fact; beta has its own Tea preference with the same ID.
 - `memory/forgotten.md`: Markdown wrapping a JSON array of tombstones (`id`, `name`, `revision`, `fingerprint`). Exact archived bytes live in `memory/forgotten/<id>.md`. Suppression matches the ID or SHA-256 of the body after NFKC, Unicode lowercase, trimming, and whitespace collapse. `ＡＬＰＨＡ_PRIVATE\tPREFERS BLACK TEA.` and `alpha_private prefers black tea.` match (with the same punctuation); `likes dark tea` is a paraphrase and does not match. Forget does not purge transcripts, snapshots, or backups. M1 does not implement extraction or new fact creation. Restore never overwrites a competing live file.
 - `system/hermitcrab-v2/`: private operational state. One SQLite file uses per-identity Pi table namespaces: one writable harness at a time, isolated scheduling and transcripts. App-level writer exclusion uses a kernel lock on the workspace directory, held by the CLI until exit. Correction intents are keyed by Pi tool task ID within the workspace and identity; operational files contain private pre-/post-images. Do not print, publish or manually edit them. Unresolved corrections preserve the evidence and block further managed mutations to that fact pending review. Interrupted owner-only corrections may also require manual review.
@@ -86,6 +109,8 @@ hc archive import "$bundle"            # unchanged
 hc list
 hc session list
 ```
+
+A bundle also carries the everyday stores and the journal in an additive `stores` array; a bundle written before those records existed keeps the same `version: 1` shape. Only the owner identity may write or read a bundle outside the workspace; a non-owner identity is confined to its own root. The bundle path is an owner CLI choice, not model input, so it is recorded in the audit trail (digest only) rather than prompted for; approvals gate app-initiated irreversible or widening actions, not destinations the operator typed. A bundle covers every identity store and journal day file by design; credentials, hosted consent, Pi SQLite state and operational files are never included. An import into an empty destination publishes the whole identity in one rename. An import into a non-empty destination is either an exact repeat (`unchanged`) or a set of additions that requires `hc approve import "$bundle"` and the returned token: `hc archive import "$bundle" TOKEN`. Divergent bytes under the same record key are refused and reported by key and digest, and the destination is left untouched — approvals never authorize overwriting or reviving forgotten content.
 
 The versioned JSON contains `workspace`, `identity`, `memory` (`{path,file}` records), and `history`. Each file payload carries its byte length (`bytes`), SHA-256 (`sha256`), and canonical RFC 4648 `base64`. Memory paths relative to the identity's `memory/` map to embedded fact UUIDs, snapshot UUID/order pairs, forgotten UUIDs, or the single suppression ledger. Markdown and ledger bytes are preserved, including line endings. Bounds: 32 MiB bundle, 2,000 memory files, 512 KiB per file, 12 MiB total memory, 8 MiB history.
 

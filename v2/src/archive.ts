@@ -4,8 +4,13 @@ import {
   renameSync,
   rmSync,
   realpathSync,
+  unlinkSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { Audit } from './audit.js';
+import { consume } from './approvals.js';
+import { zone } from './policy.js';
+import { categories, record, stores } from './records.js';
 import {
   validateMemory,
   type Boundary,
@@ -38,8 +43,15 @@ const bundleLimit = 32 * 1024 * 1024;
 const memoryLimit = 12 * 1024 * 1024;
 const fileLimit = 512 * 1024;
 const maxFiles = 2_000;
-const supportedPath =
-  /^(?:facts\/[^/]+\.md|versions\/[a-f0-9-]{36}\/[0-9]{12}\.md|forgotten\/[a-f0-9-]{36}\.md|forgotten\.md)$/u;
+const supportedPath = new RegExp(
+  `^(?:(?:${categories.join('|')})/[^/]+\\.md|versions/[a-f0-9-]{36}/[0-9]{12}\\.md|forgotten/[a-f0-9-]{36}\\.md|forgotten\\.md)$`,
+  'u',
+);
+const storePath = new RegExp(
+  `^(?:(?:${stores.join('|')})/[^/]+\\.md|journal/[0-9]{4}-[0-9]{2}-[0-9]{2}\\.md)$`,
+  'u',
+);
+const journalPath = /^journal\/[0-9]{4}-[0-9]{2}-[0-9]{2}\.md$/u;
 
 function archivePath(ws: Workspace, input: string) {
   const path = resolve(input);
@@ -55,7 +67,8 @@ function archivePath(ws: Workspace, input: string) {
     refuse(error);
   }
   if (parent !== dirname(path)) refuse(error);
-  return path;
+  // A non-owner identity has no path outside its own root, including a bundle path.
+  return { path, placement: zone(ws, path) };
 }
 
 function readMemory(root: string) {
@@ -71,7 +84,7 @@ function readMemory(root: string) {
   const names = (path: string) =>
     stat(path) ? readdirSync(folder(path)).sort() : [];
   if (stat(join(root, 'forgotten.md'))) add('forgotten.md');
-  for (const dir of ['facts', 'forgotten']) {
+  for (const dir of [...categories, 'forgotten']) {
     for (const name of names(join(root, dir)))
       if (!name.startsWith('.') && name.endsWith('.md')) add(`${dir}/${name}`);
   }
@@ -80,6 +93,26 @@ function readMemory(root: string) {
     for (const name of names(join(root, 'versions', id)))
       if (!name.startsWith('.') && name.endsWith('.md'))
         add(`versions/${id}/${name}`);
+  }
+  return files;
+}
+
+function readStores(root: string) {
+  const files = new Map<string, Buffer>();
+  let size = 0;
+  for (const name of [...stores, 'journal']) {
+    const dir = join(root, name);
+    if (!stat(dir)) continue;
+    for (const file of readdirSync(folder(dir)).sort()) {
+      if (file.startsWith('.') || !file.endsWith('.md')) continue;
+      const path = `${name}/${file}`;
+      if (!storePath.test(path)) refuse('unsupported store record');
+      const raw = boundedBytes(join(dir, file), fileLimit);
+      if (!raw || files.size >= maxFiles || (size += raw.length) > memoryLimit)
+        refuse('store archive exceeds limits or file changed');
+      if (!journalPath.test(path)) record(raw);
+      files.set(path, raw);
+    }
   }
   return files;
 }
@@ -151,10 +184,21 @@ export async function archive(
   action: 'export' | 'import',
   input: string,
   boundary?: Boundary,
+  token?: string,
 ) {
   const { ws } = store;
   ws.authorize();
-  const path = archivePath(ws, input);
+  const { path, placement } = archivePath(ws, input);
+  const audit = new Audit(join(ws.system, 'audit'));
+  // The bundle path is an owner CLI choice, not model input: it is recorded rather
+  // than prompted for. Non-owners cannot reach this branch (zone refuses them).
+  if (placement === 'outside')
+    audit.record('archive.placement', {
+      identity: ws.identity,
+      action,
+      placement,
+      path: sha(path).slice(0, 16),
+    });
   const pending = await harness?.inspect(ctx);
   if (pending?.submissions.length || pending?.tasks.length)
     refuse('pending turn; resume before archive operations');
@@ -163,6 +207,7 @@ export async function archive(
   if (action === 'export') {
     const files = readMemory(memory);
     const { sources } = validateMemory(files);
+    const extras = readStores(ws.identityRoot);
     const rows = (await histories(ws, harness)).map(({ ref, entries }) => ({
       ref,
       entries,
@@ -174,10 +219,18 @@ export async function archive(
         version: 1,
         workspace: ws.binding.workspace,
         identity: ws.identity,
-        memory: [...files].map(([path, bytes]) => ({
-          path,
+        memory: [...files].map(([file, bytes]) => ({
+          path: file,
           file: pack(bytes),
         })),
+        ...(extras.size
+          ? {
+              stores: [...extras].map(([file, bytes]) => ({
+                path: file,
+                file: pack(bytes),
+              })),
+            }
+          : {}),
         history: pack(history),
       }) + '\n',
     );
@@ -187,6 +240,7 @@ export async function archive(
     return {
       status: 'exported',
       files: files.size,
+      stores: extras.size,
       sessions: rows.length,
       ...references(sources, ws, rows),
     };
@@ -202,14 +256,29 @@ export async function archive(
   }
   if (
     !object(value) ||
-    Object.keys(value).length !== 5 ||
+    !['version', 'workspace', 'identity', 'memory', 'history'].every((key) =>
+      Object.hasOwn(value, key),
+    ) ||
+    Object.keys(value).some(
+      (key) =>
+        ![
+          'version',
+          'workspace',
+          'identity',
+          'memory',
+          'stores',
+          'history',
+        ].includes(key),
+    ) ||
     value.version !== 1 ||
     typeof value.workspace !== 'string' ||
     !uuid.test(value.workspace) ||
     value.workspace === ws.binding.workspace ||
     value.identity !== ws.identity ||
     !Array.isArray(value.memory) ||
-    value.memory.length > maxFiles
+    value.memory.length > maxFiles ||
+    (value.stores !== undefined &&
+      (!Array.isArray(value.stores) || value.stores.length > maxFiles))
   )
     refuse('unsupported archive version or scope');
   const files = new Map<string, Buffer>();
@@ -229,15 +298,38 @@ export async function archive(
       refuse('memory archive exceeds size limit');
     files.set(row.path, raw);
   }
-  const { keys, sources } = validateMemory(files);
+  const extras = new Map<string, Buffer>();
+  for (const row of Array.isArray(value.stores) ? value.stores : []) {
+    if (
+      !object(row) ||
+      Object.keys(row).length !== 2 ||
+      typeof row.path !== 'string' ||
+      row.path.length > 255 ||
+      !storePath.test(row.path) ||
+      extras.has(row.path)
+    )
+      refuse('invalid or duplicate archive path');
+    const raw = unpack(row.file, fileLimit);
+    if ((size += raw.length) > memoryLimit)
+      refuse('store archive exceeds size limit');
+    if (!journalPath.test(row.path)) record(raw);
+    extras.set(row.path, raw);
+  }
+  const { keys, paths, sources } = validateMemory(files);
   const history = unpack(value.history, historyBytes);
   const rows = decodeHistory(history, ws.identity);
   if (rows.some((row) => parseRef(row.ref).origin === ws.binding.workspace))
     refuse('archive history overlaps the destination origin');
   const report = references(sources, ws, rows);
+  const counts = {
+    files: files.size,
+    stores: extras.size,
+    sessions: rows.length,
+  };
 
-  // Prepare and publish an entire identity in one rename; never publish a ledger and facts separately.
-  // Only an empty root can be replaced. A failed attempt leaves the bundle and destination intact.
+  // The destination is replaced as a whole only when it is empty. Otherwise the
+  // bundle must be either an exact repeat or a set of additions the owner approved;
+  // any divergence is reported and left untouched.
   const prior = readdirSync(ws.identityRoot);
   if (prior.length) {
     const existing = validateMemory(readMemory(memory)).keys;
@@ -273,21 +365,69 @@ export async function archive(
           `archive conflict session ${row.ref}: existing ${sha(old)}, incoming ${sha(incoming)}`,
         );
     }
+    const additions = new Map<string, Buffer>();
+    const current = readStores(ws.identityRoot);
+    for (const [file, incoming] of extras) {
+      const old = current.get(file);
+      if (old && !old.equals(incoming))
+        refuse(
+          `archive conflict ${file}: existing ${sha(old)}, incoming ${sha(incoming)}`,
+        );
+      if (!old) additions.set(file, incoming);
+    }
+    const newMemory = [...keys.keys()].some((key) => !existing.has(key));
     if (
       existing.size === keys.size &&
       [...keys].every(([key, bytes]) => existing.get(key)?.equals(bytes)) &&
       saved &&
       byRef.size === rows.length &&
-      rows.every((row) => byRef.get(row.ref) === JSON.stringify(row))
+      rows.every((row) => byRef.get(row.ref) === JSON.stringify(row)) &&
+      !newMemory &&
+      !additions.size
     ) {
-      return {
-        status: 'unchanged',
-        files: files.size,
-        sessions: rows.length,
-        ...report,
-      };
+      return { status: 'unchanged', ...counts, ...report };
     }
-    refuse('archive destination is not empty; no changes made');
+    if (!token)
+      refuse('archive destination is not empty; owner approval is required');
+    consume(ws, audit, 'import', [path], token);
+    let imported = 0;
+    const written: string[] = [];
+    try {
+      for (const [file, data] of additions) {
+        const target = join(ws.identityRoot, file);
+        folder(dirname(target), true);
+        publish(target, data, true);
+        written.push(target);
+        imported++;
+      }
+      for (const [key] of keys) {
+        if (existing.has(key)) continue;
+        const file = paths.get(key)!;
+        const target = join(ws.identityRoot, 'memory', file);
+        folder(dirname(target), true);
+        publish(target, keys.get(key)!, true);
+        written.push(target);
+        imported++;
+      }
+      if (!saved) {
+        const target = join(ws.identityRoot, historyFile);
+        publish(target, Buffer.from(JSON.stringify(rows)), true);
+        written.push(target);
+        imported++;
+      }
+    } catch {
+      // Additions are new files only, so the merge can be undone exactly. The token
+      // stays spent; a retry recomputes the same plan from the untouched bundle.
+      for (const target of written) {
+        try {
+          unlinkSync(target);
+        } catch {
+          // A leftover addition is byte-identical to the bundle and reported next run.
+        }
+      }
+      refuse('archive merge failed; additions rolled back');
+    }
+    return { status: 'merged', imported, ...counts, ...report };
   }
   if (
     (await harness?.commit((tx) => tx.scanConversations({}, 1), ctx))?.items
@@ -301,13 +441,18 @@ export async function archive(
   mkdirSync(stage, { mode: 0o700 });
   try {
     const dir = folder(join(stage, 'memory'), true);
-    folder(join(dir, 'facts'), true);
-    for (const [path, raw] of files) {
-      const parts = path.split('/');
+    for (const category of categories) folder(join(dir, category), true);
+    for (const [file, data] of files) {
+      const parts = file.split('/');
       let parent = dir;
       for (const part of parts.slice(0, -1))
         parent = folder(join(parent, part), true);
-      publish(join(parent, parts.at(-1)!), raw, true);
+      publish(join(parent, parts.at(-1)!), data, true);
+    }
+    for (const [file, data] of extras) {
+      const target = join(stage, file);
+      folder(dirname(target), true);
+      publish(target, data, true);
     }
     publish(join(stage, historyFile), Buffer.from(JSON.stringify(rows)), true);
     await boundary?.('archive-staged');
@@ -316,10 +461,5 @@ export async function archive(
   } finally {
     if (stat(stage)) rmSync(stage, { recursive: true });
   }
-  return {
-    status: 'imported',
-    files: files.size,
-    sessions: rows.length,
-    ...report,
-  };
+  return { status: 'imported', ...counts, ...report };
 }

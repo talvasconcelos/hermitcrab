@@ -811,7 +811,16 @@ test(
       requests.push(request);
       assert.deepEqual(
         request.tools.map((tool) => tool.function.name),
-        ['memory_inspect', 'memory_correct'],
+        [
+          'memory_inspect',
+          'memory_recall',
+          'memory_save',
+          'memory_correct',
+          'store_list',
+          'store_read',
+          'store_save',
+          'journal_append',
+        ],
       );
       const chunk = {
         id: 'fixture',

@@ -681,7 +681,16 @@ test('Ollama inspect/correct uses only loopback with hosted consent disabled; re
     );
     assert.deepEqual(
       request.tools.map((tool) => tool.function.name),
-      ['memory_inspect', 'memory_correct'],
+      [
+        'memory_inspect',
+        'memory_recall',
+        'memory_save',
+        'memory_correct',
+        'store_list',
+        'store_read',
+        'store_save',
+        'journal_append',
+      ],
     );
     const last = request.messages.at(-1);
     const inspected =

@@ -1,0 +1,101 @@
+import { randomUUID } from 'node:crypto';
+import { renameSync } from 'node:fs';
+import { join } from 'node:path';
+import { Audit } from './audit.js';
+import { allow } from './policy.js';
+import {
+  bytes,
+  folder,
+  object,
+  publish,
+  refuse,
+  sha,
+  uuid,
+  Workspace,
+} from './workspace.js';
+
+export const approvalActions = ['purge', 'import'] as const;
+export type ApprovalAction = (typeof approvalActions)[number];
+
+export const approvalAction = (value: string): ApprovalAction => {
+  if (!(approvalActions as readonly string[]).includes(value))
+    refuse('invalid approval action');
+  return value as ApprovalAction;
+};
+const lifetime = 60 * 60 * 1000;
+
+export const argsDigest = (args: readonly string[]) =>
+  sha(JSON.stringify(args));
+
+// An approval is one identity-bound, action-bound, single-use token for work that is
+// irreversible or wider than the identity root. Only the owner identity can mint or
+// spend one; a non-owner identity has no approval path at all. The token is consumed
+// by renaming it before the action runs, so a restart cannot replay it.
+export function approve(
+  ws: Workspace,
+  audit: Audit,
+  action: ApprovalAction,
+  args: readonly string[],
+) {
+  allow(ws, 'admin');
+  approvalAction(action);
+  if (!args.length || args.length > 4 || args.some((item) => item.length > 500))
+    refuse('invalid approval arguments');
+  const value = {
+    version: 1,
+    id: randomUUID(),
+    workspace: ws.binding.workspace,
+    identity: ws.identity,
+    action,
+    args: argsDigest(args),
+    expires: new Date(Date.now() + lifetime).toISOString(),
+  };
+  const dir = folder(join(ws.system, 'approvals'), true);
+  publish(join(dir, `${value.id}.json`), JSON.stringify(value, null, 2), true);
+  audit.record('approval.issued', {
+    identity: ws.identity,
+    action,
+    approval: value.id,
+    args: value.args,
+  });
+  return value;
+}
+
+export function consume(
+  ws: Workspace,
+  audit: Audit,
+  action: ApprovalAction,
+  args: readonly string[],
+  token: string,
+) {
+  allow(ws, 'admin');
+  if (!uuid.test(token)) refuse('invalid approval token');
+  const dir = folder(join(ws.system, 'approvals'), true);
+  const path = join(dir, `${token}.json`);
+  const raw = bytes(path);
+  if (!raw) refuse('approval not found or already used');
+  let value: unknown;
+  try {
+    value = JSON.parse(raw.toString());
+  } catch {
+    refuse('invalid approval');
+  }
+  if (
+    !object(value) ||
+    value.version !== 1 ||
+    value.id !== token ||
+    value.workspace !== ws.binding.workspace ||
+    value.identity !== ws.identity ||
+    value.action !== action ||
+    value.args !== argsDigest(args) ||
+    typeof value.expires !== 'string' ||
+    !(Date.parse(value.expires) > Date.now())
+  )
+    refuse('approval does not match this action');
+  renameSync(path, `${path}.used`);
+  audit.record('approval.used', {
+    identity: ws.identity,
+    action,
+    approval: token,
+  });
+}
