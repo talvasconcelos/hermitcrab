@@ -51,6 +51,10 @@ const storePath = new RegExp(
   `^(?:(?:${stores.join('|')})/[^/]+\\.md|journal/[0-9]{4}-[0-9]{2}-[0-9]{2}\\.md)$`,
   'u',
 );
+const storeVersionPath = new RegExp(
+  `^(?:${stores.join('|')})/versions/[a-f0-9-]{36}/[0-9]{12}\\.md$`,
+  'u',
+);
 const journalPath = /^journal\/[0-9]{4}-[0-9]{2}-[0-9]{2}\.md$/u;
 
 function archivePath(ws: Workspace, input: string) {
@@ -112,6 +116,24 @@ function readStores(root: string) {
         refuse('store archive exceeds limits or file changed');
       if (!journalPath.test(path)) record(raw);
       files.set(path, raw);
+    }
+    const versions = join(dir, 'versions');
+    if (!stat(versions)) continue;
+    for (const id of readdirSync(folder(versions)).sort()) {
+      if (!uuid.test(id)) refuse('invalid store version directory');
+      for (const file of readdirSync(folder(join(versions, id))).sort()) {
+        const path = `${name}/versions/${id}/${file}`;
+        if (!storeVersionPath.test(path)) refuse('unsupported store record');
+        const raw = boundedBytes(join(versions, id, file), fileLimit);
+        if (
+          !raw ||
+          files.size >= maxFiles ||
+          (size += raw.length) > memoryLimit
+        )
+          refuse('store archive exceeds limits or file changed');
+        if (record(raw).id !== id) refuse('store version binding mismatch');
+        files.set(path, raw);
+      }
     }
   }
   return files;
@@ -305,14 +327,21 @@ export async function archive(
       Object.keys(row).length !== 2 ||
       typeof row.path !== 'string' ||
       row.path.length > 255 ||
-      !storePath.test(row.path) ||
+      (!storePath.test(row.path) && !storeVersionPath.test(row.path)) ||
       extras.has(row.path)
     )
       refuse('invalid or duplicate archive path');
     const raw = unpack(row.file, fileLimit);
     if ((size += raw.length) > memoryLimit)
       refuse('store archive exceeds size limit');
-    if (!journalPath.test(row.path)) record(raw);
+    if (!journalPath.test(row.path)) {
+      const bound = /^[^/]+\/versions\/([a-f0-9-]{36})\/[0-9]{12}\.md$/u.exec(
+        row.path,
+      );
+      if (bound && record(raw).id !== bound[1])
+        refuse('store version binding mismatch');
+      if (!bound) record(raw);
+    }
     extras.set(row.path, raw);
   }
   const { keys, paths, sources } = validateMemory(files);
@@ -395,7 +424,7 @@ export async function archive(
     try {
       for (const [file, data] of additions) {
         const target = join(ws.identityRoot, file);
-        folder(dirname(target), true);
+        mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
         publish(target, data, true);
         written.push(target);
         imported++;
@@ -451,7 +480,7 @@ export async function archive(
     }
     for (const [file, data] of extras) {
       const target = join(stage, file);
-      folder(dirname(target), true);
+      mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
       publish(target, data, true);
     }
     publish(join(stage, historyFile), Buffer.from(JSON.stringify(rows)), true);

@@ -4,10 +4,12 @@ import { join } from 'node:path';
 import {
   allocate,
   compose,
+  key,
   record,
   scan,
   sources,
   stores,
+  statusOf,
   type StoreName,
 } from './records.js';
 import { allow } from './policy.js';
@@ -16,6 +18,7 @@ import {
   folder,
   publish,
   refuse,
+  Refusal,
   sha,
   stat,
   uuid,
@@ -28,6 +31,123 @@ export const storeName = (value: string): StoreName => {
   if (!(stores as readonly string[]).includes(value)) refuse('invalid store');
   return value as StoreName;
 };
+
+// Checklist items are flat Markdown task-list lines outside fenced code blocks.
+// Every other byte, including line endings, is preserved when one item changes.
+const itemKey = (text: string) =>
+  key(text)
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
+    .trim();
+
+export function checklist(body: string) {
+  if (body.length > 32_768 || body.includes('\0'))
+    refuse('invalid checklist body');
+  const entries: { text: string; done: boolean; start: number; end: number }[] =
+    [];
+  let fence: string | undefined;
+  for (const line of body.matchAll(/[^\r\n]+(?:\r\n|\n|\r)?|\r\n|\n|\r/gu)) {
+    const text = line[0].replace(/\r?\n$|\r$/u, '');
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(text);
+    if (fence) {
+      if (marker && marker[1].startsWith(fence) && !marker[2].trim())
+        fence = undefined;
+      continue;
+    }
+    if (marker) {
+      fence = marker[1];
+      continue;
+    }
+    const item = /^[-*+] \[([ xX])\][ \t]+(.+)$/u.exec(text);
+    if (item && itemKey(item[2])) {
+      entries.push({
+        text: item[2].trim(),
+        done: item[1] !== ' ',
+        start: line.index,
+        end: line.index + line[0].length,
+      });
+    } else if (
+      /^[ \t]*[-*+][ \t]*\[/u.test(text) &&
+      !/^[ \t]*[-*+][ \t]+\[[^\]]+\](?:\(|\[)/u.test(text)
+    ) {
+      refuse('malformed checklist line; use - [ ] or - [x] and item text');
+    }
+  }
+  if (fence) refuse('unclosed checklist code fence');
+  return entries;
+}
+
+export function checklistView(body: string) {
+  const items = checklist(body).map(({ text, done }) => ({ text, done }));
+  const remaining = items.filter((item) => !item.done).map((item) => item.text);
+  return {
+    items,
+    remaining,
+    remainingCount: remaining.length,
+    completedCount: items.length - remaining.length,
+  };
+}
+
+const itemText = (value: string) => {
+  if (
+    value.length > 200 ||
+    /[\u0000-\u001f\u007f\u2028\u2029]/u.test(value) ||
+    !itemKey(value)
+  )
+    refuse('invalid checklist item text');
+  return value.trim();
+};
+
+export function addItems(body: string, items: readonly string[]) {
+  if (!items.length || items.length > 20)
+    refuse('provide 1–20 checklist items');
+  const seen = new Set(checklist(body).map((item) => itemKey(item.text)));
+  const lines: string[] = [];
+  for (const value of items) {
+    const text = itemText(value);
+    const id = itemKey(text);
+    if (!seen.has(id)) {
+      seen.add(id);
+      lines.push(`- [ ] ${text}`);
+    }
+  }
+  if (!lines.length) return body;
+  const newline = body.match(/\r?\n/u)?.[0] ?? '\n';
+  return (
+    body +
+    (body && !body.endsWith('\n') ? newline : '') +
+    lines.join(newline) +
+    newline
+  );
+}
+
+// Item identity is normalized text, as in the Python line. An exact match wins; a
+// substring match is accepted only when it identifies exactly one item.
+export function editItem(
+  body: string,
+  operation: 'check' | 'uncheck' | 'remove',
+  query: string,
+) {
+  const normalized = itemKey(itemText(query));
+  const items = checklist(body);
+  const exact = items.filter((item) => itemKey(item.text) === normalized);
+  const matches = exact.length
+    ? exact
+    : items.filter((item) => {
+        const candidate = itemKey(item.text);
+        return candidate.includes(normalized) || normalized.includes(candidate);
+      });
+  if (!matches.length) refuse('checklist item not found');
+  if (matches.length !== 1)
+    refuse('ambiguous checklist item; use its full unique text');
+  const { start, end, done } = matches[0];
+  if (operation === 'remove') return body.slice(0, start) + body.slice(end);
+  if (done === (operation === 'check')) return body;
+  return (
+    body.slice(0, start + 3) +
+    (operation === 'check' ? 'x' : ' ') +
+    body.slice(start + 4)
+  );
+}
 
 // Everyday stores hold readable Markdown records. They share the identity-scoped
 // record shape with memory, but not its correction journal: a stale revision is
@@ -60,9 +180,40 @@ export class RecordStore {
     return found;
   }
 
+  find(id: string) {
+    if (!uuid.test(id)) refuse('invalid record ID');
+    return this.scan().get(id);
+  }
+
+  // Lists may be addressed by exact ID or by a unique title, as an owner would.
+  checklistRecord(ref: string) {
+    if (this.name !== 'lists') refuse('invalid checklist store');
+    const name = ref.trim();
+    if (!name || name.length > 200 || /[\u0000-\u001f\u007f]/u.test(name))
+      refuse('invalid checklist name or ID');
+    const records = this.scan();
+    if (uuid.test(name)) return records.get(name);
+    const matches = [...records.values()].filter(
+      (item) => key(item.title) === key(name),
+    );
+    if (matches.length > 1) refuse('ambiguous checklist title; use its ID');
+    return matches[0];
+  }
+
   list() {
     return [...this.scan().values()]
-      .map(({ id, title, revision }) => ({ id, title, revision }))
+      .map((item) => {
+        const { id, title, revision } = item;
+        const row = { id, title, revision, status: statusOf(item) };
+        if (this.name !== 'lists') return row;
+        try {
+          const { remainingCount, completedCount } = checklistView(item.body);
+          return { ...row, remainingCount, completedCount };
+        } catch (error) {
+          if (!(error instanceof Refusal)) throw error;
+          return { ...row, invalidChecklist: true };
+        }
+      })
       .sort((a, b) => a.title.localeCompare(b.title));
   }
   show(id: string) {
@@ -113,6 +264,23 @@ export class RecordStore {
       revision: sha(raw),
     };
   }
+  // A checklist edit keeps the displaced bytes as an exact pre-image, so a toggle is
+  // reviewable and reversible without a second place to store list content.
+  private revisions(id: string) {
+    const root = join(this.dir(), 'versions', id);
+    if (!stat(root)) return [];
+    return readdirSync(folder(root))
+      .filter((name) => /^[0-9]{12}\.md$/.test(name))
+      .map((name) => Number(name.slice(0, -3)))
+      .sort((a, b) => a - b);
+  }
+  private snapshot(item: Item) {
+    const order = (this.revisions(item.id).at(-1) ?? 0) + 1;
+    const root = folder(join(this.dir(), 'versions'), true);
+    const dir = folder(join(root, item.id), true);
+    publish(join(dir, `${String(order).padStart(12, '0')}.md`), item.raw, true);
+    return order;
+  }
   update(id: string, revision: string, body: string) {
     if (!body.trim() || body.length > 32_768 || body.includes('\0'))
       refuse('invalid record body');
@@ -120,8 +288,19 @@ export class RecordStore {
     if (item.revision !== revision) refuse('stale revision');
     const raw = Buffer.from(item.header + body);
     if (raw.equals(item.raw)) return { status: 'unchanged', id, revision };
+    if (this.name === 'lists') this.snapshot(item);
     publish(item.path, raw);
     return { status: 'updated', id, store: this.name, revision: sha(raw) };
+  }
+  undo(id: string, version?: number) {
+    if (this.name !== 'lists') refuse('undo is available for checklists');
+    const item = this.item(id);
+    const selected = version ?? this.revisions(id).at(-1);
+    if (selected === undefined) refuse('no snapshot');
+    const name = `${String(selected).padStart(12, '0')}.md`;
+    const previous = bytes(join(this.dir(), 'versions', id, name));
+    if (!previous || record(previous).id !== id) refuse('snapshot not found');
+    return this.update(id, item.revision, record(previous).body);
   }
   remove(id: string) {
     const item = this.item(id);

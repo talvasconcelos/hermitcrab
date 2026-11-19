@@ -102,6 +102,39 @@ export function metaOf(frontmatter: string) {
   return meta;
 }
 
+export const lifecycle = {
+  tasks: ['open', 'in_progress', 'done', 'deferred'],
+  goals: ['active', 'achieved', 'abandoned'],
+  decisions: ['active', 'superseded'],
+} as const;
+
+const lifecycleValues = (type?: string): readonly string[] | undefined =>
+  type !== undefined && Object.hasOwn(lifecycle, type)
+    ? lifecycle[type as keyof typeof lifecycle]
+    : undefined;
+
+export function statusOf(item: Item, type = item.type) {
+  const { status } = metaOf(item.frontmatter);
+  return typeof status === 'string' ? status : lifecycleValues(type)?.[0];
+}
+
+// Rewrite only the frontmatter status line. Body bytes, line endings, unknown
+// fields and any other formatting are kept exactly as they were.
+export function withStatus(item: Item, value: string, type = item.type) {
+  const values = lifecycleValues(type);
+  if (!values) refuse('record category has no lifecycle status');
+  if (!values.includes(value)) refuse('invalid status for record category');
+  const { status } = metaOf(item.frontmatter);
+  if (status === value) return item.raw;
+  const nl = item.header.includes('\r\n') ? '\r\n' : '\n';
+  const lines = item.frontmatter.split(/\r?\n/u);
+  const line = `status: ${value}`;
+  const index = lines.findIndex((entry) => /^status:/u.test(entry));
+  if (index === -1) lines.push(line);
+  else lines[index] = line;
+  return Buffer.from(`---${nl}${lines.join(nl)}${nl}---${nl}${item.body}`);
+}
+
 export function compose(
   fields: {
     id: string;
