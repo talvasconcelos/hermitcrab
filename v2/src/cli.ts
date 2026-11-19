@@ -8,10 +8,19 @@ import { ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable';
 import { MemoryStore, memoryCategory, type Boundary } from './memory/store.js';
 import { Audit } from './audit.js';
 import { archive } from './archive.js';
+import { tickBackground } from './background.js';
 import { approvalAction, approve, consume } from './approvals.js';
 import { categories } from './records.js';
 import { Journal, RecordStore, storeName } from './stores.js';
 import { openRuntime } from './pi/runtime.js';
+import {
+  Reminders,
+  reminderReceipts,
+  tickReminders,
+  wallClock,
+  type Clock,
+  type TickBoundary,
+} from './reminders.js';
 import { liveRef, scopeOf, sessionView } from './pi/sessions.js';
 import {
   folder,
@@ -42,10 +51,10 @@ function configuredModel(ws: Workspace) {
   return { provider: model.provider, modelId: model.modelId };
 }
 
-async function chat(store: MemoryStore, ref?: string) {
+async function chat(store: MemoryStore, ref: string | undefined, clock: Clock) {
   const { ws } = store;
   const id = ref === undefined ? ROOT_CONVERSATION_ID : liveRef(ws, ref);
-  const reader = await openRuntime(store);
+  const reader = await openRuntime(store, undefined, clock);
   const { model, pending } = await (async () => {
     try {
       const conv = await reader.harness?.conversation(id, ctx);
@@ -91,7 +100,7 @@ async function chat(store: MemoryStore, ref?: string) {
         prompt();
         continue;
       }
-      const runtime = await openRuntime(store, model);
+      const runtime = await openRuntime(store, model, clock);
       try {
         const result = await runtime.turn(
           resume ? { resume } : { request: randomUUID(), prompt: message },
@@ -138,7 +147,12 @@ async function chat(store: MemoryStore, ref?: string) {
   }
 }
 
-export async function main(argv = process.argv.slice(2), boundary?: Boundary) {
+export async function main(
+  argv = process.argv.slice(2),
+  boundary?: Boundary,
+  clock: Clock = wallClock,
+  tickBoundary?: TickBoundary,
+) {
   let command: string | undefined;
   let identity: string | undefined;
   let audit: Audit | undefined;
@@ -154,7 +168,7 @@ export async function main(argv = process.argv.slice(2), boundary?: Boundary) {
       !selected
     ) {
       refuse(
-        'usage: --workspace PATH --identity ID init|chat|list|show|save|recall|correct|undo|forget|restore|purge|approve|store|journal|turn|resume|history|session|archive',
+        'usage: --workspace PATH --identity ID init|chat|list|show|save|recall|correct|undo|forget|restore|purge|approve|store|journal|turn|resume|history|session|archive|reminder|tick',
       );
     }
     const lock = lockWorkspace(path);
@@ -207,7 +221,7 @@ export async function main(argv = process.argv.slice(2), boundary?: Boundary) {
       const store = new MemoryStore(ws, boundary);
       const idle = async () => {
         if (!stat(ws.database)) return;
-        const runtime = await openRuntime(store);
+        const runtime = await openRuntime(store, undefined, clock);
         try {
           const view = await runtime.harness!.inspect(ctx);
           if (view.tasks.length || view.submissions.length)
@@ -217,7 +231,7 @@ export async function main(argv = process.argv.slice(2), boundary?: Boundary) {
         }
       };
       if (command === 'chat' && args.length <= 1)
-        return await chat(store, args[0]);
+        return await chat(store, args[0], clock);
       const [a, b, c] = args;
       let result: unknown;
       if (
@@ -243,7 +257,7 @@ export async function main(argv = process.argv.slice(2), boundary?: Boundary) {
           );
         }
         const id = ref ? liveRef(ws, ref) : ROOT_CONVERSATION_ID;
-        const runtime = await openRuntime(store, { provider, modelId });
+        const runtime = await openRuntime(store, { provider, modelId }, clock);
         try {
           result = await runtime.turn(
             operation === 'turn' ? { request, prompt } : { resume: request },
@@ -272,7 +286,7 @@ export async function main(argv = process.argv.slice(2), boundary?: Boundary) {
               ? { provider: b, modelId: c }
               : configuredModel(ws)
             : undefined;
-        const runtime = await openRuntime(store, selected);
+        const runtime = await openRuntime(store, selected, clock);
         try {
           if (a === 'reset') result = await runtime.reset(liveRef(ws, b));
           else if (a === 'new') result = await runtime.newSession();
@@ -292,7 +306,7 @@ export async function main(argv = process.argv.slice(2), boundary?: Boundary) {
         (args.length === 2 || (a === 'import' && args.length === 3)) &&
         b
       ) {
-        const runtime = await openRuntime(store);
+        const runtime = await openRuntime(store, undefined, clock);
         try {
           result = await archive(store, runtime.harness, a, b, boundary, c);
         } finally {
@@ -301,7 +315,7 @@ export async function main(argv = process.argv.slice(2), boundary?: Boundary) {
       } else if (command === 'history' && args.length === 0) {
         if (!stat(ws.database)) result = [];
         else {
-          const runtime = await openRuntime(store);
+          const runtime = await openRuntime(store, undefined, clock);
           try {
             const conv = await runtime.harness!.conversation(
               ROOT_CONVERSATION_ID,
@@ -342,6 +356,62 @@ export async function main(argv = process.argv.slice(2), boundary?: Boundary) {
         result = (categories as readonly string[]).includes(a)
           ? store.purge(b, memoryCategory(a))
           : new RecordStore(ws, storeName(a)).purge(b);
+      } else if (command === 'tick' && !args.length) {
+        const reminders = await tickReminders(
+          new Reminders(ws, clock),
+          tickBoundary,
+        );
+        const background = await tickBackground(store, clock, () =>
+          configuredModel(ws),
+        );
+        result = { ...reminders, background };
+      } else if (command === 'reminder') {
+        const reminders = new Reminders(ws, clock);
+        if (a === 'list' && args.length === 1) result = reminders.list();
+        else if (a === 'show' && args.length === 2) result = reminders.list(b);
+        else if (a === 'receipts' && args.length === 1)
+          result = reminderReceipts(ws);
+        else if (
+          a === 'add' &&
+          args.length === 5 &&
+          (b === 'at' || b === 'every')
+        ) {
+          trail.record('owner.attempt', {
+            identity: ws.identity,
+            command: 'reminder.add',
+          });
+          const value = reminders.create({
+            kind: b,
+            at: b === 'at' ? c : undefined,
+            seconds: b === 'every' && /^\d+$/.test(c) ? Number(c) : undefined,
+            title: args[3],
+            body: args[4],
+            source: `owner:${randomUUID()}`,
+          });
+          trail.record('owner.result', {
+            identity: ws.identity,
+            command: 'reminder.add',
+            id: value.id,
+            status: value.status,
+          });
+          result = value;
+        } else if (
+          (a === 'pause' || a === 'resume' || a === 'cancel') &&
+          args.length === 2
+        ) {
+          const row = {
+            identity: ws.identity,
+            command: `reminder.${a}`,
+            id: b,
+          };
+          trail.record('owner.attempt', row);
+          const value = reminders.change(b, a);
+          trail.record('owner.result', { ...row, status: value.status });
+          result = value;
+        } else
+          refuse(
+            'usage: reminder add at TIMESTAMP|every SECONDS TITLE BODY | list | show ID | pause ID | resume ID | cancel ID | receipts',
+          );
       } else if (command === 'store' && args.length >= 2) {
         const records = new RecordStore(ws, storeName(a));
         if (b === 'list' && args.length === 2) result = records.list();

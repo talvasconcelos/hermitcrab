@@ -88,7 +88,7 @@ export function record(raw: Buffer): Item {
   };
 }
 
-function metaOf(frontmatter: string) {
+export function metaOf(frontmatter: string) {
   let meta: unknown;
   try {
     const doc = parseDocument(frontmatter, { schema: 'core' });

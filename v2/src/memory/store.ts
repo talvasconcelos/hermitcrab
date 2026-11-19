@@ -148,6 +148,37 @@ export class MemoryStore {
       (row) => row.id === id || row.fingerprint === fingerprint(body),
     );
   }
+  // Background prompts use the same tombstones, plus known source refs and
+  // normalized forgotten text to reject entries that include a forgotten quote.
+  backgroundFilter() {
+    const rows = this.ledger();
+    const forgotten = rows.map((row) => {
+      const dir = folder(join(this.memory(), 'forgotten'));
+      const raw = bytes(join(dir, `${row.id}.md`));
+      if (!raw || sha(raw) !== row.revision)
+        refuse('unresolved suppression state; finish forget or restore first');
+      const item = record(raw);
+      if (item.id !== row.id || fingerprint(item.body) !== row.fingerprint)
+        refuse('unresolved suppression state; finish forget or restore first');
+      return {
+        body: key(item.body),
+        refs: new Set(sources(raw)),
+        fingerprint: row.fingerprint,
+      };
+    });
+    return {
+      revision: sha(JSON.stringify(rows)),
+      allows: (text: string, ref?: string) => {
+        const normalized = key(text);
+        return !forgotten.some(
+          (row) =>
+            (ref && row.refs.has(ref)) ||
+            (row.body && normalized.includes(row.body)) ||
+            fingerprint(text) === row.fingerprint,
+        );
+      },
+    };
+  }
   private scan() {
     const byId = new Map<string, Fact>();
     for (const category of categories) {
