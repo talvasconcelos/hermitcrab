@@ -1,6 +1,36 @@
-# HermitCrab v2 — M1 correction recovery
+# HermitCrab v2 — local owner CLI
 
-Standalone TypeScript slice for Linux, Node **22.19.0+**, and util-linux `flock` on a local filesystem. Pi Durable and its directly used companions are pinned to **1.5.2**. There is no Python runtime dependency and no default workspace. Use only a fresh disposable copy of the fixture; do not point this at existing HermitCrab or Pi data.
+Standalone TypeScript preview for Linux, Node **22.19.0+**, and util-linux `flock` on a local filesystem. Pi Durable and its directly used companions are pinned to **1.5.2**. There is no Python runtime dependency and no default workspace. Keep a dedicated v2 evaluation workspace, separate from existing HermitCrab or Pi data. The CLI trusts its local operator; its identity namespaces are not production multi-user or OS isolation. See the [security requirements](../SECURITY.md#v2-port-security-requirements).
+
+## Start and keep a local evaluation workspace
+
+Run from `v2/` on a host with [the supported Ollama model](#local-ollama-smoke) already available. `init` runs once and requires an empty directory. Keep the same private workspace path, identity, provider and model on subsequent invocations.
+
+```sh
+npm ci
+npm run build
+workspace="$HOME/hermitcrab-v2-eval"
+mkdir -m 700 "$workspace"             # once; choose a new path
+hc() { node --disable-warning=ExperimentalWarning dist/cli.js --workspace "$workspace" --identity owner "$@"; }
+hc init                               # once
+```
+
+In `$workspace/workspace.json`, add this property under `identities.owner` (keep `active` and `hosted`):
+
+```json
+"model": {
+  "provider": "ollama",
+  "modelId": "lfm3:1.7b"
+}
+```
+
+Run `hc chat`. Enter one message per line; type `/exit` or press Ctrl-D to close. Run `hc chat` again to continue the same Pi session. If a turn was interrupted, the reopened chat asks for `/resume` before accepting new messages. The CLI holds the workspace lock while chat is open.
+
+Use `hc session new` and then `hc chat REF` for a separate session. The configured model applies to new sessions only; existing sessions and pending turns keep their original Pi model binding. Hosted models still require explicit opt-in and credentials. `hc session list` and `hc session search TEXT` work after exit.
+
+Add owner-editable Markdown facts under `identities/owner/memory/facts/` using the format below. M2 chat can inspect or correct an existing fact by ID; saving new memories through chat and recall without an ID are not implemented yet.
+
+## Deterministic fixture smoke
 
 ```sh
 cd v2
@@ -22,7 +52,7 @@ hc forget "$id"
 hc restore "$id"
 ```
 
-Owner commands: `list`, `show ID`, `correct ID REVISION BODY`, `undo ID [VERSION]`, `forget ID`, `restore ID`. `history` views recent committed Pi entries (first 200 in transcript order for this slice). `turn PROVIDER MODEL REQUEST_ID PROMPT` prints a scoped submission token to stderr after admission. Use `resume PROVIDER MODEL SUBMISSION_TOKEN` with the same workspace, identity, and model. Request-ID deduplication is Pi-owned; recovery reacquires the original submission rather than submitting new input. A root conversation is bound to its first provider/model in M1; use a fresh fixture for a different one. The JSON `corrections` array is sourced from committed Pi results, not the assistant's explanation. A `done` answer can still contain an errored correction.
+Owner commands: `list`, `show ID`, `correct ID REVISION BODY`, `undo ID [VERSION]`, `forget ID`, `restore ID`. `history` views recent committed Pi entries (first 200 in transcript order for this slice). `turn PROVIDER MODEL REQUEST_ID PROMPT` prints a scoped submission token to stderr after admission. Use `resume PROVIDER MODEL SUBMISSION_TOKEN` with the same workspace, identity, and model. Request-ID deduplication is Pi-owned; recovery reacquires the original submission rather than submitting new input. Each conversation is bound to its original provider/model. Use `session new` to try a different model without changing the original conversation. The JSON `corrections` array is sourced from committed Pi results, not the assistant's explanation. A `done` answer can still contain an errored correction.
 
 ## Native fixture format
 
@@ -34,9 +64,34 @@ Owner commands: `list`, `show ID`, `correct ID REVISION BODY`, `undo ID [VERSION
 
 The kill tests pause at filesystem boundaries, read Pi's committed state, send real `SIGKILL`, and reopen the original submission. This is process-crash evidence, not a power-loss guarantee or protection against concurrent arbitrary changes by an editor during rename. An interrupted exclusive publication can leave a temporary hard link; unsafe links are refused rather than followed. The app assumes a trusted local operator, no external changes to operational state, and secure filesystem permissions.
 
+## Sessions and identity guidance
+
+- `session list`, `session search TEXT`, `session show REF`, and `session export CONVERSATION_REF` use a text-only, owner-facing view. Search is a case-insensitive substring scan over paged Pi entries and imported history (no index). Export prints JSON; redirect it to a private file if needed. A conversation ref is `WORKSPACE_UUID:IDENTITY:PI_CONVERSATION_ID`; a committed entry adds `:PI_ENTRY_ID`. `session show` accepts either form. Imported sessions are read-only and retain their exact source-workspace refs; those refs can be viewed and exported in the importing identity but never used for live turns. Views are bounded to 500 sessions, 100,000 raw Pi entries scanned, 20,000 projected entries, and roughly 8 MiB of projected history.
+- `session reset CONVERSATION_REF` resets model context through Pi without deleting history or changing refs. It refuses pending work and imported history. `session turn` and `session resume` require an explicit live ref. Imported history never becomes model context.
+- For the selected identity, optional `GUIDANCE.md` (8 KiB) and the explicitly ordered `skills/enabled.json` array (e.g. `["tea"]`) load `skills/tea/SKILL.md` (4 KiB per skill, at most eight). Pi persists the resulting instructions for an admitted turn; edits apply to new work, not resume. No executable skills, tool grants, automatic discovery, or arbitrary includes.
+
+## Native archive v1 (offline)
+
+From an initialized v2 workspace, run `hc archive export /path/outside/workspace/owner.json`. The file must not already exist. To import, use another private empty directory with the **same identity slug** and a fresh workspace UUID:
+
+```sh
+bundle="$HOME/hermitcrab-v2-owner.json" # choose a new, private path outside both workspaces
+hc archive export "$bundle"
+workspace=$(mktemp -d)
+hc init --empty
+hc archive import "$bundle"
+hc archive import "$bundle"            # unchanged
+hc list
+hc session list
+```
+
+The versioned JSON contains `workspace`, `identity`, `memory` (`{path,file}` records), and `history`. Each file payload carries its byte length (`bytes`), SHA-256 (`sha256`), and canonical RFC 4648 `base64`. Memory paths relative to the identity's `memory/` map to embedded fact UUIDs, snapshot UUID/order pairs, forgotten UUIDs, or the single suppression ledger. Markdown and ledger bytes are preserved, including line endings. Bounds: 32 MiB bundle, 2,000 memory files, 512 KiB per file, 12 MiB total memory, 8 MiB history.
+
+History is ordered, committed user and assistant text plus reset markers. When present, `provenance` must be a list of mappings with nonblank `source` strings. To link a fact, use `source: pi:WORKSPACE_UUID:IDENTITY:PI_CONVERSATION_ID:PI_ENTRY_ID`. `session show ENTRY_REF` can resolve it after reset or import. Missing or out-of-scope refs are counted, not followed or rewritten. The archive excludes credentials/configuration, guidance files, tool calls/results, Pi databases, and runnable work; it is not a live backup. **It still contains private text and forgotten bytes.** Keep it private. Import into an empty identity, or repeat the identical import (renamed facts are recognized by ID and bytes). Conflicts leave both the destination and bundle intact; there is no incremental merge.
+
 ## Opt-in live OpenRouter smoke
 
-Use a **fresh** fixture and an out-of-band dedicated, spend-limited `OPENROUTER_API_KEY`. Never reuse a production workspace, provider profile, or key. `openai/gpt-4.1-mini` is in the pinned Pi catalog. The checked-in fixture has consent disabled; make the following change **only in the disposable copy**. Run from `v2/` after building:
+Use a **fresh** fixture and an out-of-band dedicated, spend-limited `OPENROUTER_API_KEY`. Never reuse a production workspace, provider profile, or key. `openrouter/free` is in the pinned Pi catalog. The checked-in fixture has consent disabled; make the following change **only in the disposable copy**. Run from `v2/` after building:
 
 ```sh
 : "${OPENROUTER_API_KEY:?Supply a dedicated spend-limited smoke key out of band}"
@@ -52,7 +107,7 @@ node --input-type=module -e '
 id=448cede0-ec61-42b1-83c0-95bd861533a4
 before="$workspace/identities/alpha/memory/facts/tea.md"
 cp "$before" "$workspace/expected-preimage.md"
-node dist/cli.js --workspace "$workspace" --identity alpha turn openrouter openai/gpt-4.1-mini smoke-m1-1 \
+node dist/cli.js --workspace "$workspace" --identity alpha turn openrouter openrouter/free smoke-m1-1 \
   "Inspect fact $id using memory_inspect. Then explicitly correct the same fact to: ALPHA_PRIVATE prefers oolong tea. See [[fixture-note]]. Use the inspected ID and revision. Report the outcome."
 node dist/cli.js --workspace "$workspace" --identity alpha history
 node dist/cli.js --workspace "$workspace" --identity alpha show "$id"
@@ -60,3 +115,24 @@ cmp "$workspace/expected-preimage.md" "$workspace/identities/alpha/memory/versio
 ```
 
 Require one successful inspect, one successful correction, a final reply, the same UUID and provenance, the requested replacement body and link, and exactly two snapshots total. Check the returned `usage` for reported tokens and cost. This smoke is not evidence of offline inference. The automated suite exercises the OpenRouter transport and hosted policy without network access or credentials.
+
+## Local Ollama smoke
+
+Use an already running Ollama server at `http://localhost:11434` with `lfm3:1.7b` downloaded. The earlier Qwen 0.8B model stays registered so its sessions can resume. v2 uses Pi's OpenAI-compatible adapter at `/v1`, and disables thinking with `reasoning_effort: "none"`. No API key or hosted consent is required. The endpoint is fixed: `OLLAMA_HOST` does not redirect v2 requests. Other model IDs, including cloud models, are refused; there is no automatic pull or cloud fallback. Ollama itself is a trusted local service; disable its cloud access or block its external networking when proving offline operation.
+
+From `v2/`, after building, use a **fresh** fixture (an existing conversation remains bound to its original provider/model):
+
+```sh
+model='lfm3:1.7b'
+workspace=$(mktemp -d)
+cp -R test/fixture/. "$workspace/"
+id=448cede0-ec61-42b1-83c0-95bd861533a4
+cp "$workspace/identities/alpha/memory/facts/tea.md" "$workspace/expected-preimage.md"
+node dist/cli.js --workspace "$workspace" --identity alpha turn ollama "$model" smoke-ollama-1 \
+  "Inspect fact $id using memory_inspect. Then explicitly correct its body to: ALPHA_PRIVATE prefers oolong tea. See [[fixture-note]]. Use the inspected ID and revision."
+node dist/cli.js --workspace "$workspace" --identity alpha history
+node dist/cli.js --workspace "$workspace" --identity alpha show "$id"
+cmp "$workspace/expected-preimage.md" "$workspace/identities/alpha/memory/versions/$id/000000000002.md"
+```
+
+Check the committed tool results and exact snapshot bytes, not just the model's reply. LFM3 1.7B is the local transport/tool smoke target, not evidence that the later ~7B product acceptance gate passed.

@@ -20,7 +20,7 @@ function record(raw: Buffer) {
   } catch { refuse('invalid fact frontmatter'); }
   if (!object(meta) || typeof meta.id !== 'string' || !uuid.test(meta.id)) refuse('invalid fact ID');
   if (typeof meta.title !== 'string' || !meta.title.trim()) refuse('invalid fact title');
-  return { id: meta.id, title: meta.title, frontmatter: match[2], header: match[1], body: match[3], raw, revision: sha(raw) };
+  return { id: meta.id, title: meta.title, frontmatter: match[2], header: match[1], body: match[3], raw, revision: sha(raw), provenance: meta.provenance };
 }
 type Fact = ReturnType<typeof record> & { path: string };
 type Tombstone = { id: string; name: string; revision: string; fingerprint: string };
@@ -29,7 +29,7 @@ type Intent = {
   order: number; before: string; after: string; original: string; intended: string;
 };
 type Outcome = { status: 'corrected' | 'unchanged' | 'unresolved'; id: string; revision?: string; version?: number };
-export type Boundary = (step: 'intent' | 'snapshot' | 'rename' | 'forget-ledger' | 'restore-copy') => Promise<void>;
+export type Boundary = (step: 'intent' | 'snapshot' | 'rename' | 'forget-ledger' | 'restore-copy' | 'archive-staged') => Promise<void>;
 const ledgerHeader = '# Forgotten facts\n\n```json\n';
 const ledgerFooter = '\n```\n';
 
@@ -45,21 +45,18 @@ export class MemoryStore {
     return !create && !stat(path) ? undefined : folder(path, create);
   }
   private ledger(): Tombstone[] {
-    const text = bytes(join(this.memory(), 'forgotten.md'))?.toString();
-    if (text === undefined) return [];
-    if (!text.startsWith(ledgerHeader) || !text.endsWith(ledgerFooter)) refuse('invalid suppression ledger');
-    let rows: unknown;
-    try { rows = JSON.parse(text.slice(ledgerHeader.length, -ledgerFooter.length)); }
-    catch { refuse('invalid suppression ledger'); }
-    if (!Array.isArray(rows) || rows.some(row => !object(row) || typeof row.id !== 'string' || !uuid.test(row.id) ||
-      typeof row.name !== 'string' || !filename(row.name) || typeof row.revision !== 'string' || !digest.test(row.revision) ||
-      typeof row.fingerprint !== 'string' || !digest.test(row.fingerprint)) || new Set(rows.map(row => row.id)).size !== rows.length) {
-      refuse('invalid suppression ledger');
-    }
-    return rows as Tombstone[];
+    return decodeLedger(bytes(join(this.memory(), 'forgotten.md')));
   }
   private saveLedger(rows: Tombstone[]) {
     publish(join(this.memory(), 'forgotten.md'), `${ledgerHeader}${JSON.stringify(rows, null, 2)}${ledgerFooter}`);
+  }
+  archiveReady() {
+    const dir = join(this.ws.state, 'corrections');
+    if (stat(dir)) for (const name of readdirSync(folder(dir))) {
+      if (/^[a-f0-9]{64}\.json$/.test(name) && this.marker(join(dir, name)) !== 'verified') {
+        refuse('unresolved correction requires owner review');
+      }
+    }
   }
   private suppressed(id: string, body: string) {
     return this.ledger().some(row => row.id === id || row.fingerprint === fingerprint(body));
@@ -81,6 +78,7 @@ export class MemoryStore {
     if (!fact || this.suppressed(id, fact.body)) refuse('fact not found');
     return fact;
   }
+
   list() {
     const rows = this.ledger();
     return [...this.scan().values()].filter(({ id, body }) => !rows.some(row => row.id === id || row.fingerprint === fingerprint(body)))
@@ -263,4 +261,59 @@ export class MemoryStore {
     this.saveLedger(remaining);
     return { id, status: 'restored' };
   }
+}
+
+function decodeLedger(raw?: Buffer): Tombstone[] {
+  const text = raw?.toString();
+  if (text === undefined) return [];
+  if (!text.startsWith(ledgerHeader) || !text.endsWith(ledgerFooter)) refuse('invalid suppression ledger');
+  let rows: unknown;
+  try { rows = JSON.parse(text.slice(ledgerHeader.length, -ledgerFooter.length)); }
+  catch { refuse('invalid suppression ledger'); }
+  if (!Array.isArray(rows) || rows.some(row => !object(row) || typeof row.id !== 'string' || !uuid.test(row.id) ||
+    typeof row.name !== 'string' || !filename(row.name) || typeof row.revision !== 'string' || !digest.test(row.revision) ||
+    typeof row.fingerprint !== 'string' || !digest.test(row.fingerprint)) || new Set(rows.map(row => row.id)).size !== rows.length) {
+    refuse('invalid suppression ledger');
+  }
+  return rows as Tombstone[];
+}
+
+export function validateMemory(files: ReadonlyMap<string, Buffer>) {
+  const keys = new Map<string, Buffer>();
+  const sources = new Set<string>();
+  const ledger = decodeLedger(files.get('forgotten.md'));
+  const active = new Set<string>();
+  const forgotten = new Map<string, string>();
+  const safeName = (name: string) => filename(name) && name.length <= 200 && !/[\\\u0000-\u001f\u007f]/u.test(name);
+  for (const [path, raw] of files) {
+    if (path === 'forgotten.md') { keys.set('ledger', raw); continue; }
+    const [dir, name, version, extra] = path.split('/');
+    if (extra !== undefined || !name) refuse('unsupported memory record');
+    const fact = record(raw);
+    let key: string;
+    if (dir === 'facts' && version === undefined && safeName(name)) {
+      key = `fact:${fact.id}`;
+      active.add(fact.id);
+    } else if (dir === 'versions' && name === fact.id && version && /^[0-9]{12}\.md$/.test(version) && Number(version.slice(0, -3))) {
+      key = `version:${fact.id}:${version.slice(0, -3)}`;
+    } else if (dir === 'forgotten' && version === undefined && name === `${fact.id}.md`) {
+      key = `forgotten:${fact.id}`;
+      forgotten.set(fact.id, fingerprint(fact.body));
+    } else refuse('unsupported memory record');
+    if (keys.has(key)) refuse('ambiguous memory record ID');
+    keys.set(key, raw);
+    const { provenance } = fact;
+    if (provenance !== undefined) {
+      if (!Array.isArray(provenance)) refuse('invalid fact provenance');
+      for (const item of provenance) {
+        if (!object(item) || typeof item.source !== 'string' || !item.source.trim()) refuse('invalid fact provenance');
+        sources.add(item.source);
+      }
+    }
+  }
+  if (forgotten.size !== ledger.length || ledger.some(row => active.has(row.id) || !safeName(row.name) ||
+    forgotten.get(row.id) !== row.fingerprint || sha(keys.get(`forgotten:${row.id}`)!) !== row.revision)) {
+    refuse('unresolved suppression state; finish forget or restore first');
+  }
+  return { keys, sources };
 }

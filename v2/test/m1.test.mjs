@@ -12,7 +12,7 @@ import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { createRegistry, Harness, ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import { prefixFor } from '../dist/pi/runtime.js';
+import { openRuntime, prefixFor } from '../dist/pi/runtime.js';
 import { MemoryStore, fingerprint } from '../dist/memory/store.js';
 import { Workspace, publish, sha } from '../dist/workspace.js';
 
@@ -355,6 +355,85 @@ test('reused task arguments and divergent verified bytes fail closed', async t =
   assert.deepEqual(readFileSync(fact(root)), original);
   assert.equal(readdirSync(versions(root)).length, 1);
   await assert.rejects(store.correct(id, sha(original), body, 'task2'), /owner review/);
+});
+
+const ollamaModel = 'hf.co/NotCherry/Qwen3.5-0.8B-weight-space-programming-GGUF:Q4_K_M';
+
+test('Ollama inspect/correct uses only loopback with hosted consent disabled; resume does not repeat writes', async t => {
+  const root = fixture(t);
+  const original = readFileSync(fact(root));
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    assert.equal(String(input), 'http://localhost:11434/v1/chat/completions');
+    assert.equal(init.redirect, 'error');
+    assert.equal(new Headers(init.headers).get('authorization'), 'Bearer ollama');
+    const request = JSON.parse(init.body);
+    requests.push(request);
+    assert.equal(request.model, ollamaModel);
+    assert.equal(request.reasoning_effort, 'none');
+    assert.equal(request.max_tokens, 2048);
+    assert.equal(request.store, undefined);
+    assert.equal(request.messages.some(message => message.role === 'developer'), false);
+    assert.deepEqual(request.tools.map(tool => tool.function.name), ['memory_inspect', 'memory_correct']);
+    const last = request.messages.at(-1);
+    const inspected = last.role === 'tool' ? JSON.parse(last.content) : undefined;
+    const call = requests.length === 1 ? { name: 'memory_inspect', arguments: { id } } :
+      requests.length === 2 ? { name: 'memory_correct', arguments: { id, revision: inspected.revision, body } } : undefined;
+    const chunk = {
+      id: `chatcmpl-fixture-${requests.length}`, object: 'chat.completion.chunk', created: 0, model: ollamaModel,
+      choices: [{ index: 0, delta: call ? {
+        role: 'assistant', tool_calls: [{ index: 0, id: `call_${requests.length}`, type: 'function',
+          function: { name: call.name, arguments: JSON.stringify(call.arguments) } }],
+      } : { role: 'assistant', content: 'Correction completed.' }, finish_reason: call ? 'tool_calls' : 'stop' }],
+      usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+    };
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  });
+  const runtime = await openRuntime(new MemoryStore(new Workspace(root, 'alpha')), { provider: 'ollama', modelId: ollamaModel });
+  let result;
+  try { result = await runtime.turn({ request: 'ollama-fixture', prompt: 'Inspect and explicitly correct the tea fact.' }); }
+  finally { await runtime.close(); }
+  assert.equal(result.status, 'done');
+  assert.equal(requests.length, 3);
+  assert.equal(result.corrections.length, 1);
+  assert.equal(result.corrections[0].isError, false);
+  assert.equal(JSON.parse(result.corrections[0].output[0].text).status, 'corrected');
+  assert.equal(new MemoryStore(new Workspace(root, 'alpha')).show(id).body, body);
+  assert.deepEqual(readFileSync(join(versions(root), '000000000002.md')), original);
+  assert.equal(readdirSync(versions(root)).length, 2);
+  const entries = (await inspect(root)).entries;
+  assert.equal(tool(entries, 'memory_inspect').length, 1);
+  assert.equal(tool(entries, 'memory_correct').length, 1);
+  const replay = run(root, 'alpha', ['resume', 'ollama', ollamaModel, result.submission], {
+    testHost: true, env: { OPENROUTER_API_KEY: 'synthetic-not-a-real-key', OLLAMA_HOST: 'https://example.invalid' },
+  });
+  assert.deepEqual(json(replay), JSON.parse(JSON.stringify(result)));
+  assert.doesNotMatch(replay.stderr, /NETWORK_ATTEMPT/);
+  assert.deepEqual((await inspect(root)).entries, entries);
+  assert.equal(readdirSync(versions(root)).length, 2);
+});
+
+test('Ollama failure does not fall back to hosted inference; unregistered and cloud models are refused', async t => {
+  const root = fixture(t);
+  const original = readFileSync(fact(root));
+  const options = { testHost: true, env: { OPENROUTER_API_KEY: 'synthetic-not-a-real-key' } };
+  for (const model of ['missing-model', 'beam:cloud']) {
+    const denied = run(root, 'alpha', ['turn', 'ollama', model, 'denied', 'Synthetic fixture request.'], options);
+    assert.equal(denied.status, 1);
+    assert.match(denied.stderr, /model not in pinned catalog/);
+    assert.doesNotMatch(denied.stderr, /NETWORK_ATTEMPT/);
+  }
+  const failed = run(root, 'alpha', ['turn', 'ollama', ollamaModel, 'ollama-error', 'Synthetic fixture request.'], options);
+  assert.match(failed.stderr, /NETWORK_ATTEMPT/);
+  assert.equal(json(failed, 1).reason, 'model_error');
+  const messages = (await inspect(root)).entries.flatMap(entry => entry.model ?? []).filter(message => message.role === 'assistant');
+  assert.ok(messages.length);
+  assert.ok(messages.every(message => message.provider === 'ollama' && message.model === ollamaModel));
+  assert.deepEqual(readFileSync(fact(root)), original);
+  assert.equal(readdirSync(versions(root)).length, 1);
+  assert.match(run(root, 'alpha', turn({ id }), options).stderr, /provider or model binding mismatch/);
 });
 
 const hostedModel = 'openai/gpt-4.1-mini';
