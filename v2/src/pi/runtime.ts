@@ -67,11 +67,21 @@ const jobSessions = defineDocFamily({
   checkpointWhen: () => true,
 });
 
+const channelSessions = defineDocFamily({
+  scope: 'session',
+  family: true,
+  kind: 'hermitcrab.channel-conversation',
+  version: 1,
+  initial: (_: null) => ({ conversation: 0 }),
+  checkpointWhen: () => true,
+});
+
 export async function openRuntime(
   store: MemoryStore,
   selected?: ModelRef,
   clock: Clock = wallClock,
   maintenance?: Maintenance,
+  channel?: { authorize(): void; destination: string },
 ) {
   const models = createModels();
   const registry = createRegistry();
@@ -80,6 +90,7 @@ export async function openRuntime(
   const authorizeModel = () => {
     const policy = store.ws.authorize();
     maintenance?.authorize();
+    channel?.authorize();
     if (selected?.provider !== 'openrouter') return;
     if (!policy.hosted.enabled) refuse('OpenRouter consent required');
     if (!policy.hosted.models.includes(selected.modelId))
@@ -161,6 +172,7 @@ export async function openRuntime(
     const guard = (id: Conversation['id']) => {
       if (id !== bound) refuse('wrong conversation binding');
       store.ws.authorize();
+      channel?.authorize();
     };
     const audit = new Audit(join(store.ws.system, 'audit'));
     const call = async (
@@ -557,7 +569,7 @@ export async function openRuntime(
         defineTool({
           name: 'reminder_create',
           description:
-            'Create a local reminder. For at, supply a UTC timestamp ending in Z; for every, supply a fixed interval in seconds. Do not supply both.',
+            'Create a reminder. For at, supply a UTC timestamp ending in Z; for every, supply a fixed interval in seconds. Do not supply both.',
           parameters: obj({
             title: str(),
             body: str(),
@@ -576,6 +588,7 @@ export async function openRuntime(
                 new Reminders(store.ws, clock).create({
                   ...args,
                   source: save(api),
+                  destination: channel?.destination,
                 }),
             ),
         }),
@@ -623,15 +636,38 @@ export async function openRuntime(
     if (pending?.submissions.length || pending?.tasks.length)
       refuse('pending turn; resume its original submission');
   };
-  const newSession = async () => {
+  const newSession = async (key?: string) => {
     if (!selected) refuse('missing model selection');
+    if (key) {
+      if (!channel) refuse('not a channel runtime');
+      authorizeModel();
+      writer = await open(false);
+      const id = await writer.commit(
+        async (tx) => (await tx.doc(channelSessions, key, null)).conversation,
+        ctx,
+      );
+      if (id) {
+        const conv = await writer.conversation(id as Conversation['id'], ctx);
+        const model = (await conv?.agent(ctx))?.model;
+        if (
+          model?.provider === selected.provider &&
+          model.modelId === selected.modelId
+        )
+          return { ref: scopeOf(store.ws) + id };
+      }
+    }
     await inspectIdle();
     authorizeModel();
-    writer = await open(false);
+    writer ??= await open(false);
     const conv = await writer.createConversation(
       {
         ownership: { kind: 'ownerless' },
         agent: { model: selected, maxTurns: 6 },
+        init: key
+          ? async (tx, id) => {
+              (await tx.doc(channelSessions, key, null)).conversation = id;
+            }
+          : undefined,
       },
       ctx,
     );
@@ -724,6 +760,7 @@ export async function openRuntime(
       if (
         duplicate?.type === 'input' &&
         (maintenance ||
+          channel ||
           duplicate.status === 'done' ||
           duplicate.status === 'unanswered')
       )
@@ -839,10 +876,33 @@ export async function openRuntime(
       usage: await active.usage(ctx),
     };
   };
+  const abortChannelRequest = async (
+    id: Conversation['id'],
+    request: string,
+  ) => {
+    if (selected || maintenance)
+      refuse('channel cancellation requires a model-free runtime');
+    const conv = await harness?.conversation(id, ctx);
+    const pending = await conv?.commit(
+      (tx) => tx.submissionByRequest(id, request),
+      ctx,
+    );
+    if (
+      !pending ||
+      pending.type !== 'input' ||
+      pending.status === 'done' ||
+      pending.status === 'unanswered'
+    )
+      return;
+    store.ws.authorize();
+    writer = await open(false);
+    await (await writer.conversation(id, ctx))?.abort(ctx);
+  };
   return {
     harness,
     close,
     turn,
+    abortChannelRequest,
     newSession,
     reset,
     jobSession,

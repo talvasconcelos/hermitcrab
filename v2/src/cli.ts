@@ -8,6 +8,13 @@ import { ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable';
 import { MemoryStore, memoryCategory, type Boundary } from './memory/store.js';
 import { Audit } from './audit.js';
 import { archive } from './archive.js';
+import {
+  channelReceipts,
+  gatewayConfig,
+  runGateway,
+  type Channel,
+} from './channel.js';
+import { nostr, nostrKey, telegram } from './channel-transport.js';
 import { tickBackground } from './background.js';
 import { approvalAction, approve, consume } from './approvals.js';
 import { categories } from './records.js';
@@ -175,7 +182,7 @@ export async function main(
       !selected
     ) {
       refuse(
-        'usage: --workspace PATH --identity ID init|chat|list|status|show|save|recall|whats-left|correct|undo|forget|restore|purge|approve|store|journal|turn|resume|history|session|archive|reminder|tick',
+        'usage: --workspace PATH --identity ID init|chat|list|status|show|save|recall|whats-left|correct|undo|forget|restore|purge|approve|store|journal|turn|resume|history|session|archive|reminder|tick|serve|gateway',
       );
     }
     const lock = lockWorkspace(path);
@@ -226,6 +233,65 @@ export async function main(
       const trail = new Audit(join(ws.system, 'audit'));
       audit = trail;
       const store = new MemoryStore(ws, boundary);
+      if ((command === 'serve' || command === 'gateway') && !args.length) {
+        const config = gatewayConfig(ws);
+        configuredModel(ws);
+        const stop = new AbortController();
+        const shutdown = () => {
+          if (stop.signal.aborted) process.exit(1);
+          console.error('HermitCrab gateway stopping');
+          stop.abort();
+        };
+        process.on('SIGINT', shutdown);
+        process.on('SIGTERM', shutdown);
+        const channels: Channel[] = [];
+        try {
+          if (config.nostr)
+            channels.push(
+              nostr(
+                config.nostr,
+                nostrKey(ws.root, process.env.HERMITCRAB_NOSTR_KEY_FILE),
+              ),
+            );
+          if (config.telegram) {
+            try {
+              channels.push(
+                await telegram(
+                  config.telegram,
+                  process.env.HERMITCRAB_TELEGRAM_TOKEN,
+                  stop.signal,
+                ),
+              );
+            } catch (error) {
+              if (stop.signal.aborted) return 0;
+              throw error;
+            }
+          }
+          if (!stop.signal.aborted) {
+            console.error('HermitCrab gateway listening');
+            await runGateway(
+              store,
+              channels,
+              clock,
+              () => configuredModel(ws),
+              stop.signal,
+            );
+          }
+          return 0;
+        } finally {
+          process.off('SIGINT', shutdown);
+          process.off('SIGTERM', shutdown);
+          for (const channel of channels) channel.close?.();
+        }
+      }
+      if (
+        command === 'gateway' &&
+        args.length === 1 &&
+        args[0] === 'receipts'
+      ) {
+        console.log(JSON.stringify(channelReceipts(ws)));
+        return 0;
+      }
       const idle = async () => {
         if (!stat(ws.database)) return;
         const runtime = await openRuntime(store, undefined, clock);

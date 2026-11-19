@@ -1,4 +1,4 @@
-# HermitCrab v2 — local owner CLI
+# HermitCrab v2 — owner CLI and gateway
 
 Standalone TypeScript preview for Linux, Node **22.19.0+**, and util-linux `flock` on a local filesystem. Pi Durable and its directly used companions are pinned to **1.5.2**. There is no Python runtime dependency and no default workspace. Keep a dedicated v2 evaluation workspace, separate from existing HermitCrab or Pi data. The CLI trusts its local operator; its identity namespaces are not production multi-user or OS isolation. See the [security requirements](../SECURITY.md#v2-port-security-requirements).
 
@@ -85,9 +85,47 @@ node dist/cli.js --workspace "$workspace" --identity alpha reminder receipts
 
 `at` runs once. A timestamp ending in `Z` is UTC; a timestamp without `Z` uses `identities.<id>.timezone` in `workspace.json` (IANA name, default `UTC`). Nonexistent or ambiguous local times are refused; specify UTC to disambiguate. `every` uses elapsed seconds, not local calendar time. Calendar cron is deferred. Use `reminder list`, `show ID`, `pause ID`, `resume ID`, or `cancel ID`. A one-time reminder that elapsed while paused has to be recreated. Old `store reminders` notes are inert. Chat can create reminders with `reminder_create`.
 
-Nothing runs in the background outside `tick`; invoke it again at or after `next_wake_at`. A late tick coalesces recurring occurrences and reports the number skipped in the receipt. `delivered` means the local JSONL receipt contains the message, not that a channel notified anyone. `uncertain` means a process stopped after claiming the reminder but before a confirmed receipt; M4 never resends it and the receipt carries no title or body by design. Reconcile it explicitly: `reminder receipts` lists the lost occurrence with its reminder ID, `reminder show ID` shows the record still holding the text, and a one-time reminder has to be recreated (`reminder add ...`); a recurring one continues at its next interval. Do not treat a portable archive as a backup of pending tasks or receipts.
+Use `serve` to run reminders and background jobs continuously, or invoke `tick` again at or after `next_wake_at` for local reminders. A late wake coalesces recurring occurrences and records the number skipped. CLI and local-chat reminders get local receipts; a reminder created in a channel is pinned to that chat and uses `serve` for delivery. A local `tick` lists channel reminder IDs under `channel_reminders` and still runs local reminders and maintenance. A removed route fails closed and records `reminder.failed` in the audit; the occurrence is not retried. A channel `delivered` receipt means Telegram or at least one configured Nostr relay acknowledged the send, not that somebody read it. An `uncertain` occurrence is never resent; check the destination, then use `reminder receipts` and `reminder show ID` to reconcile. Recreate a missing one-time reminder in the intended chat (or use `reminder add` for a local one); a recurring reminder continues at its next interval. Do not treat a portable archive as a backup of pending tasks or receipts.
 
 Extraction, reflection, and heartbeat are off by default. To opt in, add `"background": { "extraction": true, "reflection": true, "heartbeat": true }` under the selected identity; omit or set any flag to `false` to disable it. Model jobs use the identity's configured `model`. If you choose a hosted model, opt-in inputs go to that provider only when the identity also has hosted consent. Extraction batches a bounded set of settled user entries, saves only verbatim claims the model selects, and never processes the same entry twice. It does not edit history. Reflection can save one record per UTC day. Both filter known forgotten content before model calls and writes. Heartbeat writes a local status note at most hourly and never runs a turn. Turn results and reminder receipts are local to their identity; this is not OS isolation.
+
+## Telegram and Nostr gateway
+
+Configure the workspace's owner and default model as above. Create a private `gateway.json` in the workspace. Omit either transport if you do not use it. Replace the example IDs and keys:
+
+```json
+{
+  "telegram": { "botId": "123456789", "replyToMessage": true },
+  "nostr": {
+    "pubkey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "relays": ["wss://relay.example/"]
+  },
+  "bindings": [
+    {
+      "channel": "telegram",
+      "account": "123456789",
+      "sender": "987654321",
+      "chat": "987654321",
+      "identity": "alpha"
+    },
+    {
+      "channel": "nostr",
+      "account": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sender": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "chat": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "identity": "alpha"
+    }
+  ]
+}
+```
+
+- **Telegram:** Supply `HERMITCRAB_TELEGRAM_TOKEN` in the service environment, not in the workspace. `botId` is the numeric prefix of the token; `sender` and `chat` are the owner's numeric Telegram user ID (as strings). Usernames, bots, groups, and unbound DMs are not admitted. Stop the previous poller and remove any webhook before reusing the bot. Telegram can read bot messages.
+- **Nostr:** Set `HERMITCRAB_NOSTR_KEY_FILE` to an absolute path **outside** the workspace. It must be owned by the service user with mode 0600; it accepts an `nsec` or lowercase hex secret. `pubkey`, `account`, `sender`, and `chat` are public keys in lowercase hex. NIP-17 encrypted DMs only; no NIP-04. Use relays you trust that carry kind 1059 and publish kind 10050. The gateway advertises its inbox and only contacts the configured `wss:` relays, even if a contact advertises other URLs. Include at least one inbox relay used by the recipient. Relays can see envelope metadata.
+- Start with `hc serve` (`hc gateway` is an alias); on Linux, see [the systemd user service template](deploy/hermitcrab-v2.service). One process owns the workspace at a time. Stop the gateway to use the local administration CLI, then restart it. A service restart is required for changes to transport settings or credentials. Removing a binding prevents new turns and sends with it. The first SIGINT/SIGTERM starts graceful shutdown; a second forces exit.
+- Each bound chat has its own durable Pi conversation; `/new` starts fresh without deleting old history. Ask for reminders in the chat where you want them delivered. This is a text-only, single-owner gateway: no downloads, voice transcription, groups, proxy, or remote administration. Hosted models receive prompt context only under the existing workspace consent rules.
+- Restart resumes a pinned inbound request. An outgoing reply may have reached the destination before an acknowledgement was recorded; check `hc gateway receipts` (with the service stopped) and check the chat before trying again. Delivery that might have happened is never auto-resent. Receipts contain metadata, not message bodies.
+- NIP-17 catch-up starts at the first listener run and covers up to seven days, paging busy relay queries by time. It needs relay retention and an accurate system clock. The gateway keeps a live WebSocket subscription to each configured relay and runs catch-up only when connecting or reconnecting. NIP-01 has no continuation within one second; the gateway requests the whole second and warns if the relay may still have truncated it. Queries include an extra two days for deliberately backdated wraps; the decrypted rumor sets freshness and its ID deduplicates multiple wraps. Telegram catch-up is limited by Telegram's update retention.
+- Do not run v1 and v2 with the same bot or Nostr key at the same time. Native archives do not carry poll offsets, credentials, chat mappings, pending sends, or runnable Pi state. Migration and installation are separate cutover work.
 
 ## Deterministic fixture smoke
 
