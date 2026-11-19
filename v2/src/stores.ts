@@ -1,5 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, readdirSync, renameSync, unlinkSync } from 'node:fs';
+import {
+  appendFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  unlinkSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import {
   allocate,
@@ -282,7 +288,11 @@ export class RecordStore {
     return order;
   }
   update(id: string, revision: string, body: string) {
-    if (!body.trim() || body.length > 32_768 || body.includes('\0'))
+    if (
+      (this.name !== 'lists' && !body.trim()) ||
+      body.length > 32_768 ||
+      body.includes('\0')
+    )
       refuse('invalid record body');
     const item = this.item(id);
     if (item.revision !== revision) refuse('stale revision');
@@ -314,6 +324,13 @@ export class RecordStore {
   purge(id: string) {
     allow(this.ws, 'admin');
     const item = this.item(id);
+    if (this.name === 'lists') {
+      const root = join(this.dir(), 'versions');
+      if (stat(root)) {
+        const dir = join(folder(root), id);
+        if (stat(dir)) rmSync(folder(dir), { recursive: true });
+      }
+    }
     unlinkSync(item.path);
     return { status: 'purged', id, store: this.name };
   }

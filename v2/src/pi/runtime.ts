@@ -509,14 +509,18 @@ export async function openRuntime(
           [
             ['check', 'Mark one checklist item done.'],
             ['uncheck', 'Mark one checklist item not done.'],
-            ['remove', 'Remove one item from a checklist.'],
+            [
+              'remove',
+              'Remove one item from a checklist. If interrupted, read the list before retrying.',
+            ],
           ] as const
         ).map(([operation, description]) =>
           defineTool({
             name: `list_${operation}`,
             description: `${description} Pass the full unique item text.`,
             parameters: obj({ list: str(), item: str() }),
-            replay: 'safe',
+            // After a removal, matching the same text could select a different item.
+            replay: operation === 'remove' ? 'unsafe' : 'safe',
             execute: (args, api) =>
               call(
                 `list_${operation}`,
