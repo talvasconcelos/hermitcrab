@@ -10,7 +10,9 @@ import {
   record,
   scan,
   sources,
+  statusOf,
   withSource,
+  withStatus,
   type Category,
 } from '../records.js';
 import {
@@ -209,16 +211,26 @@ export class MemoryStore {
           (!category || own === category) &&
           !(ids.has(id) || fingerprints.has(fingerprint(body))),
       )
-      .map(({ id, title, revision, category: own }) => ({
-        id,
-        title,
-        revision,
-        category: own,
+      .map((fact) => ({
+        id: fact.id,
+        title: fact.title,
+        revision: fact.revision,
+        category: fact.category,
+        status: statusOf(fact),
       }));
   }
   show(id: string) {
-    const { title, revision, frontmatter, body, category } = this.fact(id);
-    return { id, category, title, revision, frontmatter, body };
+    const fact = this.fact(id);
+    const { title, revision, frontmatter, body, category } = fact;
+    return {
+      id,
+      category,
+      title,
+      revision,
+      frontmatter,
+      body,
+      status: statusOf(fact),
+    };
   }
 
   // Query-based recall: a bounded deterministic scan of the identity's own records.
@@ -268,7 +280,30 @@ export class MemoryStore {
         category: fact.category,
         title: fact.title,
         revision: fact.revision,
+        status: statusOf(fact),
         excerpt: fact.body.replace(/\s+/gu, ' ').trim().slice(0, 160),
+      }));
+  }
+
+  // One category in a stable order (record ID, never title, mtime or readdir
+  // order). The caller decides which statuses count as outstanding work.
+  memoryList(category: Category) {
+    if (!categories.includes(category)) refuse('invalid memory category');
+    const { ids, fingerprints } = this.suppression();
+    return [...this.scan().values()]
+      .filter(
+        (fact) =>
+          fact.category === category &&
+          !ids.has(fact.id) &&
+          !fingerprints.has(fingerprint(fact.body)),
+      )
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((fact) => ({
+        id: fact.id,
+        category: fact.category,
+        title: fact.title,
+        revision: fact.revision,
+        status: statusOf(fact),
       }));
   }
 
@@ -587,6 +622,27 @@ export class MemoryStore {
       sha(JSON.stringify([id, selected])),
       () => previous,
     );
+  }
+
+  // A status change is a frontmatter-only edit. Memory categories keep the ordinary
+  // pre-image, snapshot and correction safety; no record is moved or archived by it.
+  setStatus(id: string, value: string) {
+    const fact = this.fact(id);
+    const raw = withStatus(fact, value);
+    if (raw.equals(fact.raw))
+      return {
+        status: 'unchanged',
+        id,
+        category: fact.category,
+        value: statusOf(fact),
+      };
+    return this.replace(
+      id,
+      fact.revision,
+      `owner:${randomUUID()}`,
+      sha(JSON.stringify([id, value])),
+      () => raw,
+    ).then((outcome) => ({ ...outcome, category: fact.category, value }));
   }
 
   async forget(id: string) {

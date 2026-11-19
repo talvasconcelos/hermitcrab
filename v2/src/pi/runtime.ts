@@ -17,16 +17,24 @@ import {
   type Conversation,
   type ModelRef,
   type SubmissionId,
+  type ToolRegistration,
   type SubmissionRecord,
 } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import { int, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
+import { arr, int, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { join } from 'node:path';
 import { Audit } from '../audit.js';
 import { memoryCategory, type MemoryStore } from '../memory/store.js';
 import { categories, stores, type Category } from '../records.js';
 import { permitted } from '../policy.js';
-import { Journal, RecordStore, storeName } from '../stores.js';
+import {
+  addItems,
+  checklistView,
+  editItem,
+  Journal,
+  RecordStore,
+  storeName,
+} from '../stores.js';
 import { Reminders, wallClock, type Clock } from '../reminders.js';
 import { refuse, Refusal, sha, stat, uuid } from '../workspace.js';
 import { scriptedProvider, scriptedRef } from './scripted.js';
@@ -67,6 +75,7 @@ export async function openRuntime(
 ) {
   const models = createModels();
   const registry = createRegistry();
+  let toolsAll: string[] = [];
   let bound: Conversation['id'] | undefined;
   const authorizeModel = () => {
     const policy = store.ws.authorize();
@@ -203,7 +212,11 @@ export async function openRuntime(
     };
     // Deny by default: the model sees only the tools its identity's capabilities
     // permit. A capability the owner identity lacks is absent, not merely refused.
-    const tools = [];
+    const tools: ToolRegistration[] = [];
+    const announced = () => {
+      registry.install(defineExtension({ name: 'hermitcrab-memory', tools }));
+      return tools.map((tool) => tool.name);
+    };
     // The model chooses only among known values: an invented category is not a hook
     // for new behavior, and a small model should not have to guess the vocabulary.
     const categoryField = oneOf(categories, {
@@ -286,6 +299,25 @@ export async function openRuntime(
     if (!maintenance && permitted(store.ws, 'memory:write')) {
       tools.push(
         defineTool({
+          name: 'record_status',
+          description:
+            'Change the status of a task, goal or decision by exact ID without editing its body. Tasks: open, in_progress, done, deferred. Goals: active, achieved, abandoned. Decisions: active, superseded.',
+          parameters: obj({ id: str(), value: str() }),
+          replay: 'safe',
+          execute: (args, api) =>
+            call(
+              'record_status',
+              args,
+              api.conversationId,
+              String(api.taskId),
+              () => store.setStatus(args.id, args.value),
+            ),
+        }),
+      );
+    }
+    if (!maintenance && permitted(store.ws, 'memory:write')) {
+      tools.push(
+        defineTool({
           name: 'memory_save',
           description:
             'Save one durable fact, decision, goal, task or reflection. An exact repeat returns the stored record; a shared title with different content is returned for review instead of being merged or overwritten.',
@@ -341,7 +373,7 @@ export async function openRuntime(
         defineTool({
           name: 'store_list',
           description:
-            'List stored records in one everyday store: knowledge, people, lists, projects, reminders or scratchpads.',
+            'List records in one everyday store with their status and, for lists, remaining and completed counts: knowledge, people, lists, projects, reminders or scratchpads.',
           parameters: obj({ store: storeField }),
           replay: 'safe',
           execute: (args, api) =>
@@ -356,7 +388,7 @@ export async function openRuntime(
         defineTool({
           name: 'store_read',
           description:
-            'Read one everyday-store record by exact ID, including its exact-byte revision.',
+            'Read one everyday-store record by exact ID, including its exact-byte revision and status. A lists record also returns its checklist items and remaining count.',
           parameters: obj({ store: storeField, id: str() }),
           replay: 'safe',
           execute: (args, api) =>
@@ -365,13 +397,69 @@ export async function openRuntime(
               args,
               api.conversationId,
               String(api.taskId),
-              () =>
-                new RecordStore(store.ws, storeName(args.store)).show(args.id),
+              () => {
+                const records = new RecordStore(
+                  store.ws,
+                  storeName(args.store),
+                );
+                if (args.store !== 'lists') return records.show(args.id);
+                const item = records.find(args.id);
+                if (!item) refuse('record not found');
+                return {
+                  id: item.id,
+                  store: 'lists',
+                  title: item.title,
+                  revision: item.revision,
+                  frontmatter: item.frontmatter,
+                  body: item.body,
+                  ...checklistView(item.body),
+                };
+              },
+            ),
+        }),
+        defineTool({
+          name: 'list_items',
+          description:
+            'Read one checklist from the lists store by exact ID or unique title. Returns each item with its done state, plus remaining and completed counts.',
+          parameters: obj({ list: str() }),
+          replay: 'safe',
+          execute: (args, api) =>
+            call(
+              'list_items',
+              args,
+              api.conversationId,
+              String(api.taskId),
+              () => {
+                const item = new RecordStore(store.ws, 'lists').checklistRecord(
+                  args.list,
+                );
+                if (!item) refuse('checklist not found');
+                return {
+                  id: item.id,
+                  title: item.title,
+                  revision: item.revision,
+                  ...checklistView(item.body),
+                };
+              },
             ),
         }),
       );
     }
     if (!maintenance && permitted(store.ws, 'store:write')) {
+      const lists = () => new RecordStore(store.ws, 'lists');
+      const edit = (
+        operation: 'check' | 'uncheck' | 'remove',
+        args: { list: string; item: string },
+      ) => {
+        const store = lists();
+        const item = store.checklistRecord(args.list);
+        if (!item) refuse('checklist not found');
+        return store.update(
+          item.id,
+          item.revision,
+          editItem(item.body, operation, args.item),
+        );
+      };
       tools.push(
         defineTool({
           name: 'store_save',
@@ -393,6 +481,52 @@ export async function openRuntime(
                 }),
             ),
         }),
+        defineTool({
+          name: 'list_add',
+          description:
+            'Append unticked items to one existing checklist in the lists store, by exact ID or unique title. Items already on the list are skipped.',
+          parameters: obj({ list: str(), items: arr(str(), { maxItems: 20 }) }),
+          replay: 'safe',
+          execute: (args, api) =>
+            call(
+              'list_add',
+              args,
+              api.conversationId,
+              String(api.taskId),
+              () => {
+                const store = lists();
+                const item = store.checklistRecord(args.list);
+                if (!item) refuse('checklist not found');
+                return store.update(
+                  item.id,
+                  item.revision,
+                  addItems(item.body, args.items),
+                );
+              },
+            ),
+        }),
+        ...(
+          [
+            ['check', 'Mark one checklist item done.'],
+            ['uncheck', 'Mark one checklist item not done.'],
+            ['remove', 'Remove one item from a checklist.'],
+          ] as const
+        ).map(([operation, description]) =>
+          defineTool({
+            name: `list_${operation}`,
+            description: `${description} Pass the full unique item text.`,
+            parameters: obj({ list: str(), item: str() }),
+            replay: 'safe',
+            execute: (args, api) =>
+              call(
+                `list_${operation}`,
+                args,
+                api.conversationId,
+                String(api.taskId),
+                () => edit(operation, args),
+              ),
+          }),
+        ),
       );
     }
     if (!maintenance && permitted(store.ws, 'journal:append')) {
@@ -443,7 +577,7 @@ export async function openRuntime(
         }),
       );
     }
-    registry.install(defineExtension({ name: 'hermitcrab-memory', tools }));
+    toolsAll = announced();
   }
   store.ws.checkDatabase();
   const open = async (readOnly: boolean) => {
@@ -701,5 +835,13 @@ export async function openRuntime(
       usage: await active.usage(ctx),
     };
   };
-  return { harness, close, turn, newSession, reset, jobSession };
+  return {
+    harness,
+    close,
+    turn,
+    newSession,
+    reset,
+    jobSession,
+    tools: () => toolsAll,
+  };
 }

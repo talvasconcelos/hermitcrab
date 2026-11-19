@@ -55,6 +55,25 @@ hc journal list ; hc journal show YYYY-MM-DD
 - **Approvals gate the irreversible.** `hc approve purge CATEGORY ID` prints a single-use, expiring token bound to the workspace, identity, action and target; `hc purge CATEGORY ID TOKEN` spends it. A stale, retargeted, expired or already-used token is refused before anything is deleted. An `archive import` that would add records to a non-empty destination needs `hc approve import BUNDLE` and the same token argument.
 - **Owner confinement.** Only the identity named by `owner` in `workspace.json` may approve, purge, or reach outside its identity root; a non-owner identity has no approval path. Critical system paths are refused for everyone. The model's tools never include delete, purge or execution: destructive changes are owner CLI actions only. `init` records the creating identity as `owner`; a workspace without that key grants these to no identity.
 
+## Checklists and record status
+
+A list is an ordinary record in the `lists` store whose body holds Markdown task-list lines. Items are `- [ ] text` or `- [x] text` outside fenced code blocks; every other byte of the body is left alone, so prose, headings and hand edits survive. Within one list an item is identified by its normalized text (case, Unicode form and punctuation folded, whitespace collapsed) and matched like the Python line: an exact match wins, a substring match is accepted only when it identifies one item, and an ambiguous or missing match refuses without writing. A duplicate item text is skipped instead of added twice.
+
+```sh
+hc list add Groceries milk          # append one unticked item; a duplicate is a no-op
+hc list show Groceries              # by unique title or exact ID
+hc list check Groceries milk        # also: uncheck, remove
+hc list undo Groceries              # restore the previous pre-image
+hc store lists list                 # remaining and completed counts per list
+hc whats-left                       # open and in-progress tasks plus active goals
+```
+
+Every checklist body edit first writes the displaced bytes to `lists/versions/<id>/<12-digit>.md`, so a toggle is reviewable and reversible with `list undo REF [VERSION]`; a refused or no-op edit writes no pre-image. Records are addressed by ID or unique title, never by a path, and a non-owner identity cannot see another identity's lists.
+
+Tasks, goals and decisions carry a frontmatter `status`. Values follow the Python line: tasks `open`, `in_progress`, `done`, `deferred`; goals `active`, `achieved`, `abandoned`; decisions `active`, `superseded`. A task with no status reads as `open`. `status ID VALUE` is a frontmatter-only edit: body bytes, line endings and unknown fields are preserved, and a memory record keeps its ordinary pre-image and undo. Status never moves or deletes a record, so a completed task stays readable and recallable by explicit query; `whats-left` counts only open/in-progress tasks and active goals, so `done` and `deferred` work is excluded there but not lost. An unknown value, or a status on a category without a lifecycle (`facts`, `reflections`, everyday stores), is refused and changes nothing.
+
+In chat the model gets `list_items` (read) plus `list_add`, `list_check`, `list_uncheck`, `list_remove` and `record_status`. All of them take a list reference or record ID, never a path, and every refusal is audited.
+
 ## Local reminders and background work
 
 ```sh
@@ -92,7 +111,7 @@ hc forget "$id"
 hc restore "$id"
 ```
 
-Owner commands: `list`, `show ID`, `save CATEGORY TITLE BODY`, `recall QUERY [CATEGORY]`, `correct ID REVISION BODY`, `undo ID [VERSION]`, `forget ID`, `restore ID`, `purge CATEGORY ID TOKEN`, `approve purge|import ARGS`, `store STORE list|show ID|save TITLE BODY|remove ID`, `journal list|show [DATE]|append TEXT`. `history` views recent committed Pi entries (first 200 in transcript order for this slice). `turn PROVIDER MODEL REQUEST_ID PROMPT` prints a scoped submission token to stderr after admission. Use `resume PROVIDER MODEL SUBMISSION_TOKEN` with the same workspace, identity, and model. Request-ID deduplication is Pi-owned; recovery reacquires the original submission rather than submitting new input. Each conversation is bound to its original provider/model. Use `session new` to try a different model without changing the original conversation. The JSON `corrections` array is sourced from committed Pi results, not the assistant's explanation. A `done` answer can still contain an errored correction.
+Owner commands: `list [CATEGORY]`, `whats-left`, `status ID VALUE`, `list add REF ITEM|show REF|check REF ITEM|uncheck REF ITEM|remove REF ITEM|undo REF [VERSION]`, `show ID`, `save CATEGORY TITLE BODY`, `recall QUERY [CATEGORY]`, `correct ID REVISION BODY`, `undo ID [VERSION]`, `forget ID`, `restore ID`, `purge CATEGORY ID TOKEN`, `approve purge|import ARGS`, `store STORE list|show ID|save TITLE BODY|remove ID`, `journal list|show [DATE]|append TEXT`. `history` views recent committed Pi entries (first 200 in transcript order for this slice). `turn PROVIDER MODEL REQUEST_ID PROMPT` prints a scoped submission token to stderr after admission. Use `resume PROVIDER MODEL SUBMISSION_TOKEN` with the same workspace, identity, and model. Request-ID deduplication is Pi-owned; recovery reacquires the original submission rather than submitting new input. Each conversation is bound to its original provider/model. Use `session new` to try a different model without changing the original conversation. The JSON `corrections` array is sourced from committed Pi results, not the assistant's explanation. A `done` answer can still contain an errored correction.
 
 ## Native fixture format
 
@@ -125,7 +144,7 @@ hc list
 hc session list
 ```
 
-A bundle also carries the everyday stores and the journal in an additive `stores` array; a bundle written before those records existed keeps the same `version: 1` shape. Only the owner identity may write or read a bundle outside the workspace; a non-owner identity is confined to its own root. The bundle path is an owner CLI choice, not model input, so it is recorded in the audit trail (digest only) rather than prompted for; approvals gate app-initiated irreversible or widening actions, not destinations the operator typed. A bundle covers every identity store and journal day file by design; credentials, hosted consent, Pi SQLite state and operational files are never included. An import into an empty destination publishes the whole identity in one rename. An import into a non-empty destination is either an exact repeat (`unchanged`) or a set of additions that requires `hc approve import "$bundle"` and the returned token: `hc archive import "$bundle" TOKEN`. Divergent bytes under the same record key are refused and reported by key and digest, and the destination is left untouched — approvals never authorize overwriting or reviving forgotten content.
+A bundle also carries the everyday stores, their checklist pre-images (`STORE/versions/<id>/<order>.md`) and the journal in an additive `stores` array; a bundle written before those records existed keeps the same `version: 1` shape. Only the owner identity may write or read a bundle outside the workspace; a non-owner identity is confined to its own root. The bundle path is an owner CLI choice, not model input, so it is recorded in the audit trail (digest only) rather than prompted for; approvals gate app-initiated irreversible or widening actions, not destinations the operator typed. A bundle covers every identity store and journal day file by design; credentials, hosted consent, Pi SQLite state and operational files are never included. An import into an empty destination publishes the whole identity in one rename. An import into a non-empty destination is either an exact repeat (`unchanged`) or a set of additions that requires `hc approve import "$bundle"` and the returned token: `hc archive import "$bundle" TOKEN`. Divergent bytes under the same record key are refused and reported by key and digest, and the destination is left untouched — approvals never authorize overwriting or reviving forgotten content.
 
 The versioned JSON contains `workspace`, `identity`, `memory` (`{path,file}` records), and `history`. Each file payload carries its byte length (`bytes`), SHA-256 (`sha256`), and canonical RFC 4648 `base64`. Memory paths relative to the identity's `memory/` map to embedded fact UUIDs, snapshot UUID/order pairs, forgotten UUIDs, or the single suppression ledger. Markdown and ledger bytes are preserved, including line endings. Bounds: 32 MiB bundle, 2,000 memory files, 512 KiB per file, 12 MiB total memory, 8 MiB history.
 

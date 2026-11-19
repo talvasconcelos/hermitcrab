@@ -11,7 +11,14 @@ import { archive } from './archive.js';
 import { tickBackground } from './background.js';
 import { approvalAction, approve, consume } from './approvals.js';
 import { categories } from './records.js';
-import { Journal, RecordStore, storeName } from './stores.js';
+import {
+  addItems,
+  checklistView,
+  editItem,
+  Journal,
+  RecordStore,
+  storeName,
+} from './stores.js';
 import { openRuntime } from './pi/runtime.js';
 import {
   Reminders,
@@ -168,7 +175,7 @@ export async function main(
       !selected
     ) {
       refuse(
-        'usage: --workspace PATH --identity ID init|chat|list|show|save|recall|correct|undo|forget|restore|purge|approve|store|journal|turn|resume|history|session|archive|reminder|tick',
+        'usage: --workspace PATH --identity ID init|chat|list|status|show|save|recall|whats-left|correct|undo|forget|restore|purge|approve|store|journal|turn|resume|history|session|archive|reminder|tick',
       );
     }
     const lock = lockWorkspace(path);
@@ -344,10 +351,22 @@ export async function main(
           source: 'owner:cli',
         });
       } else if (
-        command === 'recall' &&
-        (args.length === 1 || (args.length === 2 && b))
+        (command === 'recall' &&
+          (args.length === 1 || (args.length === 2 && b))) ||
+        (command === 'whats-left' && args.length === 0)
       ) {
-        result = store.recall(a, b ? memoryCategory(b) : undefined);
+        if (command === 'whats-left') {
+          // Open work only: a done, achieved, abandoned, superseded or deferred
+          // record stays reachable by ID but is never counted as outstanding.
+          result = (['tasks', 'goals'] as const)
+            .flatMap((category) => store.memoryList(category))
+            .filter((row) =>
+              (row.category === 'tasks'
+                ? ['open', 'in_progress']
+                : ['active']
+              ).includes(row.status ?? ''),
+            );
+        } else result = store.recall(a, b ? memoryCategory(b) : undefined);
       } else if (command === 'approve' && args.length >= 2) {
         result = approve(ws, trail, approvalAction(a), args.slice(1));
       } else if (command === 'purge' && args.length === 3) {
@@ -436,8 +455,71 @@ export async function main(
           await idle();
           result = journal.append(b);
         } else refuse('usage: journal list|show [YYYY-MM-DD]|append TEXT');
-      } else if (command === 'list' && args.length === 0) result = store.list();
-      else if (command === 'show' && args.length === 1) result = store.show(a);
+      } else if (
+        command === 'list' &&
+        (args.length === 0 || (args.length === 1 && a))
+      ) {
+        result = a ? store.memoryList(memoryCategory(a)) : store.list();
+      } else if (
+        command === 'list' &&
+        ['add', 'show', 'check', 'uncheck', 'remove', 'undo'].includes(a) &&
+        (args.length === 2 || args.length === 3) &&
+        b
+      ) {
+        const operation = a;
+        const lists = new RecordStore(ws, 'lists');
+        const found = lists.checklistRecord(b);
+        if (!found) refuse('checklist not found');
+        const row = {
+          identity: ws.identity,
+          command: `list.${operation}`,
+          id: found.id,
+        };
+        if (operation === 'show' && args.length === 2) {
+          result = {
+            id: found.id,
+            title: found.title,
+            revision: found.revision,
+            ...checklistView(found.body),
+          };
+        } else if (
+          operation === 'undo' &&
+          (args.length === 2 || args.length === 3)
+        ) {
+          await idle();
+          trail.record('owner.attempt', row);
+          result = await lists.undo(
+            found.id,
+            c && /^[1-9][0-9]*$/.test(c) ? Number(c) : undefined,
+          );
+          trail.record('owner.result', { ...row, status: 'restored' });
+        } else if (operation !== 'show' && args.length === 3) {
+          await idle();
+          trail.record('owner.attempt', row);
+          result = await lists.update(
+            found.id,
+            found.revision,
+            operation === 'add'
+              ? addItems(found.body, [c])
+              : editItem(
+                  found.body,
+                  operation as 'check' | 'uncheck' | 'remove',
+                  c,
+                ),
+          );
+          trail.record('owner.result', { ...row, status: 'changed' });
+        } else
+          refuse(
+            'usage: list add REF ITEM|show REF|check REF ITEM|uncheck REF ITEM|remove REF ITEM|undo REF [VERSION]',
+          );
+      } else if (command === 'status' && args.length === 2) {
+        await idle();
+        const row = { identity: ws.identity, command: 'status', id: a };
+        trail.record('owner.attempt', row);
+        result = await store.setStatus(a, b);
+        trail.record('owner.result', { ...row, status: 'changed', value: b });
+      } else if (command === 'show' && args.length === 1)
+        result = store.show(a);
       else if (
         (command === 'correct' && args.length === 3) ||
         (command === 'undo' &&
