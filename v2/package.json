@@ -7,6 +7,8 @@
     "node": ">=22.19.0"
   },
   "scripts": {
+    "format": "prettier --single-quote --write \"src/**/*.ts\" \"test/*.mjs\" README.md package.json package-lock.json tsconfig.json",
+    "format:check": "prettier --single-quote --check \"src/**/*.ts\" \"test/*.mjs\" README.md package.json package-lock.json tsconfig.json",
     "typecheck": "tsc --noEmit",
     "build": "tsc",
     "test": "npm run build && node --disable-warning=ExperimentalWarning --test test/*.test.mjs"
@@ -20,6 +22,7 @@
   },
   "devDependencies": {
     "@types/node": "22.19.19",
+    "prettier": "3.10.1",
     "typescript": "5.9.3"
   }
 }
