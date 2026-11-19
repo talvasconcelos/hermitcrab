@@ -820,6 +820,7 @@ test(
           'store_read',
           'store_save',
           'journal_append',
+          'reminder_create',
         ],
       );
       const chunk = {

@@ -1,0 +1,494 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import {
+  appendFileSync,
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+import { main } from '../dist/cli.js';
+
+const now = Date.parse('2026-03-08T06:59:00Z');
+const date = (ms) => new Date(ms).toISOString();
+const model = 'lfm3:1.7b';
+const planned = 'Release freezes begin on Thursdays.';
+const second = 'Build logs stay on the team drive.';
+const forgotten = 'FORGOTTEN_CANARY: the old release phrase.';
+const sourceFile = fileURLToPath(new URL('./fixture', import.meta.url));
+const self = fileURLToPath(import.meta.url);
+const run = (root, args, { time = now, identity = 'alpha', kill, mock } = {}) =>
+  spawnSync(
+    process.execPath,
+    [
+      '--disable-warning=ExperimentalWarning',
+      self,
+      '--m4-child',
+      '--workspace',
+      root,
+      '--identity',
+      identity,
+      ...args,
+    ],
+    {
+      encoding: 'utf8',
+      timeout: 15_000,
+      env: {
+        ...process.env,
+        OPENROUTER_API_KEY: '',
+        NODE_OPTIONS: '',
+        M4_TIME: String(time),
+        M4_KILL: kill ?? '',
+        M4_MOCK: mock ?? '',
+      },
+    },
+  );
+function json(root, args, options) {
+  const output = run(root, args, options);
+  assert.equal(
+    output.status,
+    0,
+    output.stderr || String(output.error ?? output.signal),
+  );
+  return JSON.parse(output.stdout);
+}
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'hc-m4-e2e-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(sourceFile, root, { recursive: true });
+  return root;
+}
+function config(root, change) {
+  const path = join(root, 'workspace.json');
+  const value = JSON.parse(readFileSync(path, 'utf8'));
+  change(value);
+  writeFileSync(path, JSON.stringify(value));
+}
+const state = (root, ...path) => join(root, 'system', 'hermitcrab-v2', ...path);
+const receipts = (root, options) =>
+  json(root, ['reminder', 'receipts'], options);
+const add = (root, kind, when, title = 'Release', options) =>
+  json(
+    root,
+    ['reminder', 'add', kind, String(when), title, 'Check the release board.'],
+    options,
+  );
+
+function mockProvider(path) {
+  globalThis.fetch = async (url, options) => {
+    assert.equal(new URL(String(url)).hostname, 'localhost');
+    const request = JSON.parse(options.body);
+    appendFileSync(path, JSON.stringify(request) + '\n');
+    if (process.env.M4_KILL === 'model') process.kill(process.pid, 'SIGKILL');
+    const last = request.messages.at(-1);
+    const source = request.messages.findLast(({ role }) => role === 'user');
+    const inputs = JSON.parse(source.content).entries;
+    const extracting = request.messages[0].content.includes('Extract only');
+    const calls = [];
+    if (last.role === 'user') {
+      if (extracting) {
+        const entry = inputs.find(({ text }) => text.includes(planned));
+        if (entry) {
+          calls.push({
+            category: 'decisions',
+            title: 'Release freeze',
+            body: planned,
+            entry: entry.entry,
+          });
+          calls.push({
+            category: 'facts',
+            title: 'Build log location',
+            body: second,
+            entry: entry.entry,
+          });
+          calls.push({
+            category: 'facts',
+            title: 'Denied fabrication',
+            body: 'A fabricated claim.',
+            entry: entry.entry,
+          });
+        }
+      } else {
+        calls.push({
+          category: 'reflections',
+          title: 'Reflection',
+          body: 'Keep the work routine explicit.',
+          entry: inputs[0].entry,
+        });
+      }
+    }
+    const chunk = {
+      id: 'chatcmpl-m4',
+      object: 'chat.completion.chunk',
+      created: 0,
+      model,
+      choices: [
+        {
+          index: 0,
+          delta: calls.length
+            ? {
+                role: 'assistant',
+                tool_calls: calls.map((args, index) => ({
+                  index,
+                  id: `m4_${index}`,
+                  type: 'function',
+                  function: {
+                    name: 'memory_save',
+                    arguments: JSON.stringify(args),
+                  },
+                })),
+              }
+            : { role: 'assistant', content: 'Done.' },
+          finish_reason: calls.length ? 'tool_calls' : 'stop',
+        },
+      ],
+      usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+    };
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  };
+}
+
+if (process.argv[2] === '--m4-child') {
+  if (process.env.M4_MOCK) mockProvider(process.env.M4_MOCK);
+  process.exitCode = await main(
+    process.argv.slice(3),
+    undefined,
+    () => Number(process.env.M4_TIME),
+    (phase) => {
+      if (phase === process.env.M4_KILL) process.kill(process.pid, 'SIGKILL');
+    },
+  );
+} else {
+  test('scheduled records are scoped, validated, and use fixed intervals across DST', (t) => {
+    const root = fixture(t);
+    config(root, (value) => {
+      value.identities.alpha.timezone = 'America/New_York';
+    });
+    const { id, next_due_at, tz } = add(root, 'every', 60);
+    assert.equal(next_due_at, '2026-03-08T07:00:00.000Z');
+    assert.equal(tz, 'America/New_York');
+    assert.equal(
+      run(root, [
+        'reminder',
+        'add',
+        'at',
+        '2026-03-08T02:30:00',
+        'Invalid',
+        'DST',
+      ]).status,
+      1,
+    );
+    assert.equal(
+      run(root, [
+        'reminder',
+        'add',
+        'at',
+        '2026-11-01T01:30:00',
+        'Invalid',
+        'DST fold',
+      ]).status,
+      1,
+    );
+    const local = add(root, 'at', '2026-03-08T09:00:00', 'Local time');
+    assert.equal(local.next_due_at, '2026-03-08T13:00:00.000Z');
+    json(root, ['reminder', 'cancel', local.id]);
+    assert.equal(
+      run(root, [
+        'reminder',
+        'add',
+        'at',
+        '2026-02-31T09:00:00Z',
+        'Invalid',
+        'Date',
+      ]).status,
+      1,
+    );
+    assert.deepEqual(
+      json(root, ['reminder', 'list'], { identity: 'beta' }),
+      [],
+    );
+    assert.equal(
+      run(root, ['reminder', 'pause', id], { identity: 'beta' }).status,
+      1,
+    );
+    json(root, ['tick']);
+    assert.deepEqual(receipts(root), []);
+    json(root, ['tick'], { time: now + 185_000 });
+    const [first] = receipts(root);
+    assert.equal(first.skipped, 2);
+    assert.equal(first.status, 'delivered');
+    assert.equal(
+      json(root, ['reminder', 'show', id]).next_due_at,
+      '2026-03-08T07:03:00.000Z',
+    );
+    assert.deepEqual(receipts(root, { identity: 'beta' }), []);
+    json(root, ['reminder', 'pause', id]);
+    json(root, ['tick'], { time: now + 600_000 });
+    assert.deepEqual(receipts(root), [first]);
+    const resumed = json(root, ['reminder', 'resume', id], {
+      time: now + 600_000,
+    });
+    assert.equal(resumed.next_due_at, date(now + 660_000));
+    json(root, ['reminder', 'cancel', id], { time: now + 600_000 });
+    json(root, ['tick'], { time: now + 660_000 });
+    assert.deepEqual(receipts(root), [first]);
+  });
+
+  for (const [kill, status] of [
+    ['before-claim', 'delivered'],
+    ['queued', 'uncertain'],
+    ['delivered', 'delivered'],
+    ['advanced', 'delivered'],
+  ]) {
+    test(`SIGKILL at ${kill} preserves one occurrence and reconciles as ${status}`, (t) => {
+      const root = fixture(t);
+      const { id } = add(root, 'at', date(now + 10_000));
+      json(root, ['tick']);
+      const time = now + 10_000;
+      const child = run(root, ['tick'], { time, kill });
+      assert.equal(
+        child.signal,
+        'SIGKILL',
+        child.stderr || String(child.error ?? child.status),
+      );
+      json(root, ['tick'], { time });
+      const [receipt, duplicate] = receipts(root);
+      assert.equal(duplicate, undefined);
+      assert.equal(receipt.status, status);
+      assert.equal(receipt.id, id);
+      assert.equal(receipt.body === undefined, status === 'uncertain');
+      json(root, ['tick'], { time });
+      assert.deepEqual(receipts(root), [receipt]);
+      assert.equal(json(root, ['reminder', 'show', id]).status, 'completed');
+      const path = state(root, 'alpha', 'receipts');
+      const [file, extra] = readdirSync(path);
+      assert.equal(extra, undefined);
+      const rows = readFileSync(join(path, file), 'utf8')
+        .trim()
+        .split('\n')
+        .map(JSON.parse);
+      assert.deepEqual(
+        rows.map(({ status }) => status),
+        ['queued', status],
+      );
+    });
+  }
+
+  test('a foreign workspace UUID fences a persisted timer before delivery', (t) => {
+    const source = fixture(t);
+    const target = fixture(t);
+    config(target, (value) => {
+      value.id = randomUUID();
+    });
+    add(source, 'at', date(now + 1000));
+    json(source, ['tick']);
+    json(target, ['reminder', 'list']);
+    cpSync(state(source, 'pi.sqlite'), state(target, 'pi.sqlite'));
+    json(target, ['tick'], { time: now + 1000 });
+    assert.deepEqual(receipts(target), []);
+    assert.match(
+      readFileSync(state(target, 'audit', 'audit.jsonl'), 'utf8'),
+      /"event":"reminder.refused".*"reason":"binding mismatch"/,
+    );
+  });
+
+  test('scripted chat creates one scheduled record; manual records stay inert', (t) => {
+    const root = fixture(t);
+    const tool = {
+      call: {
+        name: 'reminder_create',
+        arguments: {
+          title: 'Chat reminder',
+          body: 'Check the fixture board.',
+          kind: 'every',
+          seconds: 60,
+        },
+      },
+    };
+    const args = [
+      'turn',
+      'scripted',
+      'fixture',
+      'reminder-1',
+      JSON.stringify(tool),
+    ];
+    assert.equal(json(root, args).status, 'done');
+    assert.equal(json(root, args).status, 'done');
+    json(root, [
+      'store',
+      'reminders',
+      'save',
+      'Old note',
+      'This old note is inert.',
+    ]);
+    assert.deepEqual(
+      json(root, ['reminder', 'list'])
+        .map(({ status }) => status)
+        .sort(),
+      ['active', 'inert'],
+    );
+    json(root, ['tick'], { time: now + 60_000 });
+    assert.deepEqual(
+      receipts(root).map(({ title }) => title),
+      ['Chat reminder'],
+    );
+  });
+
+  test('extraction, reflection and heartbeat are opt-in, scoped, and idempotent', (t) => {
+    const root = fixture(t);
+    const mock = join(root, 'model-requests.jsonl');
+    const requests = () =>
+      readFileSync(mock, 'utf8').trim().split('\n').map(JSON.parse);
+    const saved = json(root, [
+      'save',
+      'facts',
+      'Legacy release phrase',
+      forgotten,
+    ]);
+    json(root, [
+      'turn',
+      'scripted',
+      'fixture',
+      'suppressed',
+      `Earlier I wrote: ${forgotten}`,
+    ]);
+    json(root, ['forget', saved.id]);
+    json(root, [
+      'turn',
+      'scripted',
+      'fixture',
+      'durable',
+      `${planned} ${second}`,
+    ]);
+    json(root, [
+      'turn',
+      'scripted',
+      'fixture',
+      'transient',
+      'Okay, thanks for today.',
+    ]);
+    json(
+      root,
+      [
+        'turn',
+        'scripted',
+        'fixture',
+        'private',
+        'BETA_PRIVATE_BACKGROUND_CANARY',
+      ],
+      { identity: 'beta' },
+    );
+    assert.deepEqual(json(root, ['tick'], { mock }).background, {});
+    assert.equal(existsSync(mock), false);
+    assert.equal(existsSync(state(root, 'extraction')), false);
+    config(root, (value) =>
+      Object.assign(value.identities.alpha, {
+        model: { provider: 'ollama', modelId: model },
+        background: { extraction: true, reflection: true, heartbeat: true },
+      }),
+    );
+    const result = json(root, ['tick'], { mock });
+    assert.deepEqual(result.background, {
+      extraction: 'done',
+      reflection: 'done',
+      heartbeat: 'written',
+    });
+    const traffic = requests();
+    assert.equal(traffic.length, 4);
+    for (const request of traffic) {
+      assert.deepEqual(
+        request.tools.map(({ function: { name } }) => name),
+        ['memory_save'],
+      );
+      assert.doesNotMatch(
+        JSON.stringify(request.messages),
+        /FORGOTTEN_CANARY|BETA_PRIVATE/,
+      );
+    }
+    assert.match(JSON.stringify(traffic[0]), /Okay, thanks for today/);
+    const first = json(root, ['recall', 'release freeze'])[0];
+    const other = json(root, ['recall', 'build log location'])[0];
+    assert.notEqual(first.id, other.id);
+    const history = json(root, ['session', 'list']);
+    assert.equal(history.length, 1);
+    const before = json(root, ['list']);
+    const versions = readdirSync(
+      join(root, 'identities', 'alpha', 'memory', 'versions'),
+    );
+    for (const record of [first, other]) {
+      assert.match(
+        json(root, ['show', record.id]).frontmatter,
+        /source: pi:[a-f0-9-]+:alpha:\d+:\d+/,
+      );
+    }
+    assert.equal(
+      before.filter(({ category }) => category === 'reflections').length,
+      1,
+    );
+    assert.equal(
+      before.some(({ title }) => title === 'Denied fabrication'),
+      false,
+    );
+    assert.deepEqual(
+      json(root, ['tick'], { mock, time: now + 3_599_999 }).background,
+      { extraction: 'empty', reflection: 'unchanged', heartbeat: 'unchanged' },
+    );
+    assert.deepEqual(
+      json(root, ['tick'], { mock, time: now + 3_600_000 }).background,
+      { extraction: 'empty', reflection: 'unchanged', heartbeat: 'written' },
+    );
+    assert.deepEqual(requests(), traffic);
+    assert.deepEqual(json(root, ['list']), before);
+    assert.deepEqual(
+      readdirSync(join(root, 'identities', 'alpha', 'memory', 'versions')),
+      versions,
+    );
+  });
+
+  test('forget after an interrupted extraction prevents resending its stored prompt', (t) => {
+    const root = fixture(t);
+    const mock = join(root, 'model-requests.jsonl');
+    const saved = json(root, [
+      'save',
+      'facts',
+      'Legacy release phrase',
+      forgotten,
+    ]);
+    json(root, [
+      'turn',
+      'scripted',
+      'fixture',
+      'source',
+      `Earlier I wrote: ${forgotten}`,
+    ]);
+    config(root, (value) =>
+      Object.assign(value.identities.alpha, {
+        model: { provider: 'ollama', modelId: model },
+        background: { extraction: true },
+      }),
+    );
+    assert.equal(
+      run(root, ['tick'], { mock, kill: 'model' }).signal,
+      'SIGKILL',
+    );
+    const traffic = readFileSync(mock, 'utf8');
+    assert.match(traffic, /FORGOTTEN_CANARY/);
+    json(root, ['forget', saved.id]);
+    assert.equal(
+      json(root, ['tick'], { mock }).background.extraction,
+      'discarded',
+    );
+    assert.equal(json(root, ['tick'], { mock }).background.extraction, 'empty');
+    assert.equal(readFileSync(mock, 'utf8'), traffic);
+  });
+}

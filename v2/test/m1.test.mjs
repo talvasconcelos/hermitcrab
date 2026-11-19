@@ -690,6 +690,7 @@ test('Ollama inspect/correct uses only loopback with hosted consent disabled; re
         'store_read',
         'store_save',
         'journal_append',
+        'reminder_create',
       ],
     );
     const last = request.messages.at(-1);

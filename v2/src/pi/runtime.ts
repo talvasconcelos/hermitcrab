@@ -9,6 +9,7 @@ import { openrouterProvider } from '@earendil-works/pi-ai/providers/openrouter';
 import {
   AssistantEntry,
   createRegistry,
+  defineDocFamily,
   defineExtension,
   defineTool,
   Harness,
@@ -19,13 +20,14 @@ import {
   type SubmissionRecord,
 } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import { obj, oneOf, opt, str } from '@earendil-works/pi-schema';
+import { int, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { join } from 'node:path';
 import { Audit } from '../audit.js';
 import { memoryCategory, type MemoryStore } from '../memory/store.js';
-import { categories, stores } from '../records.js';
+import { categories, stores, type Category } from '../records.js';
 import { permitted } from '../policy.js';
 import { Journal, RecordStore, storeName } from '../stores.js';
+import { Reminders, wallClock, type Clock } from '../reminders.js';
 import { refuse, Refusal, sha, stat, uuid } from '../workspace.js';
 import { scriptedProvider, scriptedRef } from './scripted.js';
 import { instructions } from './guidance.js';
@@ -35,12 +37,40 @@ export const prefixFor = (identity: string) =>
   `hc_${sha(identity).slice(0, 32)}_`;
 const text = (value: string) => [{ type: 'text' as const, text: value }];
 
-export async function openRuntime(store: MemoryStore, selected?: ModelRef) {
+export type Proposal = {
+  category: Category;
+  title: string;
+  body: string;
+  source: string;
+};
+export type Maintenance = {
+  kind: 'extraction' | 'reflection';
+  instructions: string;
+  authorize: () => void;
+  validateRequest: (body: unknown) => void;
+  propose: (draft: Omit<Proposal, 'source'>, entry: string) => Proposal;
+};
+const jobSessions = defineDocFamily({
+  scope: 'session',
+  family: true,
+  kind: 'hermitcrab.maintenance-session',
+  version: 1,
+  initial: (_: null) => ({ conversation: 0 }),
+  checkpointWhen: () => true,
+});
+
+export async function openRuntime(
+  store: MemoryStore,
+  selected?: ModelRef,
+  clock: Clock = wallClock,
+  maintenance?: Maintenance,
+) {
   const models = createModels();
   const registry = createRegistry();
   let bound: Conversation['id'] | undefined;
   const authorizeModel = () => {
     const policy = store.ws.authorize();
+    maintenance?.authorize();
     if (selected?.provider !== 'openrouter') return;
     if (!policy.hosted.enabled) refuse('OpenRouter consent required');
     if (!policy.hosted.models.includes(selected.modelId))
@@ -94,6 +124,7 @@ export async function openRuntime(store: MemoryStore, selected?: ModelRef) {
       // Catalog is local and static. Pi constructs and decodes all requests; recheck policy at transport.
       const guardedFetch: typeof fetch = (input, init) => {
         authorizeModel();
+        maintenance?.validateRequest(init?.body);
         return globalThis.fetch(input, { ...init, redirect: 'error' });
       };
       models.setProvider({
@@ -185,7 +216,34 @@ export async function openRuntime(store: MemoryStore, selected?: ModelRef) {
     });
     const save = (api: { conversationId: unknown; taskId: unknown }) =>
       `pi:${store.ws.binding.workspace}:${store.ws.identity}:${api.conversationId}:${String(api.taskId)}`;
-    if (permitted(store.ws, 'memory:read')) {
+    if (maintenance && permitted(store.ws, 'memory:write')) {
+      tools.push(
+        defineTool({
+          name: 'memory_save',
+          description:
+            'Propose one durable record grounded in a supplied entry. Set entry to its exact label.',
+          parameters: obj({
+            category: categoryField,
+            title: str(),
+            body: str(),
+            entry: str(),
+          }),
+          replay: 'safe',
+          execute: ({ entry, ...draft }, api) =>
+            call(
+              'memory_save',
+              { ...draft, entry },
+              api.conversationId,
+              String(api.taskId),
+              () => {
+                authorizeModel();
+                return { proposal: maintenance.propose(draft, entry) };
+              },
+            ),
+        }),
+      );
+    }
+    if (!maintenance && permitted(store.ws, 'memory:read')) {
       tools.push(
         defineTool({
           name: 'memory_inspect',
@@ -225,7 +283,7 @@ export async function openRuntime(store: MemoryStore, selected?: ModelRef) {
         }),
       );
     }
-    if (permitted(store.ws, 'memory:write')) {
+    if (!maintenance && permitted(store.ws, 'memory:write')) {
       tools.push(
         defineTool({
           name: 'memory_save',
@@ -278,7 +336,7 @@ export async function openRuntime(store: MemoryStore, selected?: ModelRef) {
         }),
       );
     }
-    if (permitted(store.ws, 'store:read')) {
+    if (!maintenance && permitted(store.ws, 'store:read')) {
       tools.push(
         defineTool({
           name: 'store_list',
@@ -313,7 +371,7 @@ export async function openRuntime(store: MemoryStore, selected?: ModelRef) {
         }),
       );
     }
-    if (permitted(store.ws, 'store:write')) {
+    if (!maintenance && permitted(store.ws, 'store:write')) {
       tools.push(
         defineTool({
           name: 'store_save',
@@ -337,7 +395,7 @@ export async function openRuntime(store: MemoryStore, selected?: ModelRef) {
         }),
       );
     }
-    if (permitted(store.ws, 'journal:append')) {
+    if (!maintenance && permitted(store.ws, 'journal:append')) {
       tools.push(
         defineTool({
           name: 'journal_append',
@@ -356,12 +414,45 @@ export async function openRuntime(store: MemoryStore, selected?: ModelRef) {
         }),
       );
     }
+    if (!maintenance && permitted(store.ws, 'store:write')) {
+      tools.push(
+        defineTool({
+          name: 'reminder_create',
+          description:
+            'Create a local reminder. For at, supply a UTC timestamp ending in Z; for every, supply a fixed interval in seconds. Do not supply both.',
+          parameters: obj({
+            title: str(),
+            body: str(),
+            kind: oneOf(['at', 'every']),
+            at: opt(str()),
+            seconds: opt(int()),
+          }),
+          replay: 'safe',
+          execute: (args, api) =>
+            call(
+              'reminder_create',
+              args,
+              api.conversationId,
+              String(api.taskId),
+              () =>
+                new Reminders(store.ws, clock).create({
+                  ...args,
+                  source: save(api),
+                }),
+            ),
+        }),
+      );
+    }
     registry.install(defineExtension({ name: 'hermitcrab-memory', tools }));
   }
   store.ws.checkDatabase();
   const open = async (readOnly: boolean) => {
     const storage = await openNodeSqliteStorage(store.ws.database, {
-      prefix: prefixFor(store.ws.identity),
+      prefix:
+        prefixFor(store.ws.identity) +
+        (maintenance
+          ? `${maintenance.kind}_${sha(store.ws.binding.workspace).slice(0, 16)}_`
+          : ''),
     });
     try {
       return await Harness.open(
@@ -370,6 +461,7 @@ export async function openRuntime(store: MemoryStore, selected?: ModelRef) {
           models,
           registry,
           readOnly,
+          now: clock,
           settings: { toolExecution: 'sequential' },
         },
         ctx,
@@ -406,6 +498,39 @@ export async function openRuntime(store: MemoryStore, selected?: ModelRef) {
       ctx,
     );
     return { ref: scopeOf(store.ws) + conv.id };
+  };
+  const jobSession = async (key: string, discard = false) => {
+    if (!maintenance) refuse('not a maintenance runtime');
+    writer = await open(false);
+    const id = await writer.commit(
+      async (tx) => (await tx.doc(jobSessions, key, null)).conversation,
+      ctx,
+    );
+    if (discard) {
+      if (id)
+        await (
+          await writer.conversation(id as Conversation['id'], ctx)
+        )?.abort(ctx);
+      return;
+    }
+    if (id) return id as Conversation['id'];
+    await inspectIdle();
+    authorizeModel();
+    const conv = await writer.createConversation(
+      {
+        ownership: { kind: 'ownerless' },
+        agent: {
+          model: selected!,
+          instructions: maintenance.instructions,
+          maxTurns: 6,
+        },
+        init: async (tx, id) => {
+          (await tx.doc(jobSessions, key, null)).conversation = id;
+        },
+      },
+      ctx,
+    );
+    return conv.id;
   };
   const reset = async (id: Conversation['id']) => {
     if (!(await harness?.conversation(id, ctx)))
@@ -460,7 +585,9 @@ export async function openRuntime(store: MemoryStore, selected?: ModelRef) {
       );
       if (
         duplicate?.type === 'input' &&
-        (duplicate.status === 'done' || duplicate.status === 'unanswered')
+        (maintenance ||
+          duplicate.status === 'done' ||
+          duplicate.status === 'unanswered')
       )
         previous = duplicate;
     }
@@ -476,7 +603,9 @@ export async function openRuntime(store: MemoryStore, selected?: ModelRef) {
       refuse('pending turn; resume its original submission');
     // The Pi agent document holds the exact owner guidance for every generation of an admitted turn.
     // Never reload files on resume; edits apply only before a later admission.
-    const guide = !previous ? instructions(store.ws) : undefined;
+    const guide = !previous
+      ? (maintenance?.instructions ?? instructions(store.ws))
+      : undefined;
     authorizeModel();
     let conv = existing;
     if (!settledBefore) {
@@ -527,6 +656,7 @@ export async function openRuntime(store: MemoryStore, selected?: ModelRef) {
           )
         : undefined;
     const corrections = [];
+    const proposals: Proposal[] = [];
     if (settled.type === 'input' && settled.entry !== undefined) {
       const entries = await conv.entries(
         {
@@ -540,6 +670,16 @@ export async function openRuntime(store: MemoryStore, selected?: ModelRef) {
       );
       for (const entry of entries.items)
         for (const message of entry.model ?? []) {
+          if (
+            maintenance &&
+            message.role === 'toolResult' &&
+            message.toolName === 'memory_save' &&
+            !message.isError
+          ) {
+            const output = message.content.find((part) => part.type === 'text');
+            if (output)
+              proposals.push(JSON.parse(output.text).proposal as Proposal);
+          }
           if (
             message.role === 'toolResult' &&
             message.toolName === 'memory_correct'
@@ -557,8 +697,9 @@ export async function openRuntime(store: MemoryStore, selected?: ModelRef) {
       reason: settled.status === 'unanswered' ? settled.reason : undefined,
       answer: answer?.model,
       corrections,
+      ...(maintenance ? { proposals } : {}),
       usage: await active.usage(ctx),
     };
   };
-  return { harness, close, turn, newSession, reset };
+  return { harness, close, turn, newSession, reset, jobSession };
 }

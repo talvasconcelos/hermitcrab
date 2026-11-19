@@ -55,6 +55,21 @@ hc journal list ; hc journal show YYYY-MM-DD
 - **Approvals gate the irreversible.** `hc approve purge CATEGORY ID` prints a single-use, expiring token bound to the workspace, identity, action and target; `hc purge CATEGORY ID TOKEN` spends it. A stale, retargeted, expired or already-used token is refused before anything is deleted. An `archive import` that would add records to a non-empty destination needs `hc approve import BUNDLE` and the same token argument.
 - **Owner confinement.** Only the identity named by `owner` in `workspace.json` may approve, purge, or reach outside its identity root; a non-owner identity has no approval path. Critical system paths are refused for everyone. The model's tools never include delete, purge or execution: destructive changes are owner CLI actions only. `init` records the creating identity as `owner`; a workspace without that key grants these to no identity.
 
+## Local reminders and background work
+
+```sh
+node dist/cli.js --workspace "$workspace" --identity alpha reminder add at 2027-01-15T09:00:00Z "Review" "Review the release notes."
+node dist/cli.js --workspace "$workspace" --identity alpha reminder add every 3600 "Check" "Check the release board."
+node dist/cli.js --workspace "$workspace" --identity alpha tick
+node dist/cli.js --workspace "$workspace" --identity alpha reminder receipts
+```
+
+`at` runs once. A timestamp ending in `Z` is UTC; a timestamp without `Z` uses `identities.<id>.timezone` in `workspace.json` (IANA name, default `UTC`). Nonexistent or ambiguous local times are refused; specify UTC to disambiguate. `every` uses elapsed seconds, not local calendar time. Calendar cron is deferred. Use `reminder list`, `show ID`, `pause ID`, `resume ID`, or `cancel ID`. A one-time reminder that elapsed while paused has to be recreated. Old `store reminders` notes are inert. Chat can create reminders with `reminder_create`.
+
+Nothing runs in the background outside `tick`; invoke it again at or after `next_wake_at`. A late tick coalesces recurring occurrences and reports the number skipped in the receipt. `delivered` means the local JSONL receipt contains the message, not that a channel notified anyone. `uncertain` means a process stopped after claiming the reminder but before a confirmed receipt; M4 never resends it and the receipt carries no title or body by design. Reconcile it explicitly: `reminder receipts` lists the lost occurrence with its reminder ID, `reminder show ID` shows the record still holding the text, and a one-time reminder has to be recreated (`reminder add ...`); a recurring one continues at its next interval. Do not treat a portable archive as a backup of pending tasks or receipts.
+
+Extraction, reflection, and heartbeat are off by default. To opt in, add `"background": { "extraction": true, "reflection": true, "heartbeat": true }` under the selected identity; omit or set any flag to `false` to disable it. Model jobs use the identity's configured `model`. If you choose a hosted model, opt-in inputs go to that provider only when the identity also has hosted consent. Extraction batches a bounded set of settled user entries, saves only verbatim claims the model selects, and never processes the same entry twice. It does not edit history. Reflection can save one record per UTC day. Both filter known forgotten content before model calls and writes. Heartbeat writes a local status note at most hourly and never runs a turn. Turn results and reminder receipts are local to their identity; this is not OS isolation.
+
 ## Deterministic fixture smoke
 
 ```sh
