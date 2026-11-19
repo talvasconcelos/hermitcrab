@@ -1,6 +1,6 @@
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseDocument, stringify } from 'yaml';
+import { isMap, isScalar, parseDocument, stringify } from 'yaml';
 import {
   bytes,
   filename,
@@ -118,21 +118,65 @@ export function statusOf(item: Item, type = item.type) {
   return typeof status === 'string' ? status : lifecycleValues(type)?.[0];
 }
 
-// Rewrite only the frontmatter status line. Body bytes, line endings, unknown
-// fields and any other formatting are kept exactly as they were.
-export function withStatus(item: Item, value: string, type = item.type) {
+// Use the parsed field's source range so unrelated YAML and body bytes survive.
+export function withStatus(item: Item, value: string, type: Category) {
   const values = lifecycleValues(type);
   if (!values) refuse('record category has no lifecycle status');
   if (!values.includes(value)) refuse('invalid status for record category');
-  const { status } = metaOf(item.frontmatter);
-  if (status === value) return item.raw;
-  const nl = item.header.includes('\r\n') ? '\r\n' : '\n';
-  const lines = item.frontmatter.split(/\r?\n/u);
-  const line = `status: ${value}`;
-  const index = lines.findIndex((entry) => /^status:/u.test(entry));
-  if (index === -1) lines.push(line);
-  else lines[index] = line;
-  return Buffer.from(`---${nl}${lines.join(nl)}${nl}---${nl}${item.body}`);
+  const { frontmatter, header, body } = item;
+  const map = parseDocument(frontmatter, {
+    schema: 'core',
+    keepSourceTokens: true,
+  }).contents;
+  if (!isMap(map) || !map.srcToken) refuse('invalid fact frontmatter');
+  const headerStart = header.indexOf('\n') + 1;
+  const newline = header.slice(3, headerStart);
+  const entry = map.items.find(
+    ({ key }) => isScalar(key) && key.value === 'status',
+  );
+  const node = entry?.value;
+  if (isScalar(node) && node.value === value) return item.raw;
+  let start: number, end: number, replacement: string;
+  if (node && 'range' in node && node.range) {
+    [start, end] = node.range;
+    const old = frontmatter.slice(start, end);
+    const blockComment =
+      isScalar(node) &&
+      (node.type === 'BLOCK_FOLDED' || node.type === 'BLOCK_LITERAL')
+        ? (old.split(/\r?\n/u, 1)[0].match(/[ \t]+#.*$/u)?.[0] ?? '')
+        : '';
+    const lineBreaks = old.match(/(?:\r?\n)+$/u)?.[0] ?? '';
+    replacement =
+      (frontmatter[start - 1] === ':' ? ' ' : '') +
+      value +
+      (start === end && frontmatter[end] === '#' ? ' ' : '') +
+      blockComment +
+      lineBreaks;
+  } else if (entry && isScalar(entry.key) && entry.key.range) {
+    // An explicit key without a value indicator is also a YAML null.
+    start = end = entry.key.range[1];
+    replacement =
+      map.srcToken.type === 'block-map'
+        ? `${newline}${' '.repeat(map.srcToken.indent)}: ${value}`
+        : `: ${value}`;
+  } else {
+    const token = map.srcToken;
+    if (token.type === 'block-map') {
+      start = end = token.offset;
+      replacement = `status: ${value}${newline}${' '.repeat(token.indent)}`;
+    } else {
+      start = end = token.offset + 1;
+      replacement = `status: ${value}, `;
+    }
+  }
+  return Buffer.from(
+    header.slice(0, headerStart) +
+      frontmatter.slice(0, start) +
+      replacement +
+      frontmatter.slice(end) +
+      header.slice(headerStart + frontmatter.length) +
+      body,
+  );
 }
 
 export function compose(

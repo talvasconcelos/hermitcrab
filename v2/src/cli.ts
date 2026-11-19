@@ -486,12 +486,11 @@ export async function main(
           operation === 'undo' &&
           (args.length === 2 || args.length === 3)
         ) {
+          if (args.length === 3 && !/^[1-9][0-9]{0,11}$/u.test(c))
+            refuse('invalid snapshot order');
           await idle();
           trail.record('owner.attempt', row);
-          result = await lists.undo(
-            found.id,
-            c && /^[1-9][0-9]*$/.test(c) ? Number(c) : undefined,
-          );
+          result = await lists.undo(found.id, c ? Number(c) : undefined);
           trail.record('owner.result', { ...row, status: 'restored' });
         } else if (operation !== 'show' && args.length === 3) {
           await idle();

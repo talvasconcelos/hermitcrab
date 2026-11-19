@@ -216,7 +216,7 @@ export class MemoryStore {
         title: fact.title,
         revision: fact.revision,
         category: fact.category,
-        status: statusOf(fact),
+        status: statusOf(fact, fact.category),
       }));
   }
   show(id: string) {
@@ -229,7 +229,7 @@ export class MemoryStore {
       revision,
       frontmatter,
       body,
-      status: statusOf(fact),
+      status: statusOf(fact, category),
     };
   }
 
@@ -280,7 +280,7 @@ export class MemoryStore {
         category: fact.category,
         title: fact.title,
         revision: fact.revision,
-        status: statusOf(fact),
+        status: statusOf(fact, fact.category),
         excerpt: fact.body.replace(/\s+/gu, ' ').trim().slice(0, 160),
       }));
   }
@@ -303,7 +303,7 @@ export class MemoryStore {
         category: fact.category,
         title: fact.title,
         revision: fact.revision,
-        status: statusOf(fact),
+        status: statusOf(fact, fact.category),
       }));
   }
 
@@ -628,13 +628,13 @@ export class MemoryStore {
   // pre-image, snapshot and correction safety; no record is moved or archived by it.
   setStatus(id: string, value: string) {
     const fact = this.fact(id);
-    const raw = withStatus(fact, value);
+    const raw = withStatus(fact, value, fact.category);
     if (raw.equals(fact.raw))
       return {
         status: 'unchanged',
         id,
         category: fact.category,
-        value: statusOf(fact),
+        value,
       };
     return this.replace(
       id,

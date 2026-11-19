@@ -15,8 +15,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { Audit } from '../dist/audit.js';
 import { main } from '../dist/cli.js';
-import { record } from '../dist/records.js';
+import { record, withStatus } from '../dist/records.js';
 import {
   addItems,
   checklist,
@@ -85,8 +86,15 @@ function mockProvider(path) {
     const user = request.messages.findLast(({ role }) => role === 'user');
     const results = request.messages.filter(({ role }) => role === 'tool');
     const tick = user.content.includes('mark eggs');
+    const remove = user.content === 'remove only milk';
     const calls = [];
-    if (tick) {
+    if (remove) {
+      if (results.length === 0)
+        calls.push({
+          name: 'list_remove',
+          args: { list: 'Groceries', item: 'milk' },
+        });
+    } else if (tick) {
       if (results.length === 0)
         calls.push({ name: 'list_items', args: { list: 'Groceries' } });
       else if (results.length === 1)
@@ -104,9 +112,11 @@ function mockProvider(path) {
         name: 'list_add',
         args: { list: 'Groceries', items: ['milk', 'eggs', 'bread'] },
       });
-    const answer = tick
-      ? 'Eggs bought. Remaining: milk, bread.'
-      : 'Added milk, eggs and bread to Groceries.';
+    const answer = remove
+      ? 'Check the list before trying again.'
+      : tick
+        ? 'Eggs bought. Remaining: milk, bread.'
+        : 'Added milk, eggs and bread to Groceries.';
     const delta = calls.length
       ? {
           role: 'assistant',
@@ -143,6 +153,18 @@ if (process.argv[2] === '--m5-child') {
   // built CLI, so a stray argument can never re-enter the test blocks below.
   if (!process.env.M5_MOCK) process.exit(2);
   mockProvider(process.env.M5_MOCK);
+  if (process.env.M5_KILL_AFTER_REMOVE === '1') {
+    const auditRecord = Audit.prototype.record;
+    Audit.prototype.record = function (event, row) {
+      auditRecord.call(this, event, row);
+      if (
+        event === 'tool.result' &&
+        row.tool === 'list_remove' &&
+        row.status === 'ok'
+      )
+        process.kill(process.pid, 'SIGKILL');
+    };
+  }
   process.exitCode = await main(process.argv.slice(3));
 } else {
   test('checklist bodies are parsed by item grammar without touching other lines', () => {
@@ -272,6 +294,16 @@ if (process.argv[2] === '--m5-child') {
       'updated',
     );
     assert.doesNotMatch(readFileSync(file, 'utf8'), /eggs/u);
+    const removed = readFileSync(file);
+    for (const version of ['', 'latest', '0', '1000000000000'])
+      refused(
+        root,
+        'alpha',
+        ['list', 'undo', id, version],
+        /invalid snapshot order/,
+      );
+    assert.deepEqual(readFileSync(file), removed);
+    assert.equal(snaps(), 6);
     assert.equal(ok(root, 'alpha', ['list', 'undo', id]).status, 'updated');
     assert.match(readFileSync(file, 'utf8'), /^- \[ \] eggs$/mu);
 
@@ -284,6 +316,166 @@ if (process.argv[2] === '--m5-child') {
     assert.equal(events.filter((name) => name === 'tool.attempt').length, 0);
     for (let n = 0; n < 2; n++) assert.ok(events.includes('owner.attempt'));
     refused(root, 'beta', ['list', 'show', 'Groceries'], /not found/);
+  });
+
+  test('removing the last item leaves a reusable checklist, with undo in both directions', (t) => {
+    const root = fixture(t);
+    const { id } = ok(root, 'alpha', [
+      'store',
+      'lists',
+      'save',
+      'One item',
+      '- [ ] milk\r\n',
+    ]);
+    assert.equal(
+      ok(root, 'alpha', ['list', 'remove', id, 'milk']).status,
+      'updated',
+    );
+    assert.deepEqual(ok(root, 'alpha', ['list', 'show', id]).items, []);
+    assert.equal(
+      ok(root, 'alpha', ['list', 'undo', id, '1']).status,
+      'updated',
+    );
+    assert.deepEqual(ok(root, 'alpha', ['list', 'show', id]).remaining, [
+      'milk',
+    ]);
+    assert.equal(
+      ok(root, 'alpha', ['list', 'undo', id, '2']).status,
+      'updated',
+    );
+    assert.deepEqual(ok(root, 'alpha', ['list', 'show', id]).items, []);
+    assert.equal(
+      ok(root, 'alpha', ['list', 'add', id, 'eggs']).status,
+      'updated',
+    );
+    assert.deepEqual(ok(root, 'alpha', ['list', 'show', id]).remaining, [
+      'eggs',
+    ]);
+  });
+
+  test('approved checklist purge deletes its pre-images and excludes them from new exports', (t) => {
+    const root = fixture(t);
+    const own = ok(root, 'alpha', [
+      'store',
+      'lists',
+      'save',
+      'Private checklist',
+      '- [ ] private canary',
+    ]);
+    const other = ok(root, 'alpha', [
+      'store',
+      'lists',
+      'save',
+      'Keep this',
+      '- [ ] other canary',
+    ]);
+    for (const [id, text] of [
+      [own.id, 'private canary'],
+      [other.id, 'other canary'],
+    ])
+      ok(root, 'alpha', ['list', 'check', id, text]);
+    const snapshot = versions(root, 'lists', own.id);
+    assert.ok(existsSync(snapshot));
+    refused(root, 'alpha', ['purge', 'lists', own.id, other.id], /approval/);
+    assert.ok(existsSync(snapshot));
+
+    const { id: token } = ok(root, 'alpha', [
+      'approve',
+      'purge',
+      'lists',
+      own.id,
+    ]);
+    assert.equal(
+      ok(root, 'alpha', ['purge', 'lists', own.id, token]).status,
+      'purged',
+    );
+    assert.ok(!existsSync(snapshot));
+    assert.ok(
+      !existsSync(join(identity(root), 'lists', 'private-checklist.md')),
+    );
+
+    const bundleDir = mkdtempSync(join(tmpdir(), 'hc-m5-purge-'));
+    t.after(() => rmSync(bundleDir, { recursive: true, force: true }));
+    const bundle = join(bundleDir, 'identity.json');
+    ok(root, 'alpha', ['archive', 'export', bundle]);
+    assert.deepEqual(
+      JSON.parse(readFileSync(bundle, 'utf8')).stores.map(({ path }) => path),
+      ['lists/keep-this.md', `lists/versions/${other.id}/000000000001.md`],
+    );
+  });
+
+  test('lifecycle category comes from the memory directory, not optional YAML type', (t) => {
+    const root = fixture(t);
+    const { id } = ok(root, 'alpha', [
+      'save',
+      'tasks',
+      'Legacy task',
+      'Legacy task body.',
+    ]);
+    const path = join(identity(root), 'memory', 'tasks', 'legacy-task.md');
+    const raw = readFileSync(path, 'utf8').replace('type: tasks\n', '');
+    writeFileSync(path, raw);
+    for (const args of [
+      ['list'],
+      ['show', id],
+      ['list', 'tasks'],
+      ['recall', 'Legacy task'],
+      ['whats-left'],
+    ]) {
+      const result = ok(root, 'alpha', args);
+      assert.equal(
+        (Array.isArray(result) ? result.find((row) => row.id === id) : result)
+          ?.status,
+        'open',
+      );
+    }
+    assert.equal(
+      ok(root, 'alpha', ['status', id, 'in_progress']).status,
+      'corrected',
+    );
+    const mismatched = readFileSync(path, 'utf8').replace(
+      '---\n',
+      '---\ntype: goals\n',
+    );
+    writeFileSync(path, mismatched);
+    refused(
+      root,
+      'alpha',
+      ['status', id, 'achieved'],
+      /invalid status for record category/,
+    );
+    assert.equal(ok(root, 'alpha', ['status', id, 'done']).status, 'corrected');
+    assert.equal(ok(root, 'alpha', ['show', id]).status, 'done');
+    assert.ok(!ok(root, 'alpha', ['whats-left']).some((row) => row.id === id));
+  });
+
+  test('status editing preserves quoted keys, comments, YAML layout and body bytes', () => {
+    const id = '88888888-8888-4888-8888-888888888888';
+    const body = 'Line one\r\nLine two\n';
+    const cases = [
+      [
+        `id: ${id}\n"status": open # note\ntitle: Task\r\nother: "keep"\r\n`,
+        `id: ${id}\n"status": done # note\ntitle: Task\r\nother: "keep"\r\n`,
+      ],
+      [
+        `id: ${id}\r\nstatus: >- # note\r\n  in_progress\r\ntitle: Task\r\n`,
+        `id: ${id}\r\nstatus: done # note\r\ntitle: Task\r\n`,
+      ],
+      [
+        `{id: ${id}, title: Task, 'status' : open, custom: keep}\r\n`,
+        `{id: ${id}, title: Task, 'status' : done, custom: keep}\r\n`,
+      ],
+      [
+        `{id: ${id}, title: Task, custom: keep}\r\n`,
+        `{status: done, id: ${id}, title: Task, custom: keep}\r\n`,
+      ],
+    ];
+    for (const [before, after] of cases) {
+      const raw = Buffer.from(`---\r\n${before}---\r\n${body}`);
+      const updated = withStatus(record(raw), 'done', 'tasks');
+      assert.deepEqual(updated, Buffer.from(`---\r\n${after}---\r\n${body}`));
+      assert.deepEqual(withStatus(record(updated), 'done', 'tasks'), updated);
+    }
   });
 
   test('record lifecycle changes only frontmatter and never moves a record', (t) => {
@@ -432,6 +624,54 @@ if (process.argv[2] === '--m5-child') {
       ok(copy, 'alpha', ['list', 'undo', 'Groceries']).status,
       'updated',
     );
+  });
+
+  test('an interrupted list_remove is not replayed against the changed list', (t) => {
+    const root = fixture(t);
+    const log = join(root, 'requests.jsonl');
+    const options = { child: true, env: { M5_MOCK: log } };
+    const { id } = ok(root, 'alpha', [
+      'store',
+      'lists',
+      'save',
+      'Groceries',
+      '- [ ] milk\n- [ ] milk chocolate\n',
+    ]);
+    const killed = run(
+      root,
+      'alpha',
+      ['turn', 'ollama', model, 'm5-remove', 'remove only milk'],
+      { ...options, env: { ...options.env, M5_KILL_AFTER_REMOVE: '1' } },
+    );
+    assert.equal(killed.signal, 'SIGKILL', killed.stderr);
+    const token = /^submission (\S+)$/mu.exec(killed.stderr)?.[1];
+    assert.ok(token, killed.stderr);
+    assert.deepEqual(ok(root, 'alpha', ['list', 'show', id]).remaining, [
+      'milk chocolate',
+    ]);
+
+    assert.equal(
+      ok(root, 'alpha', ['resume', 'ollama', model, token], options).status,
+      'done',
+    );
+    assert.deepEqual(ok(root, 'alpha', ['list', 'show', id]).remaining, [
+      'milk chocolate',
+    ]);
+    assert.equal(readdirSync(versions(root, 'lists', id)).length, 1);
+    assert.equal(
+      audit(root).filter(
+        ({ event, tool }) => event === 'tool.attempt' && tool === 'list_remove',
+      ).length,
+      1,
+    );
+    const requests = readFileSync(log, 'utf8')
+      .trim()
+      .split('\n')
+      .map(JSON.parse);
+    const result = requests
+      .at(-1)
+      .messages.findLast(({ role }) => role === 'tool');
+    assert.match(result?.content, /interrupted and may have partially run/);
   });
 
   test('chat creates a checklist and ticks it in a new session', async (t) => {

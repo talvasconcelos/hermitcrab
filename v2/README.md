@@ -72,7 +72,7 @@ Every checklist body edit first writes the displaced bytes to `lists/versions/<i
 
 Tasks, goals and decisions carry a frontmatter `status`. Values follow the Python line: tasks `open`, `in_progress`, `done`, `deferred`; goals `active`, `achieved`, `abandoned`; decisions `active`, `superseded`. A task with no status reads as `open`. `status ID VALUE` is a frontmatter-only edit: body bytes, line endings and unknown fields are preserved, and a memory record keeps its ordinary pre-image and undo. Status never moves or deletes a record, so a completed task stays readable and recallable by explicit query; `whats-left` counts only open/in-progress tasks and active goals, so `done` and `deferred` work is excluded there but not lost. An unknown value, or a status on a category without a lifecycle (`facts`, `reflections`, everyday stores), is refused and changes nothing.
 
-In chat the model gets `list_items` (read) plus `list_add`, `list_check`, `list_uncheck`, `list_remove` and `record_status`. All of them take a list reference or record ID, never a path, and every refusal is audited.
+In chat the model gets `list_items` (read) plus `list_add`, `list_check`, `list_uncheck`, `list_remove` and `record_status`. All of them take a list reference or record ID, never a path, and every refusal is audited. An interrupted `list_remove` is not replayed automatically: inspect the list before trying again.
 
 ## Local reminders and background work
 
