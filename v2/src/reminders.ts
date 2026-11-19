@@ -24,11 +24,11 @@ import { Audit } from './audit.js';
 import { allocate, metaOf, scan, sources } from './records.js';
 import {
   boundedBytes,
+  digest,
   folder,
   object,
   publish,
   refuse,
-  Refusal,
   sha,
   stat,
   uuid,
@@ -233,6 +233,7 @@ export class Reminders {
     at?: string;
     seconds?: number;
     source: string;
+    destination?: string;
   }) {
     const title = input.title.trim();
     if (!title || title.length > 200 || /[\u0000\r\n]/u.test(title))
@@ -243,6 +244,11 @@ export class Reminders {
       input.body.includes('\0')
     )
       refuse('invalid reminder body');
+    if (
+      input.destination !== undefined &&
+      (typeof input.destination !== 'string' || !digest.test(input.destination))
+    )
+      refuse('invalid reminder destination');
     const policy: { timezone?: unknown } = this.ws.authorize() as {
       timezone?: unknown;
     };
@@ -289,6 +295,7 @@ export class Reminders {
           title,
           type: 'reminders',
           provenance: [{ source: input.source }],
+          ...(input.destination ? { delivery_route: input.destination } : {}),
           ...fields,
         },
         input.body,
@@ -473,6 +480,11 @@ const jobs = defineDocFamily({
 export async function tickReminders(
   reminders: Reminders,
   boundary?: TickBoundary,
+  deliver?: (
+    route: string,
+    title: string,
+    body: string,
+  ) => Promise<'delivered' | 'failed' | 'uncertain'>,
 ) {
   const { ws, clock } = reminders;
   const audit = new Audit(join(ws.system, 'audit'));
@@ -528,7 +540,6 @@ export async function tickReminders(
           }
           let receipt = receipts.get(input);
           if (receipt?.status === 'queued') {
-            audit.record('reminder.uncertain', row);
             receipt = { ...receipt, status: 'uncertain' };
             receipts.append(receipt);
           }
@@ -546,6 +557,20 @@ export async function tickReminders(
             value.enabled &&
             runtime.now() >= time(input.due)
           ) {
+            const route = item.meta.delivery_route;
+            if (route !== undefined && !deliver) {
+              await runtime.commit(
+                () => ({
+                  status: 'terminal',
+                  outcome: {
+                    status: 'completed',
+                    result: 'deferred_to_gateway',
+                  },
+                }),
+                context,
+              );
+              return;
+            }
             const now = runtime.now();
             const skipped =
               value.schedule.kind === 'at'
@@ -566,17 +591,37 @@ export async function tickReminders(
             receipts.append(queued);
             boundary?.('queued');
             ws.authorize();
+            let status: 'delivered' | 'failed' | 'uncertain' = 'delivered';
+            if (route !== undefined) {
+              status = 'failed';
+              if (typeof route === 'string' && digest.test(route) && deliver) {
+                try {
+                  status = await deliver(
+                    route,
+                    item.record.title,
+                    item.record.body,
+                  );
+                } catch {
+                  status = 'uncertain';
+                }
+              }
+            }
             receipt = {
               ...queued,
-              status: 'delivered',
-              title: item.record.title,
-              body: item.record.body,
+              status,
+              ...(route === undefined
+                ? { title: item.record.title, body: item.record.body }
+                : {}),
             };
             receipts.append(receipt);
-            boundary?.('delivered');
+            if (status === 'delivered') boundary?.('delivered');
           }
           if (receipt) {
             result = receipt.status;
+            if (receipt.status === 'failed')
+              audit.record('reminder.failed', row);
+            if (receipt.status === 'uncertain')
+              audit.record('reminder.uncertain', row);
             if (same) {
               if (value.schedule.kind === 'at')
                 reminders.save(item, {
@@ -607,11 +652,28 @@ export async function tickReminders(
       },
     },
   });
-  const items = reminders.items().filter(({ fields }) => fields?.enabled);
+  const enabled = reminders.items().filter(({ fields }) => fields?.enabled);
+  const items = deliver
+    ? enabled
+    : enabled.filter(({ meta }) => meta.delivery_route === undefined);
+  const channel_reminders = deliver
+    ? []
+    : enabled
+        .filter(({ meta }) => meta.delivery_route !== undefined)
+        .map(({ record }) => record.id);
+  const result = (next_wake_at: string | null) => ({
+    next_wake_at,
+    ...(channel_reminders.length
+      ? {
+          channel_reminders,
+          channel_hint: 'Use serve to deliver channel reminders',
+        }
+      : {}),
+  });
   // This Pi namespace contains timers only, so a tick cannot start an interactive turn
   // and chat cannot wake a pending reminder as an incidental side effect.
   ws.checkDatabase();
-  if (!items.length && !stat(ws.database)) return { next_wake_at: null };
+  if (!items.length && !stat(ws.database)) return result(null);
   const registry = createRegistry();
   registry.install(
     defineExtension({ name: 'hermitcrab-reminders', tasks: [task] }),
@@ -641,7 +703,7 @@ export async function tickReminders(
     ));
     if (items.length) {
       const conv = await active.root(ctx);
-      for (const { record, fields } of items) {
+      for (const { record, fields, meta } of items) {
         const input = {
           workspace: ws.binding.workspace,
           identity: ws.identity,
@@ -650,22 +712,38 @@ export async function tickReminders(
           index: fields!.occurrence,
         };
         const key = `${input.workspace}:${occurrenceKey(input)}`;
-        const id = await conv.commit(async (tx) => {
-          const doc = await tx.doc(jobs, key, null);
-          if (!doc.id)
-            doc.id = await tx.createTask(task, input, {
-              ownership: { kind: 'conversation' },
-              background: true,
-            });
-          return doc.id as TaskId<string>;
-        }, ctx);
+        const id = await conv.commit(
+          async (tx) => (await tx.doc(jobs, key, null)).id,
+          ctx,
+        );
+        const state = id
+          ? (await active.getTask(id as TaskId<string>, ctx))?.state
+          : undefined;
+        const deferred =
+          state?.status === 'terminal' &&
+          state.outcome.result === 'deferred_to_gateway' &&
+          meta.delivery_route !== undefined &&
+          !!deliver;
         if (
-          (await active.getTask(id, ctx))?.state.status === 'terminal' &&
+          state?.status === 'terminal' &&
+          !deferred &&
           time(input.due) <= clock()
         )
-          throw new Refusal(
+          refuse(
             'reminder occurrence already settled without advancing; inspect receipts',
           );
+        if (!id || deferred) {
+          await conv.commit(async (tx) => {
+            (await tx.doc(jobs, key, null)).id = await tx.createTask(
+              task,
+              input,
+              {
+                ownership: { kind: 'conversation' },
+                background: true,
+              },
+            );
+          }, ctx);
+        }
       }
     }
     active.resume();
@@ -676,11 +754,15 @@ export async function tickReminders(
     if (fault) refuse('reminder task failed; inspect receipts before retrying');
     const dates = reminders
       .items()
-      .flatMap(({ fields }) =>
-        fields?.enabled && fields.next_due_at ? [fields.next_due_at] : [],
+      .flatMap(({ fields, meta }) =>
+        fields?.enabled &&
+        fields.next_due_at &&
+        (deliver || meta.delivery_route === undefined)
+          ? [fields.next_due_at]
+          : [],
       )
       .sort();
-    return { next_wake_at: dates[0] ?? null };
+    return result(dates[0] ?? null);
   } finally {
     if (harness) await harness.close(ctx);
     else await storage.close(ctx);

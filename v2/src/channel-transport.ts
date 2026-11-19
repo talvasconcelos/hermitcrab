@@ -1,0 +1,586 @@
+import {
+  fstatSync,
+  openSync,
+  closeSync,
+  constants,
+  readSync,
+  realpathSync,
+} from 'node:fs';
+import { isAbsolute, dirname, relative, resolve, sep } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import {
+  SimplePool,
+  finalizeEvent,
+  getEventHash,
+  getPublicKey,
+  verifyEvent,
+  type Event,
+} from 'nostr-tools';
+import { unwrapEvent, wrapEvent } from 'nostr-tools/nip17';
+import { decode } from 'nostr-tools/nip19';
+import { object, refuse } from './workspace.js';
+import type { Channel, ChannelIO } from './channel.js';
+
+export type TelegramConfig = { botId: string; replyToMessage?: boolean };
+export type NostrConfig = { pubkey: string; relays: string[] };
+export const numericId = (value: unknown): value is string =>
+  typeof value === 'string' &&
+  /^[1-9][0-9]{0,15}$/.test(value) &&
+  Number.isSafeInteger(Number(value));
+export const pubkey = (value: unknown): value is string =>
+  typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+export function relayURL(value: unknown) {
+  if (typeof value !== 'string' || value.length > 512)
+    refuse('invalid Nostr relay');
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return refuse('invalid Nostr relay');
+  }
+  if (
+    url.protocol !== 'wss:' ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  )
+    refuse(
+      'Nostr relay must be a wss URL without credentials, query or fragment',
+    );
+  return url.href;
+}
+
+export async function telegram(
+  config: TelegramConfig,
+  token: string | undefined,
+  signal: AbortSignal,
+  fetcher: typeof fetch = fetch,
+): Promise<Channel> {
+  if (
+    !token ||
+    !/^[0-9]{1,16}:[A-Za-z0-9_-]{30,100}$/.test(token) ||
+    token.split(':')[0] !== config.botId
+  )
+    refuse('set HERMITCRAB_TELEGRAM_TOKEN for the configured bot');
+  async function call(
+    method: string,
+    payload: Record<string, unknown>,
+    timeout = 35_000,
+    stop = signal,
+  ) {
+    try {
+      const res = await fetcher(
+        `https://api.telegram.org/bot${token}/${method}`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          redirect: 'error',
+          body: JSON.stringify(payload),
+          signal: AbortSignal.any([signal, stop, AbortSignal.timeout(timeout)]),
+        },
+      );
+      if (!res.ok || !res.body) return;
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      for await (const chunk of res.body) {
+        size += chunk.byteLength;
+        if (size > 4 * 1024 * 1024) return;
+        chunks.push(chunk);
+      }
+      const value: unknown = JSON.parse(Buffer.concat(chunks).toString());
+      if (object(value) && value.ok === true) return value.result;
+    } catch {
+      // Never expose a fetch error, response body or token-bearing URL.
+    }
+  }
+  const bot = await call('getMe', {});
+  if (!object(bot) || String(bot.id) !== config.botId || bot.is_bot !== true)
+    refuse('Telegram bot authentication failed');
+  return {
+    name: 'telegram',
+    account: config.botId,
+    async listen(io, stop) {
+      let offset = io.cursor();
+      while (!stop.aborted) {
+        const rows = await call(
+          'getUpdates',
+          {
+            offset,
+            timeout: 25,
+            limit: 100,
+            allowed_updates: ['message'],
+          },
+          35_000,
+          stop,
+        );
+        if (!Array.isArray(rows)) {
+          if (!stop.aborted)
+            io.warn(
+              'Telegram polling unavailable (check network and competing webhook/poller)',
+            );
+          await sleep(3000, undefined, { signal: stop }).catch(() => {});
+          continue;
+        }
+        const updates = rows
+          .filter(
+            (row) =>
+              object(row) &&
+              Number.isSafeInteger(row.update_id) &&
+              (row.update_id as number) >= 0 &&
+              (row.update_id as number) < Number.MAX_SAFE_INTEGER,
+          )
+          .sort((a, b) => a.update_id - b.update_id);
+        for (const row of updates) {
+          if (stop.aborted) break;
+          if (row.update_id < (offset ?? 0)) continue;
+          const msg = row.message;
+          if (
+            object(msg) &&
+            object(msg.from) &&
+            object(msg.chat) &&
+            msg.chat.type === 'private' &&
+            msg.from.is_bot === false
+          ) {
+            const sender = String(msg.from.id);
+            const chat = String(msg.chat.id);
+            const message = String(msg.message_id);
+            if (
+              numericId(sender) &&
+              numericId(chat) &&
+              sender === chat &&
+              numericId(message)
+            ) {
+              const text =
+                [msg.text, msg.caption].find(
+                  (value): value is string => typeof value === 'string',
+                ) ?? '';
+              await io.accept({ sender, chat, message, text });
+            }
+          }
+          if (stop.aborted) break;
+          const next = row.update_id + 1;
+          io.advance(next);
+          offset = next;
+        }
+      }
+    },
+    async send(chat, text, authorize, message, stop = signal) {
+      let start = 0;
+      let sent = false;
+      while (start < text.length) {
+        let end = Math.min(start + 4000, text.length);
+        if (end < text.length && /[\uDC00-\uDFFF]/u.test(text[end])) end--;
+        if (signal.aborted || stop.aborted || !authorize())
+          return sent ? 'uncertain' : 'failed';
+        const result = await call(
+          'sendMessage',
+          {
+            chat_id: chat,
+            text: text.slice(start, end),
+            ...(config.replyToMessage && message
+              ? {
+                  reply_parameters: {
+                    message_id: Number(message),
+                    allow_sending_without_reply: true,
+                  },
+                }
+              : {}),
+          },
+          12_000,
+          stop,
+        );
+        if (
+          !object(result) ||
+          !object(result.chat) ||
+          String(result.chat.id) !== chat ||
+          !numericId(String(result.message_id))
+        )
+          return 'uncertain';
+        sent = true;
+        start = end;
+      }
+      return sent ? 'delivered' : 'failed';
+    },
+  };
+}
+
+export function nostrKey(root: string, path: string | undefined) {
+  const guidance =
+    'set HERMITCRAB_NOSTR_KEY_FILE to an absolute private key file';
+  if (!path || !isAbsolute(path) || resolve(path) !== path) refuse(guidance);
+  const rel = relative(root, path);
+  if (rel !== '..' && !rel.startsWith('..' + sep))
+    refuse('Nostr key must be outside the workspace');
+  let fd;
+  try {
+    if (realpathSync(dirname(path)) !== dirname(path)) refuse(guidance);
+    fd = openSync(
+      path,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+  } catch {
+    return refuse(guidance);
+  }
+  try {
+    const file = fstatSync(fd);
+    if (
+      !file.isFile() ||
+      file.nlink !== 1 ||
+      (file.mode & 0o777) !== 0o600 ||
+      file.uid !== process.getuid?.() ||
+      file.size > 100
+    )
+      refuse('Nostr key must be an owner-only 0600 file');
+    const raw = Buffer.alloc(101);
+    const size = readSync(fd, raw);
+    const text = raw.subarray(0, size).toString().trim();
+    raw.fill(0);
+    if (/^[a-f0-9]{64}$/.test(text))
+      return new Uint8Array(Buffer.from(text, 'hex'));
+    if (text.startsWith('nsec1')) {
+      try {
+        const decoded = decode(text as `nsec1${string}`);
+        if (decoded.type === 'nsec') return decoded.data;
+      } catch {
+        refuse('invalid Nostr secret key');
+      }
+    }
+    refuse('invalid Nostr secret key');
+  } finally {
+    closeSync(fd);
+  }
+}
+
+const day = 86400;
+const secondsNow = () => Math.floor(Date.now() / 1000);
+export function nostr(
+  config: NostrConfig,
+  key: Uint8Array,
+  pool = new SimplePool({ enableReconnect: false }),
+): Channel {
+  const account = getPublicKey(key);
+  if (account !== config.pubkey)
+    refuse('Nostr key does not match the configured account');
+  const relays = config.relays;
+  const accepted = new Set(relays);
+  const list = (tags: string[][]) =>
+    tags.flatMap(([kind, value]) => {
+      if (kind !== 'relay') return [];
+      try {
+        const url = relayURL(value);
+        return accepted.has(url) ? [url] : [];
+      } catch {
+        return [];
+      }
+    });
+  const publish = async (
+    urls: string[],
+    event: Event,
+    signal?: AbortSignal,
+  ) => {
+    // Drain all publishes before releasing the workspace lease.
+    const results = await Promise.allSettled(
+      pool.publish(urls, event, { maxWait: 5000, abort: signal }),
+    );
+    return results.some((result) => result.status === 'fulfilled');
+  };
+  const query = (filter: Parameters<SimplePool['querySync']>[1]) =>
+    pool.querySync(relays, filter, { maxWait: 4000 });
+  async function catchUp(
+    io: ChannelIO,
+    relay: string,
+    start: number,
+    stop: AbortSignal,
+    admit: (rumor: ReturnType<typeof unwrapEvent>) => Promise<void>,
+    checked: Set<string>,
+  ) {
+    const now = secondsNow();
+    const floor = Math.max(now - 7 * day, start);
+    const limit = 500;
+    async function* pages(
+      relay: string,
+      since: number,
+      until: number,
+    ): AsyncGenerator<Event> {
+      if (stop.aborted || since > until) return;
+      const filter = { kinds: [1059], '#p': [account], since, until };
+      const batch = await pool.querySync(
+        [relay],
+        { ...filter, limit },
+        { maxWait: 4000 },
+      );
+      if (stop.aborted) return;
+      if (batch.length < limit) {
+        yield* batch;
+      } else if (since < until) {
+        // NIP-01 time bounds are inclusive; partition without skipping ties.
+        const mid = Math.floor((since + until) / 2);
+        yield* pages(relay, since, mid);
+        yield* pages(relay, mid + 1, until);
+      } else {
+        // NIP-01 has no event-ID continuation within one second.
+        const sameSecond = await pool.querySync([relay], filter, {
+          maxWait: 4000,
+        });
+        if (stop.aborted) return;
+        const hits = new Map(
+          [...batch, ...sameSecond].map((wrap) => [wrap.id, wrap]),
+        );
+        if (sameSecond.length <= limit)
+          io.warn('Nostr relay may have truncated catch-up within one second');
+        yield* hits.values();
+      }
+    }
+    const messages: ReturnType<typeof unwrapEvent>[] = [];
+    // Relays filter the deliberately backdated envelope, not the rumor.
+    for await (const wrap of pages(
+      relay,
+      Math.max(0, floor - 2 * day),
+      now + 300,
+    )) {
+      if (stop.aborted) return;
+      const rumor = readWrap(wrap, start, checked);
+      if (rumor) messages.push(rumor);
+    }
+    for (const rumor of messages.sort(
+      (a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id),
+    )) {
+      if (stop.aborted) return;
+      await admit(rumor);
+    }
+  }
+
+  function readWrap(wrap: Event, start: number, checked: Set<string>) {
+    if (
+      checked.has(wrap.id) ||
+      wrap.kind !== 1059 ||
+      !wrap.tags.some(([kind, val]) => kind === 'p' && val === account) ||
+      wrap.content.length > 90_000 ||
+      !verifyEvent(wrap)
+    )
+      return;
+    try {
+      const rumor = unwrapEvent(wrap, key);
+      const now = secondsNow();
+      const recipients = rumor.tags
+        .filter(([kind]) => kind === 'p')
+        .map(([, val]) => val);
+      if (
+        rumor.kind !== 14 ||
+        !pubkey(rumor.pubkey) ||
+        rumor.pubkey === account ||
+        !recipients.includes(account) ||
+        recipients.some((val) => val !== account && val !== rumor.pubkey) ||
+        !Number.isSafeInteger(rumor.created_at) ||
+        rumor.created_at < Math.max(start, now - 7 * day) ||
+        rumor.created_at > now + 300 ||
+        typeof rumor.content !== 'string' ||
+        rumor.id !== getEventHash(rumor)
+      )
+        return;
+      checked.add(wrap.id);
+      if (checked.size > 8192) {
+        const oldest = checked.values().next();
+        if (!oldest.done) checked.delete(oldest.value);
+      }
+      return rumor;
+    } catch {
+      // Invalid encrypted payload. Nothing reaches admission.
+    }
+  }
+  return {
+    name: 'nostr',
+    account,
+    async listen(io, stop) {
+      const start = io.cursor() ?? secondsNow();
+      io.advance(start);
+      const seen = new Set<string>();
+      const checked = new Set<string>();
+      const controller = new AbortController();
+      const signal = AbortSignal.any([stop, controller.signal]);
+      async function admit(rumor: ReturnType<typeof unwrapEvent>) {
+        if (signal.aborted || seen.has(rumor.id)) return;
+        seen.add(rumor.id);
+        if (seen.size > 8192) {
+          const oldest = seen.values().next();
+          if (!oldest.done) seen.delete(oldest.value);
+        }
+        await io.accept({
+          sender: rumor.pubkey,
+          chat: rumor.pubkey,
+          message: rumor.id,
+          text: rumor.content,
+        });
+      }
+
+      // Advertise the configured inbox for interoperable NIP-17 clients.
+      let announcing: Promise<void> | undefined;
+      let announced = false;
+      async function announce() {
+        const existing = (
+          await query({ kinds: [10050], authors: [account], limit: 1 })
+        )
+          .filter(
+            (event) =>
+              event.kind === 10050 &&
+              event.pubkey === account &&
+              verifyEvent(event),
+          )
+          .sort(
+            (a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id),
+          )[0];
+        if (signal.aborted) return;
+        const existingRelays = existing?.tags.filter(
+          ([name]) => name === 'relay',
+        );
+        announced =
+          existingRelays?.length === relays.length &&
+          new Set(list(existingRelays)).size === relays.length;
+        if (!announced) {
+          announced = await publish(
+            relays,
+            finalizeEvent(
+              {
+                kind: 10050,
+                content: '',
+                tags: relays.map((relay) => ['relay', relay]),
+                created_at: secondsNow(),
+              },
+              key,
+            ),
+            signal,
+          );
+          if (!announced && !signal.aborted)
+            io.warn('Nostr inbox announcement not acknowledged');
+        }
+      }
+
+      async function listenRelay(url: string) {
+        let backoff = 1000;
+        while (!signal.aborted) {
+          let relay;
+          try {
+            relay = await pool.ensureRelay(url, {
+              connectionTimeout: 4000,
+              abort: AbortSignal.any([signal]),
+            });
+          } catch {
+            if (!signal.aborted)
+              io.warn('Nostr relay unavailable; reconnecting');
+            await sleep(backoff, undefined, { signal }).catch(() => {});
+            backoff = Math.min(backoff * 2, 30_000);
+            continue;
+          }
+          if (signal.aborted) return;
+          const queue: Event[] = [];
+          let closed = false;
+          let overflow = false;
+          let ready = false;
+          let wake: (() => void) | undefined;
+          const notify = () => wake?.();
+          const wait = () =>
+            new Promise<void>((resolve) => {
+              wake = resolve;
+            });
+          // Attach live delivery before fetching history, so there is no gap.
+          const sub = relay.subscribe(
+            [{ kinds: [1059], '#p': [account], limit: 0 }],
+            {
+              eoseTimeout: 4000,
+              alreadyHaveEvent: (id) => checked.has(id),
+              onevent(wrap) {
+                if (overflow || signal.aborted || wrap.content.length > 90_000)
+                  return;
+                if (queue.length >= 256) overflow = true;
+                else queue.push(wrap);
+                notify();
+              },
+              oneose() {
+                ready = true;
+                notify();
+              },
+              onclose() {
+                closed = true;
+                notify();
+              },
+            },
+          );
+          signal.addEventListener('abort', notify, { once: true });
+          try {
+            while (!ready && !closed && !overflow && !signal.aborted)
+              await wait();
+            if (!closed && !signal.aborted) {
+              if (!announced) {
+                announcing ??= announce().finally(() => {
+                  announcing = undefined;
+                });
+                await announcing;
+              }
+              await catchUp(io, url, start, signal, admit, checked);
+              backoff = 1000;
+            }
+            while (!signal.aborted) {
+              const wrap = queue.shift();
+              if (wrap) {
+                const rumor = readWrap(wrap, start, checked);
+                if (rumor) await admit(rumor);
+              } else if (closed || overflow) break;
+              else await wait();
+            }
+          } finally {
+            signal.removeEventListener('abort', notify);
+            if (!closed) sub.close();
+          }
+          if (!signal.aborted)
+            io.warn(
+              overflow
+                ? 'Nostr inbox busy; reconnecting and catching up'
+                : 'Nostr relay disconnected; reconnecting',
+            );
+          await sleep(backoff, undefined, { signal }).catch(() => {});
+          backoff = Math.min(backoff * 2, 30_000);
+        }
+      }
+      let fault: unknown;
+      await Promise.all(
+        relays.map((relay) =>
+          listenRelay(relay).catch((error) => {
+            fault ??= error;
+            controller.abort();
+          }),
+        ),
+      );
+      if (fault) throw fault;
+    },
+    async send(chat, text, authorize, message, stop) {
+      if (stop?.aborted || !pubkey(chat) || !authorize()) return 'failed';
+      const discovery = (
+        await query({ kinds: [10050], authors: [chat], limit: 1 })
+      )
+        .filter(
+          (event) =>
+            event.kind === 10050 && event.pubkey === chat && verifyEvent(event),
+        )
+        .sort(
+          (a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id),
+        )[0];
+      const preferred = discovery ? [...new Set(list(discovery.tags))] : [];
+      if (stop?.aborted || !authorize()) return 'failed';
+      const wrap = wrapEvent(
+        key,
+        { publicKey: chat, relayUrl: preferred[0] },
+        text,
+        undefined,
+        message ? { eventId: message } : undefined,
+      );
+      return (await publish(preferred.length ? preferred : relays, wrap, stop))
+        ? 'delivered'
+        : 'uncertain';
+    },
+    close() {
+      pool.destroy();
+      key.fill(0);
+    },
+  };
+}

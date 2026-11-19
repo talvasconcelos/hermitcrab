@@ -1,0 +1,21 @@
+# Template for systemd --user. Replace the absolute Node path and adjust
+# the app/workspace paths before installation. Keep gateway.env mode 0600.
+[Unit]
+Description=HermitCrab v2 owner gateway
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/hermitcrab-v2
+EnvironmentFile=%h/.config/hermitcrab-v2/gateway.env
+ExecStart=/usr/bin/node dist/cli.js --workspace %h/.local/share/hermitcrab-v2/workspace --identity alpha serve
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=120s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target
