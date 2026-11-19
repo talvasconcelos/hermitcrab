@@ -1,8 +1,13 @@
 {
   "compilerOptions": {
-    "target": "ES2023", "module": "NodeNext", "strict": true,
-    "rootDir": "src", "outDir": "dist", "skipLibCheck": true,
-    "noUnusedLocals": true, "noUnusedParameters": true
+    "target": "ES2023",
+    "module": "NodeNext",
+    "strict": true,
+    "rootDir": "src",
+    "outDir": "dist",
+    "skipLibCheck": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true
   },
   "include": ["src"]
 }
