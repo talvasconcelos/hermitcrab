@@ -5,8 +5,12 @@ import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable';
-import { MemoryStore, type Boundary } from './memory/store.js';
+import { MemoryStore, memoryCategory, type Boundary } from './memory/store.js';
+import { Audit } from './audit.js';
 import { archive } from './archive.js';
+import { approvalAction, approve, consume } from './approvals.js';
+import { categories } from './records.js';
+import { Journal, RecordStore, storeName } from './stores.js';
 import { openRuntime } from './pi/runtime.js';
 import { liveRef, scopeOf, sessionView } from './pi/sessions.js';
 import {
@@ -135,25 +139,29 @@ async function chat(store: MemoryStore, ref?: string) {
 }
 
 export async function main(argv = process.argv.slice(2), boundary?: Boundary) {
+  let command: string | undefined;
+  let identity: string | undefined;
+  let audit: Audit | undefined;
   try {
-    const [workspaceFlag, path, identityFlag, identity, command, ...args] =
-      argv;
+    const [workspaceFlag, path, identityFlag, slug, selected, ...args] = argv;
+    command = selected;
+    identity = slug;
     if (
       workspaceFlag !== '--workspace' ||
       !path ||
       identityFlag !== '--identity' ||
-      !identity ||
-      !command
+      !slug ||
+      !selected
     ) {
       refuse(
-        'usage: --workspace PATH --identity ID init|chat|list|show|correct|undo|forget|restore|turn|resume|history|session|archive',
+        'usage: --workspace PATH --identity ID init|chat|list|show|save|recall|correct|undo|forget|restore|purge|approve|store|journal|turn|resume|history|session|archive',
       );
     }
     const lock = lockWorkspace(path);
     try {
       if (command === 'init') {
         if (
-          !/^[a-z][a-z0-9_]{0,31}$/.test(identity) ||
+          !/^[a-z][a-z0-9_]{0,31}$/.test(slug) ||
           args.length > 1 ||
           (args.length && args[0] !== '--empty')
         ) {
@@ -162,7 +170,7 @@ export async function main(argv = process.argv.slice(2), boundary?: Boundary) {
         if (readdirSync(lock.root).length)
           refuse('init requires an empty directory');
         const root = folder(
-          join(folder(join(lock.root, 'identities'), true), identity),
+          join(folder(join(lock.root, 'identities'), true), slug),
           true,
         );
         if (!args.length)
@@ -175,8 +183,9 @@ export async function main(argv = process.argv.slice(2), boundary?: Boundary) {
               version: 2,
               disposable: true,
               id,
+              owner: slug,
               identities: {
-                [identity]: {
+                [slug]: {
                   active: true,
                   hosted: { enabled: false, models: [] },
                 },
@@ -187,11 +196,26 @@ export async function main(argv = process.argv.slice(2), boundary?: Boundary) {
           ) + '\n',
           true,
         );
-        console.log(JSON.stringify({ status: 'initialized', id, identity }));
+        console.log(
+          JSON.stringify({ status: 'initialized', id, identity: slug }),
+        );
         return 0;
       }
-      const ws = new Workspace(lock.root, identity);
+      const ws = new Workspace(lock.root, slug);
+      const trail = new Audit(join(ws.system, 'audit'));
+      audit = trail;
       const store = new MemoryStore(ws, boundary);
+      const idle = async () => {
+        if (!stat(ws.database)) return;
+        const runtime = await openRuntime(store);
+        try {
+          const view = await runtime.harness!.inspect(ctx);
+          if (view.tasks.length || view.submissions.length)
+            refuse('pending turn; resume before owner mutations');
+        } finally {
+          await runtime.close();
+        }
+      };
       if (command === 'chat' && args.length <= 1)
         return await chat(store, args[0]);
       const [a, b, c] = args;
@@ -265,12 +289,12 @@ export async function main(argv = process.argv.slice(2), boundary?: Boundary) {
       } else if (
         command === 'archive' &&
         (a === 'export' || a === 'import') &&
-        args.length === 2 &&
+        (args.length === 2 || (a === 'import' && args.length === 3)) &&
         b
       ) {
         const runtime = await openRuntime(store);
         try {
-          result = await archive(store, runtime.harness, a, b, boundary);
+          result = await archive(store, runtime.harness, a, b, boundary, c);
         } finally {
           await runtime.close();
         }
@@ -297,6 +321,51 @@ export async function main(argv = process.argv.slice(2), boundary?: Boundary) {
             await runtime.close();
           }
         }
+      } else if (command === 'save' && args.length === 3) {
+        await idle();
+        result = await store.create({
+          category: memoryCategory(a),
+          title: b,
+          body: c,
+          source: 'owner:cli',
+        });
+      } else if (
+        command === 'recall' &&
+        (args.length === 1 || (args.length === 2 && b))
+      ) {
+        result = store.recall(a, b ? memoryCategory(b) : undefined);
+      } else if (command === 'approve' && args.length >= 2) {
+        result = approve(ws, trail, approvalAction(a), args.slice(1));
+      } else if (command === 'purge' && args.length === 3) {
+        await idle();
+        consume(ws, trail, 'purge', [a, b], c);
+        result = (categories as readonly string[]).includes(a)
+          ? store.purge(b, memoryCategory(a))
+          : new RecordStore(ws, storeName(a)).purge(b);
+      } else if (command === 'store' && args.length >= 2) {
+        const records = new RecordStore(ws, storeName(a));
+        if (b === 'list' && args.length === 2) result = records.list();
+        else if (b === 'show' && args.length === 3) result = records.show(c);
+        else if (b === 'save' && args.length === 4) {
+          await idle();
+          result = records.create({
+            title: c,
+            body: args[3],
+            source: 'owner:cli',
+          });
+        } else if (b === 'remove' && args.length === 3) {
+          await idle();
+          result = records.remove(c);
+        } else
+          refuse('usage: store STORE list|show ID|save TITLE BODY|remove ID');
+      } else if (command === 'journal' && args.length >= 1) {
+        const journal = new Journal(ws);
+        if (a === 'list' && args.length === 1) result = journal.dates();
+        else if (a === 'show' && args.length <= 2) result = journal.show(b);
+        else if (a === 'append' && args.length === 2) {
+          await idle();
+          result = journal.append(b);
+        } else refuse('usage: journal list|show [YYYY-MM-DD]|append TEXT');
       } else if (command === 'list' && args.length === 0) result = store.list();
       else if (command === 'show' && args.length === 1) result = store.show(a);
       else if (
@@ -306,21 +375,25 @@ export async function main(argv = process.argv.slice(2), boundary?: Boundary) {
             (args.length === 2 && /^[1-9][0-9]*$/.test(b)))) ||
         ((command === 'forget' || command === 'restore') && args.length === 1)
       ) {
-        if (stat(ws.database)) {
-          const runtime = await openRuntime(store);
-          try {
-            const view = await runtime.harness!.inspect(ctx);
-            if (view.tasks.length || view.submissions.length)
-              refuse('pending turn; resume before owner mutations');
-          } finally {
-            await runtime.close();
-          }
-        }
+        await idle();
+        const owner = { identity: ws.identity, command, id: a };
+        trail.record('owner.attempt', owner);
         if (command === 'correct') result = await store.correct(a, b, c);
         else if (command === 'undo')
           result = await store.undo(a, b ? Number(b) : undefined);
         else if (command === 'forget') result = await store.forget(a);
         else result = await store.restore(a);
+        trail.record('owner.result', {
+          ...owner,
+          status:
+            object(result) && typeof result.status === 'string'
+              ? result.status
+              : undefined,
+          revision:
+            object(result) && typeof result.revision === 'string'
+              ? result.revision
+              : undefined,
+        });
       } else refuse('invalid command or arguments');
       console.log(JSON.stringify(result));
       return typeof result === 'object' &&
@@ -333,9 +406,14 @@ export async function main(argv = process.argv.slice(2), boundary?: Boundary) {
       lock.close();
     }
   } catch (error) {
-    console.error(
-      error instanceof Refusal ? error.message : 'workspace operation failed',
-    );
+    const message =
+      error instanceof Refusal ? error.message : 'workspace operation failed';
+    try {
+      audit?.record('owner.refused', { identity, command, reason: message });
+    } catch {
+      // The trail is unavailable; report the original failure instead.
+    }
+    console.error(message);
     return 1;
   }
 }

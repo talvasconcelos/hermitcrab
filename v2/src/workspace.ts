@@ -152,7 +152,7 @@ export class Workspace {
     this.database = join(this.system, 'pi.sqlite');
   }
 
-  config(): { id: string; policy: Identity } {
+  config(): { id: string; policy: Identity; owner?: string } {
     let value: unknown;
     try {
       value = JSON.parse(
@@ -186,9 +186,23 @@ export class Workspace {
     }
     if (!Object.hasOwn(value.identities, this.identity))
       refuse('unknown identity');
+    if (
+      'owner' in value &&
+      (typeof value.owner !== 'string' ||
+        !Object.hasOwn(value.identities, value.owner))
+    )
+      refuse('invalid workspace.owner (expected a configured identity slug)');
     const policy = value.identities[this.identity] as Identity;
     if (!policy.active) refuse('identity disabled');
-    return { id: value.id, policy };
+    return {
+      id: value.id,
+      policy,
+      owner: typeof value.owner === 'string' ? value.owner : undefined,
+    };
+  }
+
+  owner() {
+    return this.config().owner;
   }
 
   authorize() {
