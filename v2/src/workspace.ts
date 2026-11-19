@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, basename } from 'node:path';
 
 export class Refusal extends Error {}
@@ -29,6 +29,24 @@ export function bytes(path: string): Buffer | undefined {
   if (!info.isFile()) refuse('expected workspace file');
   return readFileSync(path);
 }
+export function boundedBytes(path: string, limit: number) {
+  if (!stat(path)) return undefined;
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.nlink !== 1 || info.size > limit) refuse('invalid file or file exceeds size limit');
+    const raw = Buffer.alloc(info.size + 1);
+    let offset = 0;
+    while (offset < raw.length) {
+      const count = readSync(fd, raw, offset, raw.length - offset, null);
+      if (!count) break;
+      offset += count;
+    }
+    if (offset !== info.size) refuse('file changed while reading');
+    return raw.subarray(0, offset);
+  } finally { closeSync(fd); }
+}
+
 export function publish(path: string, data: string | Buffer, exclusive = false) {
   const tmp = join(dirname(path), `.hc-${randomUUID()}.tmp`);
   writeFileSync(tmp, data, { flag: 'wx', mode: 0o600 });
@@ -40,7 +58,7 @@ export function publish(path: string, data: string | Buffer, exclusive = false) 
   }
 }
 
-export interface Identity { active: boolean; hosted: { enabled: boolean; models: string[] } }
+export interface Identity { active: boolean; hosted: { enabled: boolean; models: string[] }; model?: unknown }
 export interface Binding { workspace: string; identity: string; root: string }
 export function lockWorkspace(input: string) {
   const root = resolve(input);
