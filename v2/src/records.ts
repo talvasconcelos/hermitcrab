@@ -103,7 +103,7 @@ export function metaOf(frontmatter: string) {
 }
 
 export const lifecycle = {
-  tasks: ['open', 'in_progress', 'done', 'deferred'],
+  tasks: ['open', 'in_progress', 'done', 'deferred', 'cancelled'],
   goals: ['active', 'achieved', 'abandoned'],
   decisions: ['active', 'superseded'],
 } as const;

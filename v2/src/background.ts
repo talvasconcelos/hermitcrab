@@ -1,10 +1,11 @@
-import { readdirSync } from 'node:fs';
+import { opendirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import {
   UserEntry,
   type Cursor,
   type ModelRef,
+  type EntryId,
 } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { Audit } from './audit.js';
@@ -15,6 +16,7 @@ import {
   type Maintenance,
   type Proposal,
 } from './pi/runtime.js';
+import { parseRef } from './pi/sessions.js';
 import type { Clock } from './reminders.js';
 import {
   boundedBytes,
@@ -29,6 +31,7 @@ import {
 
 const kinds = ['extraction', 'reflection', 'heartbeat'] as const;
 type Kind = Maintenance['kind'];
+export class BackgroundUnavailable extends Error {}
 type Input = { ref: string; text: string };
 type Batch = {
   key: string;
@@ -78,12 +81,20 @@ function scope(ws: Workspace, kind: (typeof kinds)[number], create = false) {
 }
 function readBatches(ws: Workspace, kind: Kind) {
   const dir = scope(ws, kind);
-  if (!stat(dir)) return [];
-  const files = readdirSync(dir).filter((name) =>
-    /^[a-f0-9]{64}\.json$/u.test(name),
-  );
-  if (files.length > 8192) refuse('background ledger exceeds the scan limit');
-  return files.map((file) => {
+  if (!stat(dir)) return { batches: [], draining: false };
+  const files: string[] = [];
+  const directory = opendirSync(dir);
+  try {
+    let entry;
+    while ((entry = directory.readSync())) {
+      if (!/^[a-f0-9]{64}\.json$/u.test(entry.name)) continue;
+      files.push(entry.name);
+      if (files.length === 101) break;
+    }
+  } finally {
+    directory.closeSync();
+  }
+  const batches = files.slice(0, 100).map((file) => {
     const batch = load(join(dir, file));
     if (
       !object(batch) ||
@@ -111,6 +122,22 @@ function readBatches(ws: Workspace, kind: Kind) {
       refuse('invalid background batch binding');
     return batch as Batch;
   });
+  for (const batch of batches.filter(({ state }) => state !== 'pending')) {
+    for (const key of kind === 'extraction' ? batch.refs : [batch.key])
+      consumed(ws, kind, key, true);
+    const history = folder(join(dir, 'history'), true);
+    const file = sha(batch.key) + '.json';
+    const raw = JSON.stringify(batch) + '\n';
+    const archived = boundedBytes(join(history, file), 8192);
+    if (archived && archived.toString() !== raw)
+      refuse('background history conflict');
+    if (!archived) publish(join(history, file), raw, true);
+    unlinkSync(join(dir, file));
+  }
+  return {
+    batches: batches.filter(({ state }) => state === 'pending'),
+    draining: files.length > 100,
+  };
 }
 function saveBatch(ws: Workspace, batch: Batch, fresh = false) {
   publish(
@@ -120,10 +147,28 @@ function saveBatch(ws: Workspace, batch: Batch, fresh = false) {
   );
 }
 
+// Retain replay evidence without rescanning completed batches on every tick.
+function consumed(ws: Workspace, kind: Kind, key: string, write = false) {
+  const root = scope(ws, kind, write);
+  const dir = join(root, 'consumed');
+  if (write || stat(dir)) folder(dir, write);
+  const path = join(dir, sha(key) + '.json');
+  const expected =
+    JSON.stringify({
+      workspace: ws.binding.workspace,
+      identity: ws.identity,
+      key,
+    }) + '\n';
+  const raw = boundedBytes(path, 8192);
+  if (raw && raw.toString() !== expected)
+    refuse('invalid background replay marker');
+  if (!raw && write) publish(path, expected, true);
+  return !!raw;
+}
+
 async function committedInputs(
   store: MemoryStore,
   wanted: ReadonlySet<string> | undefined,
-  used: ReadonlySet<string>,
   allows: (text: string, ref?: string) => boolean,
 ) {
   const { ws } = store;
@@ -134,42 +179,80 @@ async function committedInputs(
   });
   try {
     const out: Input[] = [];
-    let cursor: Cursor | undefined;
-    let scanned = 0;
-    do {
-      const page = await storage.scanSubmissions(
-        { status: 'done', order: 'ascending' },
-        100,
-        cursor,
-        ctx,
+    const add = async (ref: string) => {
+      const parsed = parseRef(ref.slice(3));
+      if (
+        !ref.startsWith('pi:') ||
+        parsed.origin !== ws.binding.workspace ||
+        parsed.identity !== ws.identity ||
+        !parsed.entry
+      )
+        refuse('invalid background entry binding');
+      const entry = (await storage.entry(parsed.entry as EntryId, ctx))?.entry;
+      if (
+        !entry ||
+        entry.conversationId !== parsed.conversation ||
+        !UserEntry.is(entry)
+      )
+        return;
+      const user = entry.model?.find((message) => message.role === 'user');
+      const text =
+        typeof user?.content === 'string'
+          ? user.content
+          : user?.content
+              .filter((part) => part.type === 'text')
+              .map((part) => part.text)
+              .join('\n');
+      if (text?.trim() && text.length <= textLimit && allows(text, ref))
+        out.push({ ref, text });
+    };
+    // Pending batches already bind settled inputs; revalidate their exact entries directly.
+    if (wanted) {
+      for (const ref of wanted) await add(ref);
+      return out;
+    }
+    const path = join(scope(ws, 'extraction', true), 'scan.json');
+    const saved = load(path);
+    if (
+      saved !== undefined &&
+      (!object(saved) ||
+        saved.workspace !== ws.binding.workspace ||
+        saved.identity !== ws.identity ||
+        (saved.cursor !== undefined && !object(saved.cursor)))
+    )
+      refuse('invalid background scan binding');
+    const cursor = (saved as { cursor?: Cursor } | undefined)?.cursor;
+    const page = await storage.scanSubmissions(
+      { order: 'ascending' },
+      100,
+      cursor,
+      ctx,
+    );
+    for (const row of page.items) {
+      // Do not advance over work that can still become a completed input.
+      if (row.status === 'queued' || row.status === 'placed') return out;
+      if (
+        row.type !== 'input' ||
+        row.status !== 'done' ||
+        row.entry === undefined
+      )
+        continue;
+      const ref = `pi:${ws.binding.workspace}:${ws.identity}:${row.conversationId}:${row.entry}`;
+      if (consumed(ws, 'extraction', ref)) continue;
+      await add(ref);
+      if (out.length === inputLimit) return out;
+    }
+    // Advance only after this whole page has no unconsumed eligible inputs.
+    // Keep the last page's start cursor: Pi returns no next cursor at the tail.
+    if (!out.length)
+      publish(
+        path,
+        JSON.stringify({
+          workspace: ws.binding.workspace,
+          identity: ws.identity,
+          cursor: page.next ?? cursor,
+        }) + '\n',
       );
-      for (const row of page.items) {
-        if (++scanned > 8192)
-          refuse('background submission scan exceeds the limit');
-        if (row.type !== 'input' || row.entry === undefined) continue;
-        const ref = `pi:${ws.binding.workspace}:${ws.identity}:${row.conversationId}:${row.entry}`;
-        if (used.has(ref) || (wanted && !wanted.has(ref))) continue;
-        const entry = (await storage.entry(row.entry, ctx))?.entry;
-        if (
-          !entry ||
-          entry.conversationId !== row.conversationId ||
-          !UserEntry.is(entry)
-        )
-          continue;
-        const user = entry.model?.find((message) => message.role === 'user');
-        const text =
-          typeof user?.content === 'string'
-            ? user.content
-            : user?.content
-                .filter((part) => part.type === 'text')
-                .map((part) => part.text)
-                .join('\n');
-        if (text?.trim() && text.length <= textLimit && allows(text, ref))
-          out.push({ ref, text });
-        if (out.length >= (wanted?.size ?? inputLimit)) return out;
-      }
-      cursor = page.next;
-    } while (cursor);
     return out;
   } finally {
     await storage.close(ctx);
@@ -205,28 +288,20 @@ async function runBatch(
 ) {
   const ws = store.ws;
   const audit = new Audit(join(ws.system, 'audit'));
-  const batches = readBatches(ws, kind);
-  const pending = batches.filter((batch) => batch.state === 'pending');
+  const { batches, draining } = readBatches(ws, kind);
+  if (draining) return 'draining';
+  const pending = batches;
   if (pending.length > 1) refuse('ambiguous pending background batch');
   let batch: Batch | undefined = pending[0];
   const day = new Date(clock()).toISOString().slice(0, 10);
   const window = `reflection:${day}`;
-  if (
-    kind === 'reflection' &&
-    !batch &&
-    batches.some(({ key }) => key === window)
-  )
+  if (kind === 'reflection' && !batch && consumed(ws, kind, window))
     return 'unchanged';
   const guard = store.backgroundFilter();
   const wanted = batch ? new Set(batch.refs) : undefined;
-  const used = new Set(
-    batches
-      .filter(({ state }) => state !== 'pending')
-      .flatMap(({ refs }) => refs),
-  );
   const entries =
     kind === 'extraction'
-      ? await committedInputs(store, wanted, used, guard.allows)
+      ? await committedInputs(store, wanted, guard.allows)
       : reflectionInputs(store, wanted, guard.allows);
   const refs = entries.map(({ ref }) => ref);
   const input = sha(JSON.stringify(entries));
@@ -324,6 +399,7 @@ async function runBatch(
   if (!entries.length) return 'empty';
   if (!batch) {
     const key = kind === 'reflection' ? window : sha(JSON.stringify(refs));
+    const selected = model();
     batch = {
       key,
       workspace: ws.binding.workspace,
@@ -332,7 +408,7 @@ async function runBatch(
       refs,
       input,
       suppression: guard.revision,
-      model: model(),
+      model: selected,
       state: 'pending',
     };
     audit.record('background.admitted', {

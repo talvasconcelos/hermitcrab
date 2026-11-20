@@ -7,6 +7,7 @@ import {
   unlinkSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { pristineOnboarding } from './onboarding.js';
 import { Audit } from './audit.js';
 import { consume } from './approvals.js';
 import { zone } from './policy.js';
@@ -360,7 +361,11 @@ export async function archive(
   // bundle must be either an exact repeat or a set of additions the owner approved;
   // any divergence is reported and left untouched.
   const prior = readdirSync(ws.identityRoot);
-  if (prior.length) {
+  const discardSeed =
+    prior.length === 1 && prior[0] === 'onboarding'
+      ? pristineOnboarding(ws.identityRoot)
+      : undefined;
+  if (prior.length && !discardSeed) {
     const existing = validateMemory(readMemory(memory)).keys;
     for (const [key, incoming] of keys) {
       const old = existing.get(key);
@@ -486,7 +491,13 @@ export async function archive(
     publish(join(stage, historyFile), Buffer.from(JSON.stringify(rows)), true);
     await boundary?.('archive-staged');
     ws.authorize();
-    renameSync(stage, ws.identityRoot);
+    const restore = discardSeed?.();
+    try {
+      renameSync(stage, ws.identityRoot);
+    } catch (error) {
+      restore?.();
+      throw error;
+    }
   } finally {
     if (stat(stage)) rmSync(stage, { recursive: true });
   }

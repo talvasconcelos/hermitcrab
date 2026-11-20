@@ -169,6 +169,146 @@ if (process.argv[2] === '--m4-child') {
     },
   );
 } else {
+  test('chat reminder controls survive restart and prevent paused/cancelled delivery', (t) => {
+    const root = fixture(t);
+    let request = 0;
+    const chat = (name, args = {}, options) => {
+      const result = json(
+        root,
+        [
+          'turn',
+          'scripted',
+          'fixture',
+          `controls-${request++}`,
+          JSON.stringify({ call: { name, arguments: args } }),
+        ],
+        options,
+      );
+      assert.equal(result.status, 'done');
+      return result.answer[0].content[0].text;
+    };
+    const { id } = JSON.parse(
+      chat('reminder_create', {
+        kind: 'every',
+        seconds: 60,
+        title: 'Controlled reminder',
+        body: 'ALPHA_REMINDER_CANARY',
+      }),
+    );
+    assert.equal(
+      JSON.parse(chat('reminder_list', { id })).body,
+      'ALPHA_REMINDER_CANARY',
+    );
+    json(root, ['tick']);
+    assert.equal(
+      JSON.parse(chat('reminder_change', { id, action: 'pause' })).status,
+      'paused',
+    );
+    json(root, ['tick'], { time: now + 120_000 });
+    assert.deepEqual(receipts(root), []);
+    assert.equal(
+      JSON.parse(chat('reminder_list', { id }, { time: now + 120_000 })).status,
+      'paused',
+    );
+    const resumed = JSON.parse(
+      chat(
+        'reminder_change',
+        { id, action: 'resume' },
+        { time: now + 120_000 },
+      ),
+    );
+    assert.equal(resumed.next_due_at, date(now + 180_000));
+    json(root, ['tick'], { time: now + 180_000 });
+    assert.deepEqual(
+      receipts(root).map(({ title }) => title),
+      ['Controlled reminder'],
+    );
+    const foreign = JSON.parse(
+      chat(
+        'reminder_create',
+        {
+          kind: 'every',
+          seconds: 60,
+          title: 'BETA_REMINDER_CANARY',
+          body: 'BETA_PRIVATE_REMINDER',
+        },
+        { identity: 'beta' },
+      ),
+    );
+    const before = json(root, ['reminder', 'show', foreign.id], {
+      identity: 'beta',
+    });
+    for (const [name, args, reason] of [
+      ['reminder_list', { id: foreign.id }, /reminder not found/],
+      [
+        'reminder_change',
+        { id: foreign.id, action: 'cancel' },
+        /scheduled reminder not found/,
+      ],
+      [
+        'reminder_change',
+        { id: '../beta', action: 'cancel' },
+        /invalid reminder ID/,
+      ],
+      ['reminder_change', { id, action: 'delete' }, /action/],
+    ]) {
+      const denied = chat(name, args);
+      assert.match(denied, /Memory action refused:/);
+      assert.match(denied, reason);
+      assert.ok(!denied.includes('BETA_PRIVATE_REMINDER'));
+    }
+    assert.deepEqual(
+      json(root, ['reminder', 'show', foreign.id], { identity: 'beta' }),
+      before,
+    );
+    assert.deepEqual(
+      JSON.parse(chat('reminder_list')).map(({ id }) => id),
+      [id],
+    );
+    json(root, ['tick'], { time: now + 181_000 });
+    const cancelled = JSON.parse(
+      chat(
+        'reminder_change',
+        { id, action: 'cancel' },
+        { time: now + 181_000 },
+      ),
+    );
+    assert.equal(cancelled.status, 'cancelled');
+    assert.equal(cancelled.next_due_at, null);
+    assert.deepEqual(
+      JSON.parse(chat('reminder_change', { id, action: 'cancel' })),
+      cancelled,
+    );
+    assert.match(
+      chat('reminder_change', { id, action: 'resume' }),
+      /reminder has ended/,
+    );
+    assert.equal(JSON.parse(chat('reminder_list', { id })).status, 'cancelled');
+    json(root, ['tick'], { time: now + 600_000 });
+    assert.equal(receipts(root).length, 1);
+    const once = JSON.parse(
+      chat('reminder_create', {
+        kind: 'at',
+        at: date(now + 10_000),
+        title: 'Expired paused reminder',
+        body: 'Do not deliver late.',
+      }),
+    );
+    chat('reminder_change', { id: once.id, action: 'pause' });
+    assert.match(
+      chat(
+        'reminder_change',
+        { id: once.id, action: 'resume' },
+        { time: now + 11_000 },
+      ),
+      /elapsed while paused/,
+    );
+    assert.equal(
+      JSON.parse(chat('reminder_list', { id: once.id })).status,
+      'paused',
+    );
+  });
+
   test('scheduled records are scoped, validated, and use fixed intervals across DST', (t) => {
     const root = fixture(t);
     config(root, (value) => {

@@ -425,6 +425,8 @@ test(
     );
     const original = readFileSync(bundle);
     ok(target, 'init', '--empty');
+    const seedPath = join(identity(target), 'onboarding', 'state.json');
+    const seed = readFileSync(seedPath);
     const altered = join(paths, 'altered.json');
     const missing = join(paths, 'missing', 'archive.json');
     refused(
@@ -459,7 +461,8 @@ test(
         runAt(target, 'alpha', 'archive', 'import', altered),
         /invalid fact provenance/,
       );
-      assert.deepEqual(readdirSync(identity(target)), []);
+      assert.deepEqual(readdirSync(identity(target)), ['onboarding']);
+      assert.deepEqual(readFileSync(seedPath), seed);
       writeFileSync(fact(source), restore);
       rmSync(altered);
     }
@@ -536,7 +539,8 @@ test(
       edit(value);
       writeFileSync(altered, JSON.stringify(value));
       refused(runAt(target, 'alpha', 'archive', 'import', altered), error);
-      assert.deepEqual(readdirSync(identity(target)), []);
+      assert.deepEqual(readdirSync(identity(target)), ['onboarding']);
+      assert.deepEqual(readFileSync(seedPath), seed);
     }
     symlinkSync(bundle, join(paths, 'symlink'));
     refused(
@@ -583,7 +587,7 @@ test(
 );
 
 test(
-  'SIGKILL at archive staging leaves an empty identity and retry publishes suppressed state once',
+  'SIGKILL at archive staging preserves the init seed and retry publishes suppressed state once',
   { timeout: 20_000 },
   async (t) => {
     const source = temp(t, fixture);
@@ -599,16 +603,22 @@ test(
     ok(source, 'forget', id);
     ok(source, 'archive', 'export', bundle);
     ok(target, 'init', '--empty');
+    const seedPath = join(identity(target), 'onboarding', 'state.json');
+    const seed = readFileSync(seedPath);
     const kill = await pause(t, target, 'archive-staged', [
       'archive',
       'import',
       bundle,
     ]);
-    assert.deepEqual(readdirSync(identity(target)), []);
+    assert.deepEqual(readdirSync(identity(target)), ['onboarding']);
+    assert.deepEqual(readFileSync(seedPath), seed);
     refused(runAt(target, 'alpha', 'session', 'list'), /already has a writer/);
     await kill();
     assert.deepEqual(ok(target, 'session', 'list'), []);
+    assert.deepEqual(readFileSync(seedPath), seed);
     assert.equal(ok(target, 'archive', 'import', bundle).status, 'imported');
+    assert.equal(existsSync(seedPath), false);
+    assert.equal(ok(target, 'onboarding', 'status').status, 'completed');
     assert.equal(ok(target, 'archive', 'import', bundle).status, 'unchanged');
     assert.deepEqual(manifest(target), manifest(source));
     refused(runAt(target, 'alpha', 'show', id), /fact not found/);
@@ -812,20 +822,29 @@ test(
       assert.deepEqual(
         request.tools.map((tool) => tool.function.name),
         [
+          'assistant_name',
+          'profile_manage',
+          'whats_left',
           'memory_inspect',
           'memory_recall',
+          'source_inspect',
           'record_status',
           'memory_save',
           'memory_correct',
           'store_list',
           'store_read',
           'list_items',
+          'follow_ups',
           'store_save',
           'list_add',
           'list_check',
           'list_uncheck',
           'list_remove',
+          'store_correct',
           'journal_append',
+          'reminder_list',
+          'reminder_change',
+          'reminder_reschedule',
           'reminder_create',
         ],
       );
