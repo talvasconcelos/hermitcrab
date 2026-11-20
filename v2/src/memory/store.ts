@@ -233,6 +233,12 @@ export class MemoryStore {
     };
   }
 
+  // Sources of one visible record, under the same identity and suppression rules
+  // as every other read. Callers decide which sources they can resolve.
+  provenance(id: string) {
+    return sources(this.fact(id).raw);
+  }
+
   // Query-based recall: a bounded deterministic scan of the identity's own records.
   // No index exists to rebuild, and forgotten content is filtered by the same rules
   // as every other read.
@@ -305,6 +311,17 @@ export class MemoryStore {
         revision: fact.revision,
         status: statusOf(fact, fact.category),
       }));
+  }
+
+  whatsLeft() {
+    return (['tasks', 'goals'] as const)
+      .flatMap((category) => this.memoryList(category))
+      .filter((row) =>
+        (row.category === 'tasks'
+          ? ['open', 'in_progress']
+          : ['active']
+        ).includes(row.status ?? ''),
+      );
   }
 
   // Explicit save. Deduplication never merges distinct claims: an exact repeat from

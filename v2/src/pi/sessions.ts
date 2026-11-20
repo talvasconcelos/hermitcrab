@@ -13,6 +13,7 @@ import {
   boundedBytes,
   object,
   refuse,
+  Refusal,
   uuid,
   type Workspace,
 } from '../workspace.js';
@@ -229,4 +230,41 @@ export async function sessionView(
   const match = row.entries.find((e) => e.id === entry);
   if (!match) refuse('entry not found');
   return { ...match, ref: arg, live: row.live };
+}
+
+// Resolve one admitted record source through the owner session resolver. The
+// reference comes from visible record provenance, never from tool arguments, and
+// every unreadable or out-of-scope source reports unresolved instead of content.
+export async function sourceEntry(
+  ws: Workspace,
+  harness: Harness | undefined,
+  source: string,
+) {
+  const unresolved = (reason: string) => ({
+    status: 'unresolved' as const,
+    reason,
+  });
+  if (!source.startsWith('pi:')) return unresolved('unsupported source');
+  try {
+    const parsed = parseRef(source.slice(3));
+    if (parsed.identity !== ws.identity || parsed.entry === undefined)
+      return unresolved('foreign source');
+  } catch (error) {
+    if (!(error instanceof Refusal)) throw error;
+    return unresolved('malformed source');
+  }
+  try {
+    const view = await sessionView(ws, harness, 'show', source.slice(3));
+    if (!('text' in view) || view.kind !== 'user')
+      return unresolved('source unavailable');
+    return {
+      status: 'resolved' as const,
+      ref: source.slice(3),
+      live: view.live,
+      entry: view.text,
+    };
+  } catch (error) {
+    if (!(error instanceof Refusal)) throw error;
+    return unresolved('source unavailable');
+  }
 }

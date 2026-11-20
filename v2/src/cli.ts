@@ -6,6 +6,8 @@ import { pathToFileURL } from 'node:url';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable';
 import { MemoryStore, memoryCategory, type Boundary } from './memory/store.js';
+import { initOnboarding, Onboarding } from './onboarding.js';
+import { allow } from './policy.js';
 import { Audit } from './audit.js';
 import { archive } from './archive.js';
 import {
@@ -150,6 +152,7 @@ async function chat(store: MemoryStore, ref: string | undefined, clock: Clock) {
           console.error(
             'No text reply; inspect session history for tool results.',
           );
+        await runtime.afterReply();
       } finally {
         await runtime.close();
       }
@@ -182,10 +185,11 @@ export async function main(
       !selected
     ) {
       refuse(
-        'usage: --workspace PATH --identity ID init|chat|list|status|show|save|recall|whats-left|correct|undo|forget|restore|purge|approve|store|journal|turn|resume|history|session|archive|reminder|tick|serve|gateway',
+        'usage: --workspace PATH --identity ID init|chat|list|status|show|save|recall|whats-left|correct|undo|forget|restore|purge|approve|store|journal|turn|resume|history|session|archive|onboarding|reminder|tick|serve|gateway',
       );
     }
     const lock = lockWorkspace(path);
+    let turnRuntime: Awaited<ReturnType<typeof openRuntime>> | undefined;
     try {
       if (command === 'init') {
         if (
@@ -203,6 +207,7 @@ export async function main(
         );
         if (!args.length)
           folder(join(folder(join(root, 'memory'), true), 'facts'), true);
+        initOnboarding(root, clock());
         const id = randomUUID();
         publish(
           join(lock.root, 'workspace.json'),
@@ -307,7 +312,23 @@ export async function main(
         return await chat(store, args[0], clock);
       const [a, b, c] = args;
       let result: unknown;
-      if (
+      if (command === 'onboarding') {
+        if (
+          args.length !== 1 ||
+          !['status', 'pause', 'resume', 'complete', 'reset'].includes(a)
+        )
+          refuse('usage: onboarding status|pause|resume|complete|reset');
+        allow(ws, 'admin');
+        const row = { identity: ws.identity, command, id: a };
+        if (a !== 'status') {
+          await idle();
+          trail.record('owner.attempt', row);
+        }
+        const state = new Onboarding(ws, clock).control(a);
+        if (a !== 'status')
+          trail.record('owner.result', { ...row, status: state.status });
+        result = state;
+      } else if (
         command === 'turn' ||
         command === 'resume' ||
         (command === 'session' && (a === 'turn' || a === 'resume'))
@@ -330,17 +351,13 @@ export async function main(
           );
         }
         const id = ref ? liveRef(ws, ref) : ROOT_CONVERSATION_ID;
-        const runtime = await openRuntime(store, { provider, modelId }, clock);
-        try {
-          result = await runtime.turn(
-            operation === 'turn' ? { request, prompt } : { resume: request },
-            (token) => console.error(`submission ${token}`),
-            id,
-            explicit,
-          );
-        } finally {
-          await runtime.close();
-        }
+        turnRuntime = await openRuntime(store, { provider, modelId }, clock);
+        result = await turnRuntime.turn(
+          operation === 'turn' ? { request, prompt } : { resume: request },
+          (token) => console.error(`submission ${token}`),
+          id,
+          explicit,
+        );
       } else if (command === 'session') {
         if (!(
           (a === 'list' && args.length === 1) ||
@@ -422,16 +439,7 @@ export async function main(
         (command === 'whats-left' && args.length === 0)
       ) {
         if (command === 'whats-left') {
-          // Open work only: a done, achieved, abandoned, superseded or deferred
-          // record stays reachable by ID but is never counted as outstanding.
-          result = (['tasks', 'goals'] as const)
-            .flatMap((category) => store.memoryList(category))
-            .filter((row) =>
-              (row.category === 'tasks'
-                ? ['open', 'in_progress']
-                : ['active']
-              ).includes(row.status ?? ''),
-            );
+          result = store.whatsLeft();
         } else result = store.recall(a, b ? memoryCategory(b) : undefined);
       } else if (command === 'approve' && args.length >= 2) {
         result = approve(ws, trail, approvalAction(a), args.slice(1));
@@ -613,6 +621,7 @@ export async function main(
         });
       } else refuse('invalid command or arguments');
       console.log(JSON.stringify(result));
+      await turnRuntime?.afterReply();
       return typeof result === 'object' &&
         result !== null &&
         'status' in result &&
@@ -620,7 +629,11 @@ export async function main(
         ? 1
         : 0;
     } finally {
-      lock.close();
+      try {
+        await turnRuntime?.close();
+      } finally {
+        lock.close();
+      }
     }
   } catch (error) {
     const message =

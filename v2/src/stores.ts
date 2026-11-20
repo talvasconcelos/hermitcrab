@@ -222,6 +222,23 @@ export class RecordStore {
       })
       .sort((a, b) => a.title.localeCompare(b.title));
   }
+  // Unticked checklist lines per project record, in title order. A malformed
+  // checklist is reported instead of hiding the rest of the projects.
+  followUps() {
+    if (this.name !== 'projects')
+      refuse('follow-ups are available for projects');
+    return [...this.scan().values()]
+      .sort((a, b) => a.title.localeCompare(b.title))
+      .map((item) => {
+        const row = { id: item.id, title: item.title, revision: item.revision };
+        try {
+          return { ...row, ...checklistView(item.body) };
+        } catch (error) {
+          if (!(error instanceof Refusal)) throw error;
+          return { ...row, invalidChecklist: true };
+        }
+      });
+  }
   show(id: string) {
     const { title, revision, frontmatter, body } = this.item(id);
     return { id, store: this.name, title, revision, frontmatter, body };

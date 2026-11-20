@@ -3,7 +3,7 @@ import { join, dirname } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { Audit } from './audit.js';
-import { tickBackground } from './background.js';
+import { BackgroundUnavailable, tickBackground } from './background.js';
 import {
   numericId,
   pubkey,
@@ -14,6 +14,7 @@ import {
 import { MemoryStore } from './memory/store.js';
 import { openRuntime } from './pi/runtime.js';
 import { liveRef } from './pi/sessions.js';
+import { extractionTimeout } from './onboarding.js';
 import { Reminders, tickReminders, type Clock } from './reminders.js';
 import {
   type Workspace,
@@ -257,6 +258,25 @@ export async function runGateway(
       return 'uncertain';
     }
   }
+  const dueReminders = () =>
+    tickReminders(
+      new Reminders(ws, clock),
+      undefined,
+      async (route, title, body) => {
+        let binding: Binding | undefined;
+        try {
+          binding = gatewayConfig(ws).bindings.find(
+            (b) => routeKey(ws, b) === route,
+          );
+        } catch (error) {
+          if (!(error instanceof Refusal)) throw error;
+        }
+        const ch = binding && lookup(binding.channel, binding.account);
+        return ch && binding
+          ? send(ch, route, binding, `Reminder: ${title}\n${body}`)
+          : 'failed';
+      },
+    );
   async function process(p: Pending) {
     const b = p.binding;
     const ch = lookup(b.channel, b.account);
@@ -331,6 +351,7 @@ export async function runGateway(
       if (!authorize(b, p.route)) refuse('channel binding revoked');
     };
     const text = p.text.trim();
+    let turn: Awaited<ReturnType<typeof openRuntime>> | undefined;
     async function reply() {
       if (!text)
         return 'Please send text; this gateway does not download attachments.';
@@ -379,62 +400,74 @@ export async function runGateway(
       }
       if (text === '/new') return 'Started a new conversation.';
       if (conversation === undefined) refuse('invalid gateway conversation');
-      const turn = await openRuntime(store, selected, clock, undefined, access);
-      try {
-        const result = await turn.turn(
-          { request: p.event, prompt: text },
-          (ref) => {
-            submission = ref;
-            boundary?.('admitted');
-          },
-          conversation,
-          true,
-        );
-        return (
-          result.answer
-            ?.flatMap((m) =>
-              m.role === 'assistant'
-                ? m.content.flatMap((part) =>
-                    part.type === 'text' ? [part.text] : [],
-                  )
-                : [],
-            )
-            .join('\n')
-            .trim() ||
-          'I couldn’t produce a reply. Check the local session history before retrying.'
-        );
-      } finally {
-        await turn.close();
-      }
-    }
-    let answer: string;
-    try {
-      answer = await reply();
-    } catch (error) {
-      if (!(error instanceof Refusal)) throw error;
-      await fail(error.message);
-      warn(
-        'Gateway turn refused; inspect the local audit and gateway receipts',
+      turn = await openRuntime(store, selected, clock, undefined, access);
+      const result = await turn.turn(
+        { request: p.event, prompt: text },
+        (ref) => {
+          submission = ref;
+          boundary?.('admitted');
+        },
+        conversation,
+        true,
       );
-      return;
+      return (
+        result.answer
+          ?.flatMap((m) =>
+            m.role === 'assistant'
+              ? m.content.flatMap((part) =>
+                  part.type === 'text' ? [part.text] : [],
+                )
+              : [],
+          )
+          .join('\n')
+          .trim() ||
+        'I couldn’t produce a reply. Check the local session history before retrying.'
+      );
     }
-    record('queued');
-    boundary?.('queued');
-    const status = await send(
-      ch,
-      p.route,
-      b,
-      answer
-        .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu, '')
-        .slice(0, 12000),
-      p.message,
-    );
-    record(status);
-    audit.record('channel.' + status, {
-      request: sha(p.event),
-      channel: b.channel,
-    });
-    checkpoint(pendingPath, null);
+    try {
+      let answer: string;
+      try {
+        answer = await reply();
+      } catch (error) {
+        if (!(error instanceof Refusal)) throw error;
+        await turn?.close();
+        turn = undefined;
+        await fail(error.message);
+        warn(
+          'Gateway turn refused; inspect the local audit and gateway receipts',
+        );
+        return;
+      }
+      record('queued');
+      boundary?.('queued');
+      const status = await send(
+        ch,
+        p.route,
+        b,
+        answer
+          .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu, '')
+          .slice(0, 12000),
+        p.message,
+      );
+      record(status);
+      audit.record('channel.' + status, {
+        request: sha(p.event),
+        channel: b.channel,
+      });
+      checkpoint(pendingPath, null);
+      if (status === 'delivered')
+        await turn?.afterReply(async () => {
+          if (stop.aborted) return false;
+          const reminders = await dueReminders();
+          return (
+            !stop.aborted &&
+            (!reminders.next_wake_at ||
+              Date.parse(reminders.next_wake_at) - clock() > extractionTimeout)
+          );
+        });
+    } finally {
+      await turn?.close();
+    }
   }
   const replay = json(pendingPath, maxPendingBytes);
   if (replay !== null && replay !== undefined) {
@@ -552,30 +585,20 @@ export async function runGateway(
     while (!stop.aborted) {
       let delay = 30_000;
       await schedule(async () => {
-        const reminders = await tickReminders(
-          new Reminders(ws, clock),
-          undefined,
-          async (route, title, body) => {
-            let binding: Binding | undefined;
-            try {
-              binding = gatewayConfig(ws).bindings.find(
-                (b) => routeKey(ws, b) === route,
-              );
-            } catch (error) {
-              if (!(error instanceof Refusal)) throw error;
-            }
-            const ch = binding && lookup(binding.channel, binding.account);
-            return ch && binding
-              ? send(ch, route, binding, `Reminder: ${title}\n${body}`)
-              : 'failed';
-          },
-        );
+        const reminders = await dueReminders();
         if (reminders.next_wake_at)
           delay = Math.min(
             delay,
             Math.max(100, Date.parse(reminders.next_wake_at) - clock()),
           );
-        await tickBackground(store, clock, modelDefault);
+        try {
+          await tickBackground(store, clock, modelDefault);
+        } catch (error) {
+          // Only a known optional model failure is recoverable here.
+          if (!(error instanceof BackgroundUnavailable)) throw error;
+          audit.record('background.failed', { identity: ws.identity });
+          warn('Background work failed; chat and reminders remain available.');
+        }
       });
       timer = new AbortController();
       await sleep(delay, undefined, {

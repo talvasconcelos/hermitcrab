@@ -123,6 +123,24 @@ function seconds(value: unknown) {
     refuse('every requires an integer interval of 1 to 31536000 seconds');
   return value;
 }
+function scheduleOf(
+  input: { kind: 'at' | 'every'; at?: string; seconds?: number },
+  tz: string,
+  now: number,
+): Schedule {
+  if (input.kind === 'at' && input.seconds === undefined)
+    return { kind: 'at', at: iso(atTime(input.at, tz)) };
+  if (input.kind === 'every' && input.at === undefined) {
+    const interval = seconds(input.seconds);
+    return {
+      kind: 'every',
+      seconds: interval,
+      first: iso(now + interval * 1000),
+    };
+  }
+  return refuse('invalid reminder schedule');
+}
+
 type Schedule =
   | { kind: 'at'; at: string }
   | { kind: 'every'; seconds: number; first: string };
@@ -233,6 +251,7 @@ export class Reminders {
     at?: string;
     seconds?: number;
     source: string;
+    operation?: string;
     destination?: string;
   }) {
     const title = input.title.trim();
@@ -255,9 +274,37 @@ export class Reminders {
     const tz = timezone(
       policy.timezone === undefined ? 'UTC' : policy.timezone,
     );
-    const matching = this.items().filter(({ record }) =>
-      sources(record.raw).includes(input.source),
+    const items = this.items();
+    const matching = items.filter(({ record, meta }) =>
+      input.operation === undefined
+        ? sources(record.raw).includes(input.source)
+        : meta.creation_operation === input.operation,
     );
+    if (!matching.length && input.operation !== undefined) {
+      // Older records have only provenance. Recognize an exact legacy request
+      // without making a shared entry ref the key for newly created reminders.
+      matching.push(
+        ...items.filter(({ record, meta, fields }) => {
+          const refs = sources(record.raw);
+          if (
+            meta.creation_operation !== undefined ||
+            !fields ||
+            record.title !== title ||
+            record.body.trimEnd() !== input.body.trimEnd() ||
+            meta.delivery_route !== input.destination
+          )
+            return false;
+          if (refs.includes(input.operation!)) return true;
+          if (!refs.includes(input.source)) return false;
+          const proposed = scheduleOf(input, tz, this.clock());
+          const previous = fields.schedule;
+          return previous.kind === 'at'
+            ? proposed.kind === 'at' && proposed.at === previous.at
+            : proposed.kind === 'every' &&
+                proposed.seconds === previous.seconds;
+        }),
+      );
+    }
     if (matching.length > 1) refuse('ambiguous reminder source');
     if (matching.length)
       return {
@@ -266,16 +313,7 @@ export class Reminders {
         ...matching[0].fields,
       };
     const now = this.clock();
-    const schedule: Schedule =
-      input.kind === 'at' && input.seconds === undefined
-        ? { kind: 'at', at: iso(atTime(input.at, tz)) }
-        : input.kind === 'every' && input.at === undefined
-          ? {
-              kind: 'every',
-              seconds: seconds(input.seconds),
-              first: iso(now + seconds(input.seconds) * 1000),
-            }
-          : refuse('invalid reminder schedule');
+    const schedule = scheduleOf(input, tz, now);
     const next_due_at = due(schedule, 0);
     if (time(next_due_at) < now) refuse('reminder time is in the past');
     const fields: Fields = {
@@ -295,6 +333,7 @@ export class Reminders {
           title,
           type: 'reminders',
           provenance: [{ source: input.source }],
+          ...(input.operation ? { creation_operation: input.operation } : {}),
           ...(input.destination ? { delivery_route: input.destination } : {}),
           ...fields,
         },
@@ -337,6 +376,50 @@ export class Reminders {
     value.enabled = status === 'active';
     this.save(item, value);
     return { id, ...value };
+  }
+  // Move the next occurrence without guessing about a delivery in flight. A queued
+  // or uncertain occurrence must be inspected first; a settled one is refused
+  // because the record has already advanced past it.
+  reschedule(
+    id: string,
+    input: { kind: 'at' | 'every'; at?: string; seconds?: number },
+  ) {
+    if (!uuid.test(id)) refuse('invalid reminder ID');
+    const item = this.items().find(({ record }) => record.id === id);
+    if (!item?.fields) refuse('scheduled reminder not found');
+    const value = item.fields;
+    if (value.status === 'cancelled' || value.status === 'completed')
+      refuse('reminder has ended');
+    const receipt = new Receipts(this.ws).get({
+      workspace: this.ws.binding.workspace,
+      identity: this.ws.identity,
+      id,
+      due: value.next_due_at!,
+      index: value.occurrence,
+    });
+    if (receipt?.status === 'queued')
+      refuse('reminder delivery in progress; inspect receipts');
+    if (receipt?.status === 'uncertain')
+      refuse('reminder delivery uncertain; inspect receipts');
+    const policy: { timezone?: unknown } = this.ws.authorize() as {
+      timezone?: unknown;
+    };
+    const tz = timezone(
+      policy.timezone === undefined ? 'UTC' : policy.timezone,
+    );
+    const now = this.clock();
+    const schedule = scheduleOf(input, tz, now);
+    const next_due_at = due(schedule, 0);
+    if (time(next_due_at) < now) refuse('reminder time is in the past');
+    const fields: Fields = {
+      ...value,
+      schedule,
+      tz,
+      occurrence: 0,
+      next_due_at,
+    };
+    this.save(item, fields);
+    return { id, ...fields };
   }
   save(item: ReturnType<Reminders['items']>[number], fields: Fields) {
     this.ws.authorize();
