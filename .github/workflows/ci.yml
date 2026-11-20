@@ -4,6 +4,13 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -20,3 +27,29 @@ jobs:
       - run: uv sync --locked --extra dev
       - run: uv run ruff check hermitcrab tests
       - run: uv run pytest -q
+
+  typescript:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ["22.19.0", "24"]
+    defaults:
+      run:
+        working-directory: v2
+    env:
+      OPENROUTER_API_KEY: ""
+      HERMITCRAB_TELEGRAM_TOKEN: ""
+      HERMITCRAB_NOSTR_KEY_FILE: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+          cache-dependency-path: v2/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run format:check
+      - run: npm test
