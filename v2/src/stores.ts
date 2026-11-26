@@ -7,10 +7,12 @@ import {
   unlinkSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { parseDocument } from 'yaml';
 import {
   allocate,
   compose,
   key,
+  metaOf,
   record,
   scan,
   sources,
@@ -20,8 +22,10 @@ import {
 } from './records.js';
 import { allow } from './policy.js';
 import {
+  boundedBytes,
   bytes,
   folder,
+  object,
   publish,
   refuse,
   Refusal,
@@ -32,6 +36,54 @@ import {
 } from './workspace.js';
 
 type Item = ReturnType<typeof record> & { path: string; name: string };
+export type ContactFields = {
+  role?: string;
+  status?: 'active' | 'inactive';
+  timezone?: string;
+  aliases?: string[];
+  tags?: string[];
+};
+
+function contactOf(item: ReturnType<typeof record>): ContactFields {
+  const value = metaOf(item.frontmatter).contact;
+  if (!object(value)) return {};
+  const strings = (input: unknown) =>
+    Array.isArray(input)
+      ? input
+          .filter(
+            (entry): entry is string =>
+              typeof entry === 'string' && entry.length <= 120,
+          )
+          .slice(0, 20)
+      : undefined;
+  return {
+    role: typeof value.role === 'string' ? value.role.slice(0, 40) : undefined,
+    status: value.status === 'inactive' ? 'inactive' : 'active',
+    timezone:
+      typeof value.timezone === 'string'
+        ? value.timezone.slice(0, 80)
+        : undefined,
+    aliases: strings(value.aliases),
+    tags: strings(value.tags),
+  };
+}
+
+function contactRecord(
+  item: ReturnType<typeof record>,
+  body: string,
+  fields: ContactFields,
+) {
+  const doc = parseDocument(item.frontmatter, { schema: 'core' });
+  doc.set(
+    'contact',
+    Object.fromEntries(
+      Object.entries({ ...contactOf(item), ...fields }).filter(
+        ([, value]) => value !== undefined,
+      ),
+    ),
+  );
+  return Buffer.from(`---\n${doc.toString().trimEnd()}\n---\n${body}`);
+}
 
 export const storeName = (value: string): StoreName => {
   if (!(stores as readonly string[]).includes(value)) refuse('invalid store');
@@ -191,26 +243,115 @@ export class RecordStore {
     return this.scan().get(id);
   }
 
+  // Bounded keyword search for prompt retrieval. No index exists to rebuild.
+  search(query: string, limit = 5, includeInactive = false) {
+    const terms = [
+      ...new Set(
+        query
+          .normalize('NFKC')
+          .toLowerCase()
+          .match(/[\p{L}\p{N}]+/gu) ?? [],
+      ),
+    ];
+    if (!terms.length || limit < 1 || limit > 20) return [];
+    return [...this.scan().values()]
+      .filter(
+        (item) =>
+          this.name !== 'people' ||
+          includeInactive ||
+          contactOf(item).status !== 'inactive',
+      )
+      .map((item) => {
+        const title = key(
+          [
+            item.title,
+            ...(this.name === 'people' ? (contactOf(item).aliases ?? []) : []),
+          ].join(' '),
+        );
+        const body = item.body.normalize('NFKC').toLowerCase();
+        let score = 0;
+        for (const term of terms) {
+          if (title.includes(term)) score += 3;
+          if (body.includes(term)) score += 1;
+        }
+        return { item, score };
+      })
+      .filter(({ score }) => score > 0)
+      .sort((a, b) => b.score - a.score || a.item.id.localeCompare(b.item.id))
+      .slice(0, limit)
+      .map(({ item }) => ({
+        id: item.id,
+        store: this.name,
+        title: item.title,
+        excerpt: item.body.replace(/\s+/gu, ' ').trim().slice(0, 200),
+      }));
+  }
+
+  // Exact provenance lookup for ingestion deduplication.
+  findSource(source: string) {
+    return [...this.scan().values()].filter((item) =>
+      sources(item.raw).includes(source),
+    );
+  }
+
   // Lists may be addressed by exact ID or by a unique title, as an owner would.
   checklistRecord(ref: string) {
     if (this.name !== 'lists') refuse('invalid checklist store');
+    return this.named(ref, 'checklist');
+  }
+
+  named(ref: string, label: 'checklist' | 'person') {
     const name = ref.trim();
     if (!name || name.length > 200 || /[\u0000-\u001f\u007f]/u.test(name))
-      refuse('invalid checklist name or ID');
+      refuse(`invalid ${label} name or ID`);
     const records = this.scan();
     if (uuid.test(name)) return records.get(name);
     const matches = [...records.values()].filter(
-      (item) => key(item.title) === key(name),
+      (item) =>
+        key(item.title) === key(name) ||
+        (label === 'person' &&
+          contactOf(item).aliases?.some((alias) => key(alias) === key(name))),
     );
-    if (matches.length > 1) refuse('ambiguous checklist title; use its ID');
+    if (matches.length > 1) refuse(`ambiguous ${label} title; use its ID`);
     return matches[0];
   }
 
+  private primaryPath() {
+    this.ws.authorize();
+    return join(this.ws.state, 'primary-person');
+  }
+  private primaryPerson() {
+    const id = boundedBytes(this.primaryPath(), 64)?.toString().trim();
+    if (id !== undefined && !uuid.test(id))
+      refuse('invalid primary contact ID');
+    return id;
+  }
+  setPrimaryPerson(id: string, revision: string) {
+    if (this.name !== 'people')
+      refuse('primary is only available for contacts');
+    const item = this.item(id);
+    if (item.revision !== revision) refuse('stale revision');
+    if (contactOf(item).status === 'inactive') refuse('contact is inactive');
+    publish(this.primaryPath(), `${id}\n`);
+    return { id, primary: true };
+  }
+
   list() {
+    const primary = this.name === 'people' ? this.primaryPerson() : undefined;
     return [...this.scan().values()]
       .map((item) => {
         const { id, title, revision } = item;
         const row = { id, title, revision, status: statusOf(item) };
+        if (this.name === 'people') {
+          const contact = contactOf(item);
+          const status = contact.status ?? 'active';
+          return {
+            ...row,
+            ...contact,
+            status,
+            primary: status === 'active' && id === primary,
+          };
+        }
         if (this.name !== 'lists') return row;
         try {
           const { remainingCount, completedCount } = checklistView(item.body);
@@ -240,10 +381,32 @@ export class RecordStore {
       });
   }
   show(id: string) {
-    const { title, revision, frontmatter, body } = this.item(id);
-    return { id, store: this.name, title, revision, frontmatter, body };
+    const item = this.item(id);
+    const { title, revision, frontmatter, body } = item;
+    const contact = this.name === 'people' ? contactOf(item) : undefined;
+    return {
+      id,
+      store: this.name,
+      title,
+      revision,
+      frontmatter,
+      body,
+      ...(contact
+        ? {
+            ...contact,
+            status: contact.status ?? 'active',
+            primary:
+              contact.status !== 'inactive' && this.primaryPerson() === id,
+          }
+        : {}),
+    };
   }
-  create(input: { title: string; body: string; source: string }) {
+  create(input: {
+    title: string;
+    body: string;
+    source: string;
+    contact?: ContactFields;
+  }) {
     const title = input.title.trim();
     if (!title || title.length > 200 || /[\u0000\r\n]/u.test(title))
       refuse('invalid record title');
@@ -270,7 +433,7 @@ export class RecordStore {
         store: this.name,
         revision: existing[0].revision,
       };
-    const raw = compose(
+    const draft = compose(
       {
         id: randomUUID(),
         title,
@@ -279,6 +442,10 @@ export class RecordStore {
       },
       input.body,
     );
+    const raw =
+      this.name === 'people' && input.contact
+        ? contactRecord(record(draft), input.body, input.contact)
+        : draft;
     publish(allocate(this.dir(true), title), raw, true);
     return {
       status: 'created',
@@ -290,7 +457,7 @@ export class RecordStore {
   // A checklist edit keeps the displaced bytes as an exact pre-image, so a toggle is
   // reviewable and reversible without a second place to store list content.
   private revisions(id: string) {
-    const root = join(this.dir(), 'versions', id);
+    const root = join(this.ws.state, 'store-versions', this.name, id);
     if (!stat(root)) return [];
     return readdirSync(folder(root))
       .filter((name) => /^[0-9]{12}\.md$/.test(name))
@@ -299,21 +466,27 @@ export class RecordStore {
   }
   private snapshot(item: Item) {
     const order = (this.revisions(item.id).at(-1) ?? 0) + 1;
-    const root = folder(join(this.dir(), 'versions'), true);
+    const root = folder(
+      join(folder(join(this.ws.state, 'store-versions'), true), this.name),
+      true,
+    );
     const dir = folder(join(root, item.id), true);
     publish(join(dir, `${String(order).padStart(12, '0')}.md`), item.raw, true);
     return order;
   }
-  update(id: string, revision: string, body: string) {
+  update(id: string, revision: string, body: string, contact?: ContactFields) {
     if (
-      (this.name !== 'lists' && !body.trim()) ||
+      (this.name !== 'lists' && this.name !== 'scratchpads' && !body.trim()) ||
       body.length > 32_768 ||
       body.includes('\0')
     )
       refuse('invalid record body');
     const item = this.item(id);
     if (item.revision !== revision) refuse('stale revision');
-    const raw = Buffer.from(item.header + body);
+    const raw =
+      this.name === 'people' && contact
+        ? contactRecord(item, body, contact)
+        : Buffer.from(item.header + body);
     if (raw.equals(item.raw)) return { status: 'unchanged', id, revision };
     if (this.name === 'lists') this.snapshot(item);
     publish(item.path, raw);
@@ -325,7 +498,9 @@ export class RecordStore {
     const selected = version ?? this.revisions(id).at(-1);
     if (selected === undefined) refuse('no snapshot');
     const name = `${String(selected).padStart(12, '0')}.md`;
-    const previous = bytes(join(this.dir(), 'versions', id, name));
+    const previous = bytes(
+      join(this.ws.state, 'store-versions', this.name, id, name),
+    );
     if (!previous || record(previous).id !== id) refuse('snapshot not found');
     return this.update(id, item.revision, record(previous).body);
   }
@@ -342,7 +517,7 @@ export class RecordStore {
     allow(this.ws, 'admin');
     const item = this.item(id);
     if (this.name === 'lists') {
-      const root = join(this.dir(), 'versions');
+      const root = join(this.ws.state, 'store-versions', this.name);
       if (stat(root)) {
         const dir = join(folder(root), id);
         if (stat(dir)) rmSync(folder(dir), { recursive: true });
@@ -382,20 +557,28 @@ export class Journal {
     if (!raw) refuse('journal entry not found');
     return { date: day, body: raw.toString() };
   }
-  append(text: string) {
+  append(text: string, key?: string) {
     const body = text.trim();
     if (!body || body.length > 4000 || body.includes('\0'))
       refuse('invalid journal entry');
+    if (key !== undefined && !/^[a-f0-9]{64}$/u.test(key))
+      refuse('invalid journal entry key');
     const at = this.now();
     const day = at.toISOString().slice(0, 10);
     const path = join(this.root(true), `${day}.md`);
     if (stat(path) && !stat(path)?.isFile()) refuse('invalid journal entry');
+    const existing = bytes(path)?.toString() ?? '';
+    if (key && existing.includes(`<!-- journal:${key} -->`))
+      return { status: 'unchanged', date: day, revision: sha(existing) };
     const fresh = !stat(path);
     appendFileSync(
       path,
-      `${fresh ? `# Journal ${day}\n` : ''}\n## ${at
+      `${fresh ? `---\ntype: journal\ndate: ${day}\n---\n\n# Journal ${day}\n` : ''}\n## ${at
         .toISOString()
-        .slice(11, 16)} UTC\n\n${body}\n`,
+        .slice(
+          11,
+          16,
+        )} UTC\n${key ? `<!-- journal:${key} -->\n` : ''}\n${body}\n`,
       { mode: 0o600, flag: 'a' },
     );
     return { status: 'appended', date: day, revision: sha(bytes(path)!) };

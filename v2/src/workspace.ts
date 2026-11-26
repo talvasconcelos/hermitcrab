@@ -93,15 +93,207 @@ export function publish(
   }
 }
 
+// Local providers stay on the machine: a configured base URL must be loopback.
+export function loopback(value: string) {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  return (
+    (url.protocol === 'http:' || url.protocol === 'https:') &&
+    !url.username &&
+    !url.password &&
+    ['/', '/v1', '/v1/'].includes(url.pathname) &&
+    !url.search &&
+    !url.hash &&
+    ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
+  );
+}
+export const registryName = /^[a-z][a-z0-9-]{0,31}$/;
+const registryModelId = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,255}$/;
+const hostedModel = /^[a-z0-9._-]+(?:\/[a-z0-9._:-]+)+$/i;
+const modelApis = ['openai-completions', 'anthropic-messages'] as const;
+export const memoryJobs = ['extraction', 'reflection', 'journal'] as const;
+export type BackgroundJob = (typeof memoryJobs)[number];
+export interface RegistryModel {
+  provider: string;
+  modelId: string;
+  contextWindow?: number;
+  maxTokens?: number;
+  api?: (typeof modelApis)[number];
+}
 export interface Identity {
   active: boolean;
+  archived?: boolean;
   hosted: { enabled: boolean; models: string[] };
   model?: unknown;
+  timezone?: string;
+  background?: Partial<Record<BackgroundJob, boolean | string>>;
 }
 export interface Binding {
   workspace: string;
   identity: string;
   root: string;
+}
+export interface WorkspacePolicy {
+  id: string;
+  policy: Identity;
+  owner?: string;
+  models: Record<string, RegistryModel>;
+  defaultModel?: string;
+  interactiveMaxTurns?: number;
+}
+
+// One interactive budget for the workspace; existing workspaces resolve the
+// same default without a migration.
+export const defaultInteractiveMaxTurns = 20;
+export const interactiveMaxTurns = (config: WorkspacePolicy) =>
+  config.interactiveMaxTurns ?? defaultInteractiveMaxTurns;
+
+// A model ref is valid in the registry or in an identity selection. Unknown
+// fields are refused so a typo is never silently ignored.
+export function modelSpec(value: unknown): RegistryModel {
+  if (!object(value))
+    refuse('invalid model ref: expected provider and modelId');
+  if (
+    !Object.keys(value).every((key) =>
+      ['provider', 'modelId', 'contextWindow', 'maxTokens', 'api'].includes(
+        key,
+      ),
+    ) ||
+    typeof value.provider !== 'string' ||
+    !registryName.test(value.provider) ||
+    typeof value.modelId !== 'string' ||
+    !registryModelId.test(value.modelId)
+  )
+    refuse('invalid model ref: expected provider and modelId');
+  const spec: RegistryModel = {
+    provider: value.provider,
+    modelId: value.modelId,
+  };
+  for (const key of ['contextWindow', 'maxTokens'] as const) {
+    if (value[key] === undefined) continue;
+    const number = value[key];
+    if (
+      typeof number !== 'number' ||
+      !Number.isSafeInteger(number) ||
+      number < 256 ||
+      number > 10_000_000
+    )
+      refuse(`invalid model ${key}`);
+    spec[key] = number;
+  }
+  if (value.api !== undefined) {
+    if (!modelApis.includes(value.api as never)) refuse('invalid model api');
+    spec.api = value.api as RegistryModel['api'];
+  }
+  return spec;
+}
+
+// Validate the complete workspace document before any read or write. Writes
+// publish only after this passes, so an invalid update leaves the old file.
+export function validateWorkspace(value: unknown): WorkspacePolicy {
+  if (!object(value) || value.version !== 2 || value.disposable !== true)
+    refuse('expected disposable v2 workspace');
+  if (typeof value.id !== 'string' || !uuid.test(value.id))
+    refuse('invalid workspace.id');
+  if (!object(value.identities)) refuse('invalid identities');
+  const models: Record<string, RegistryModel> = {};
+  if (value.models !== undefined) {
+    if (!object(value.models) || Object.keys(value.models).length > 64)
+      refuse('invalid models registry');
+    for (const [name, spec] of Object.entries(value.models)) {
+      if (!registryName.test(name)) refuse('invalid models registry key');
+      models[name] = modelSpec(spec);
+    }
+  }
+  if (value.defaultModel !== undefined) {
+    if (
+      typeof value.defaultModel !== 'string' ||
+      !Object.hasOwn(models, value.defaultModel)
+    )
+      refuse('invalid defaultModel (expected a registry name)');
+  }
+  if (value.interactiveMaxTurns !== undefined) {
+    if (
+      typeof value.interactiveMaxTurns !== 'number' ||
+      !Number.isSafeInteger(value.interactiveMaxTurns) ||
+      value.interactiveMaxTurns < 1
+    )
+      refuse('invalid interactiveMaxTurns (expected a positive integer)');
+  }
+  for (const [slug, spec] of Object.entries(value.identities)) {
+    if (!/^[a-z][a-z0-9_]{0,31}$/.test(slug)) refuse('invalid identities key');
+    if (!object(spec) || typeof spec.active !== 'boolean')
+      refuse('invalid identities.active');
+    if ('root' in spec) refuse('invalid identities.root (roots are derived)');
+    if (spec.archived !== undefined && typeof spec.archived !== 'boolean')
+      refuse('invalid identities.archived');
+    if (!object(spec.hosted) || typeof spec.hosted.enabled !== 'boolean')
+      refuse('invalid identities.hosted.enabled');
+    if (
+      !Array.isArray(spec.hosted.models) ||
+      spec.hosted.models.some(
+        (m) => typeof m !== 'string' || !hostedModel.test(m),
+      )
+    )
+      refuse('invalid identities.hosted.models');
+    if (spec.model !== undefined) {
+      if (typeof spec.model === 'string') {
+        if (!Object.hasOwn(models, spec.model))
+          refuse('invalid identities.model (unknown registry name)');
+      } else modelSpec(spec.model);
+    }
+    if (spec.background !== undefined) {
+      if (
+        !object(spec.background) ||
+        Object.entries(spec.background).some(([kind, setting]) => {
+          // Accept the retired flag in existing workspaces.
+          if (kind === 'heartbeat') return typeof setting !== 'boolean';
+          return (
+            !memoryJobs.includes(kind as (typeof memoryJobs)[number]) ||
+            (typeof setting !== 'boolean' &&
+              (typeof setting !== 'string' || !Object.hasOwn(models, setting)))
+          );
+        })
+      )
+        refuse(
+          'invalid identities.background setting (expected a flag or a memory job model name)',
+        );
+    }
+    if (spec.timezone !== undefined) {
+      if (
+        typeof spec.timezone !== 'string' ||
+        !/^[A-Za-z_+0-9/-]{1,64}$/u.test(spec.timezone)
+      )
+        refuse('invalid identities.timezone');
+      try {
+        new Intl.DateTimeFormat('en-GB', { timeZone: spec.timezone });
+      } catch {
+        refuse('invalid identities.timezone');
+      }
+    }
+  }
+  if (
+    'owner' in value &&
+    (typeof value.owner !== 'string' ||
+      !Object.hasOwn(value.identities, value.owner))
+  )
+    refuse('invalid workspace.owner (expected a configured identity slug)');
+  return {
+    id: value.id,
+    policy: {} as Identity,
+    owner: typeof value.owner === 'string' ? value.owner : undefined,
+    models,
+    ...(typeof value.defaultModel === 'string'
+      ? { defaultModel: value.defaultModel }
+      : {}),
+    ...(typeof value.interactiveMaxTurns === 'number'
+      ? { interactiveMaxTurns: value.interactiveMaxTurns }
+      : {}),
+  };
 }
 export function lockWorkspace(input: string) {
   const root = resolve(input);
@@ -152,7 +344,7 @@ export class Workspace {
     this.database = join(this.system, 'pi.sqlite');
   }
 
-  config(): { id: string; policy: Identity; owner?: string } {
+  config(): WorkspacePolicy {
     let value: unknown;
     try {
       value = JSON.parse(
@@ -161,44 +353,19 @@ export class Workspace {
     } catch {
       refuse('invalid workspace.json');
     }
-    if (!object(value) || value.version !== 2 || value.disposable !== true)
-      refuse('expected disposable v2 workspace');
-    if (typeof value.id !== 'string' || !uuid.test(value.id))
-      refuse('invalid workspace.id');
-    if (!object(value.identities)) refuse('invalid identities');
-    for (const [slug, spec] of Object.entries(value.identities)) {
-      if (!/^[a-z][a-z0-9_]{0,31}$/.test(slug))
-        refuse('invalid identities key');
-      if (!object(spec) || typeof spec.active !== 'boolean')
-        refuse('invalid identities.active');
-      if ('root' in spec) refuse('invalid identities.root (roots are derived)');
-      if (!object(spec.hosted) || typeof spec.hosted.enabled !== 'boolean')
-        refuse('invalid identities.hosted.enabled');
-      if (
-        !Array.isArray(spec.hosted.models) ||
-        spec.hosted.models.some(
-          (m) =>
-            typeof m !== 'string' || !/^[a-z0-9._-]+\/[a-z0-9._:-]+$/i.test(m),
-        )
-      ) {
-        refuse('invalid identities.hosted.models');
-      }
-    }
-    if (!Object.hasOwn(value.identities, this.identity))
-      refuse('unknown identity');
+    const validated = validateWorkspace(value);
     if (
-      'owner' in value &&
-      (typeof value.owner !== 'string' ||
-        !Object.hasOwn(value.identities, value.owner))
+      !Object.hasOwn(
+        (value as { identities: object }).identities,
+        this.identity,
+      )
     )
-      refuse('invalid workspace.owner (expected a configured identity slug)');
-    const policy = value.identities[this.identity] as Identity;
-    if (!policy.active) refuse('identity disabled');
-    return {
-      id: value.id,
-      policy,
-      owner: typeof value.owner === 'string' ? value.owner : undefined,
-    };
+      refuse('unknown identity');
+    const identities = (value as { identities: Record<string, Identity> })
+      .identities;
+    const policy = identities[this.identity];
+    if (!policy.active || policy.archived) refuse('identity disabled');
+    return { ...validated, policy };
   }
 
   owner() {

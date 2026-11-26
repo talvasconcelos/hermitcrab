@@ -7,7 +7,6 @@ import {
   unlinkSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { pristineOnboarding } from './onboarding.js';
 import { Audit } from './audit.js';
 import { consume } from './approvals.js';
 import { zone } from './policy.js';
@@ -76,39 +75,53 @@ function archivePath(ws: Workspace, input: string) {
   return { path, placement: zone(ws, path) };
 }
 
-function readMemory(root: string) {
+// Bundle paths stay logical; private pre-images and suppression never enter the vault.
+function memoryPath(root: string, state: string, path: string) {
+  return join(
+    /^(?:versions\/|forgotten\/|forgotten\.md$)/u.test(path)
+      ? join(state, 'memory')
+      : root,
+    path,
+  );
+}
+function storePathOnDisk(root: string, state: string, path: string) {
+  const match = /^([^/]+)\/versions\/(.+)$/u.exec(path);
+  return match
+    ? join(state, 'store-versions', match[1], match[2])
+    : join(root, path);
+}
+function readMemory(root: string, state: string) {
   const files = new Map<string, Buffer>();
   let size = 0;
   const add = (path: string) => {
     if (!supportedPath.test(path)) refuse('unsupported memory record');
-    const raw = boundedBytes(join(root, path), fileLimit);
+    const raw = boundedBytes(memoryPath(root, state, path), fileLimit);
     if (!raw || files.size >= maxFiles || (size += raw.length) > memoryLimit)
       refuse('memory archive exceeds limits or file changed');
     files.set(path, raw);
   };
   const names = (path: string) =>
     stat(path) ? readdirSync(folder(path)).sort() : [];
-  if (stat(join(root, 'forgotten.md'))) add('forgotten.md');
+  if (stat(memoryPath(root, state, 'forgotten.md'))) add('forgotten.md');
   for (const dir of [...categories, 'forgotten']) {
-    for (const name of names(join(root, dir)))
+    for (const name of names(memoryPath(root, state, `${dir}/`)))
       if (!name.startsWith('.') && name.endsWith('.md')) add(`${dir}/${name}`);
   }
-  for (const id of names(join(root, 'versions'))) {
+  for (const id of names(memoryPath(root, state, 'versions/'))) {
     if (!uuid.test(id)) refuse('invalid version directory');
-    for (const name of names(join(root, 'versions', id)))
+    for (const name of names(memoryPath(root, state, `versions/${id}`)))
       if (!name.startsWith('.') && name.endsWith('.md'))
         add(`versions/${id}/${name}`);
   }
   return files;
 }
 
-function readStores(root: string) {
+function readStores(root: string, state: string) {
   const files = new Map<string, Buffer>();
   let size = 0;
   for (const name of [...stores, 'journal']) {
     const dir = join(root, name);
-    if (!stat(dir)) continue;
-    for (const file of readdirSync(folder(dir)).sort()) {
+    for (const file of stat(dir) ? readdirSync(folder(dir)).sort() : []) {
       if (file.startsWith('.') || !file.endsWith('.md')) continue;
       const path = `${name}/${file}`;
       if (!storePath.test(path)) refuse('unsupported store record');
@@ -118,7 +131,7 @@ function readStores(root: string) {
       if (!journalPath.test(path)) record(raw);
       files.set(path, raw);
     }
-    const versions = join(dir, 'versions');
+    const versions = join(state, 'store-versions', name);
     if (!stat(versions)) continue;
     for (const id of readdirSync(folder(versions)).sort()) {
       if (!uuid.test(id)) refuse('invalid store version directory');
@@ -228,9 +241,9 @@ export async function archive(
   store.archiveReady();
   const memory = join(ws.identityRoot, 'memory');
   if (action === 'export') {
-    const files = readMemory(memory);
+    const files = readMemory(memory, ws.state);
     const { sources } = validateMemory(files);
-    const extras = readStores(ws.identityRoot);
+    const extras = readStores(ws.identityRoot, ws.state);
     const rows = (await histories(ws, harness)).map(({ ref, entries }) => ({
       ref,
       entries,
@@ -361,12 +374,8 @@ export async function archive(
   // bundle must be either an exact repeat or a set of additions the owner approved;
   // any divergence is reported and left untouched.
   const prior = readdirSync(ws.identityRoot);
-  const discardSeed =
-    prior.length === 1 && prior[0] === 'onboarding'
-      ? pristineOnboarding(ws.identityRoot)
-      : undefined;
-  if (prior.length && !discardSeed) {
-    const existing = validateMemory(readMemory(memory)).keys;
+  if (prior.length) {
+    const existing = validateMemory(readMemory(memory, ws.state)).keys;
     for (const [key, incoming] of keys) {
       const old = existing.get(key);
       if (old && !old.equals(incoming))
@@ -383,10 +392,7 @@ export async function archive(
           `archive conflict ${key}: destination has different suppression state`,
         );
     }
-    const saved = boundedBytes(
-      join(ws.identityRoot, historyFile),
-      historyBytes,
-    );
+    const saved = boundedBytes(join(ws.state, historyFile), historyBytes);
     const existingHistory = saved ? decodeHistory(saved, ws.identity) : [];
     const byRef = new Map(
       existingHistory.map((row) => [row.ref, JSON.stringify(row)]),
@@ -400,7 +406,7 @@ export async function archive(
         );
     }
     const additions = new Map<string, Buffer>();
-    const current = readStores(ws.identityRoot);
+    const current = readStores(ws.identityRoot, ws.state);
     for (const [file, incoming] of extras) {
       const old = current.get(file);
       if (old && !old.equals(incoming))
@@ -428,7 +434,7 @@ export async function archive(
     const written: string[] = [];
     try {
       for (const [file, data] of additions) {
-        const target = join(ws.identityRoot, file);
+        const target = storePathOnDisk(ws.identityRoot, ws.state, file);
         mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
         publish(target, data, true);
         written.push(target);
@@ -437,14 +443,14 @@ export async function archive(
       for (const [key] of keys) {
         if (existing.has(key)) continue;
         const file = paths.get(key)!;
-        const target = join(ws.identityRoot, 'memory', file);
-        folder(dirname(target), true);
+        const target = memoryPath(memory, ws.state, file);
+        mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
         publish(target, keys.get(key)!, true);
         written.push(target);
         imported++;
       }
       if (!saved) {
-        const target = join(ws.identityRoot, historyFile);
+        const target = join(ws.state, historyFile);
         publish(target, Buffer.from(JSON.stringify(rows)), true);
         written.push(target);
         imported++;
@@ -475,8 +481,14 @@ export async function archive(
   mkdirSync(stage, { mode: 0o700 });
   try {
     const dir = folder(join(stage, 'memory'), true);
+    const internal = new Map<string, Buffer>();
     for (const category of categories) folder(join(dir, category), true);
     for (const [file, data] of files) {
+      const destination = memoryPath(memory, ws.state, file);
+      if (!destination.startsWith(memory + '/')) {
+        internal.set(destination, data);
+        continue;
+      }
       const parts = file.split('/');
       let parent = dir;
       for (const part of parts.slice(0, -1))
@@ -484,18 +496,39 @@ export async function archive(
       publish(join(parent, parts.at(-1)!), data, true);
     }
     for (const [file, data] of extras) {
+      const destination = storePathOnDisk(ws.identityRoot, ws.state, file);
+      if (!destination.startsWith(ws.identityRoot + '/')) {
+        internal.set(destination, data);
+        continue;
+      }
       const target = join(stage, file);
       mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
       publish(target, data, true);
     }
-    publish(join(stage, historyFile), Buffer.from(JSON.stringify(rows)), true);
+    internal.set(
+      join(ws.state, historyFile),
+      Buffer.from(JSON.stringify(rows)),
+    );
+    for (const [target, data] of internal) {
+      const old = boundedBytes(
+        target,
+        target === join(ws.state, historyFile) ? historyBytes : fileLimit,
+      );
+      if (old && !old.equals(data)) refuse('archive internal state conflict');
+    }
     await boundary?.('archive-staged');
     ws.authorize();
-    const restore = discardSeed?.();
+    const written: string[] = [];
     try {
+      for (const [target, data] of internal) {
+        if (stat(target)) continue;
+        mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+        publish(target, data, true);
+        written.push(target);
+      }
       renameSync(stage, ws.identityRoot);
     } catch (error) {
-      restore?.();
+      for (const target of written) unlinkSync(target);
       throw error;
     }
   } finally {

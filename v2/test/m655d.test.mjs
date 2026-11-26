@@ -13,6 +13,12 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { main } from '../dist/cli.js';
+import {
+  Reminders,
+  reminderReceipts,
+  tickReminders,
+} from '../dist/reminders.js';
+import { Workspace } from '../dist/workspace.js';
 
 const self = fileURLToPath(import.meta.url);
 const now = Date.parse('2026-11-20T12:00:00Z');
@@ -124,17 +130,17 @@ if (process.argv[2] === '--m655d-child') {
     );
     let view = tool('whats_left');
     assert.deepEqual(
-      view.items.map(({ id }) => id),
+      view.tasks.map(({ id }) => id),
       [task.id],
     );
-    assert.deepEqual(view.items, json(root, ['whats-left']));
+    assert.deepEqual(view.tasks, json(root, ['whats-left']).tasks);
     assert.equal(
       tool('record_status', { id: dropped.id, value: 'open' }).status,
       'corrected',
     );
     view = tool('whats_left');
     assert.deepEqual(
-      view.items.map(({ id }) => id).sort(),
+      view.tasks.map(({ id }) => id).sort(),
       [task.id, dropped.id].sort(),
     );
     assert.equal(
@@ -142,14 +148,14 @@ if (process.argv[2] === '--m655d-child') {
       'corrected',
     );
     assert.deepEqual(
-      tool('whats_left').items.map(({ id }) => id),
+      tool('whats_left').tasks.map(({ id }) => id),
       [dropped.id],
     );
     assert.equal(
       tool('record_status', { id: dropped.id, value: 'done' }).status,
       'corrected',
     );
-    assert.deepEqual(tool('whats_left').items, []);
+    assert.deepEqual(tool('whats_left').tasks, []);
 
     const project = tool('store_save', {
       store: 'projects',
@@ -422,5 +428,65 @@ if (process.argv[2] === '--m655d-child') {
     );
     json(root, ['tick'], { time: now + 950_000 });
     assert.equal(receipts(root).length, 3);
+  });
+
+  test('a crash after a scheduled action reaches delivery never replays the occurrence', async (t) => {
+    const root = fixture(t);
+    const ws = new Workspace(root, 'alpha');
+    const reminders = new Reminders(ws, () => now);
+    const { id } = reminders.create({
+      title: 'Read open tasks',
+      body: 'Tell me what is still open.',
+      kind: 'at',
+      at: date(now),
+      source: 'owner:cli',
+      destination: 'a'.repeat(64),
+      actionModel: { provider: 'scripted', modelId: 'fixture' },
+    });
+    const killed = spawnSync(
+      process.execPath,
+      [
+        '--disable-warning=ExperimentalWarning',
+        '--input-type=module',
+        '-e',
+        `import { writeFileSync } from 'node:fs';
+      import { join } from 'node:path';
+      import { Reminders, tickReminders } from ${JSON.stringify(new URL('../dist/reminders.js', import.meta.url).href)};
+      import { Workspace } from ${JSON.stringify(new URL('../dist/workspace.js', import.meta.url).href)};
+      const [root, time] = process.argv.slice(1);
+      await tickReminders(new Reminders(new Workspace(root, 'alpha'), () => Number(time)), undefined,
+        async (_route, title, _body, action) => {
+          action.authorize();
+          writeFileSync(join(root, 'recorded-delivery'), title);
+          process.kill(process.pid, 'SIGKILL');
+        });`,
+        root,
+        String(now),
+      ],
+      { encoding: 'utf8', timeout: 20_000 },
+    );
+    assert.equal(killed.signal, 'SIGKILL', killed.stderr);
+    assert.equal(
+      readFileSync(join(root, 'recorded-delivery'), 'utf8'),
+      'Read open tasks',
+    );
+    assert.equal(
+      reminderReceipts(ws).find((receipt) => receipt.id === id)?.status,
+      'queued',
+    );
+    let replayed = false;
+    await tickReminders(reminders, undefined, async () => {
+      replayed = true;
+      return 'delivered';
+    });
+    assert.equal(replayed, false);
+    assert.deepEqual(
+      reminderReceipts(ws).map(({ id, status }) => ({ id, status })),
+      [{ id, status: 'uncertain' }],
+    );
+    assert.equal(
+      reminders.items().find(({ record }) => record.id === id)?.fields.status,
+      'completed',
+    );
   });
 }

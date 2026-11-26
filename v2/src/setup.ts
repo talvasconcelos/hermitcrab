@@ -1,0 +1,570 @@
+import { createModels } from '@earendil-works/pi-ai/models';
+import { fuzzyFilter } from '@earendil-works/pi-tui';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { decode, npubEncode } from 'nostr-tools/nip19';
+import { gatewayConfig } from './channel.js';
+import {
+  numericId,
+  provisionNostrKey,
+  pubkey,
+  relayURL,
+  telegram,
+} from './channel-transport.js';
+import { interaction } from './provider-auth.js';
+import { FileCredentialStore } from './auth.js';
+import { identityModel } from './models.js';
+import { operator, type OperatorContext } from './operator.js';
+import { allow } from './policy.js';
+import {
+  hostedAllowed,
+  registerAll,
+  supportsGuardedTransport,
+} from './providers.js';
+import {
+  bytes,
+  lockWorkspace,
+  loopback,
+  memoryJobs,
+  modelSpec,
+  object,
+  publish,
+  refuse,
+} from './workspace.js';
+
+async function discoverLocal(baseUrl: string) {
+  const url = new URL(baseUrl);
+  url.pathname = url.pathname.replace(/\/$/u, '') + '/models';
+  let catalog: unknown;
+  try {
+    const response = await fetch(url, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!response.ok || !response.body) throw new Error();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for await (const chunk of response.body) {
+      size += chunk.byteLength;
+      if (size > 256 * 1024) throw new Error();
+      chunks.push(chunk);
+    }
+    catalog = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    refuse(
+      'Could not list models. Start your local server, then run setup again.',
+    );
+  }
+  const ids = new Set<string>();
+  if (object(catalog) && Array.isArray(catalog.data)) {
+    for (const entry of catalog.data) {
+      if (!object(entry) || typeof entry.id !== 'string') continue;
+      try {
+        ids.add(modelSpec({ provider: 'local', modelId: entry.id }).modelId);
+      } catch {
+        // Invalid server-supplied IDs must not reach the terminal or config.
+      }
+    }
+  }
+  if (!ids.size)
+    refuse(
+      'No usable models found. Install a model on your local server, then run setup again.',
+    );
+  return [...ids].sort().map((id) => ({ id, label: id }));
+}
+
+export async function setup(
+  options: OperatorContext,
+  enableNostr = false,
+  editSettings = false,
+  enableTelegram = false,
+) {
+  const { ws } = options;
+  allow(ws, 'admin');
+  const run = async (command: string, args: string[]) =>
+    (await operator(command, args, options))!;
+  let selected = identityModel(ws).ref;
+  let nostrPubkey: string | undefined;
+  let telegramBotId: string | undefined;
+  if (!selected || enableNostr || enableTelegram || editSettings) {
+    let input: ReturnType<typeof createInterface> | undefined;
+    let lines: AsyncIterator<string> | undefined;
+    const closeInput = () => {
+      input?.close();
+      input = undefined;
+      lines = undefined;
+    };
+    const ask = async (prompt: string, fallback = '') => {
+      if (!input) {
+        input = createInterface({ input: process.stdin, crlfDelay: Infinity });
+        lines = input[Symbol.asyncIterator]();
+      }
+      process.stderr.write(`${prompt}${fallback ? ` [${fallback}]` : ''}: `);
+      const line = await lines!.next();
+      if (line.done)
+        refuse('Setup cancelled. Run the same setup command to continue.');
+      return line.value.trim() || fallback;
+    };
+    const choose = async (
+      title: string,
+      choices: { id: string; label: string }[],
+    ) => {
+      let matches = choices;
+      while (true) {
+        const visible = matches.slice(0, 8);
+        process.stderr.write(`\n${title}\n`);
+        for (const [i, { label }] of visible.entries())
+          process.stderr.write(`  ${i + 1}. ${label}\n`);
+        if (matches.length > visible.length)
+          process.stderr.write(
+            `  Showing ${visible.length} of ${matches.length}. Type to search the full list.\n`,
+          );
+        else if (!visible.length) process.stderr.write('  No matches.\n');
+        const answer = await ask('Number or search (0 or Ctrl+C to cancel)');
+        if (answer === '0')
+          refuse('Setup cancelled. Run the same setup command to continue.');
+        const row =
+          visible[Number(answer) - 1] ??
+          choices.find(({ id }) => id === answer);
+        if (row) return row.id;
+        matches = fuzzyFilter(choices, answer, ({ label }) => label);
+      }
+    };
+    const consent = async (model: { provider: string; modelId: string }) => {
+      const local = registerAll(createModels(), ws);
+      if (local.has(model.provider) || hostedAllowed(ws.authorize(), model))
+        return;
+      process.stderr.write(
+        `\n${model.provider}/${model.modelId} runs online and may charge for usage.\nConversation data and relevant workspace context would leave this computer.\n` +
+          'Enabled memory jobs inherit the effective chat model unless assigned separately in settings.\n' +
+          'Distillation, reflection and journalling may therefore send conversation evidence online.\n' +
+          'Learning during chat uses the chat model separately from those jobs.\n',
+      );
+      if (
+        (await ask('Allow this model to receive that data? (yes/no)', 'no')) !==
+        'yes'
+      )
+        refuse(
+          'Hosted access was not granted. No model was selected; run setup again to continue.',
+        );
+      await run('config', [
+        'set',
+        'hosted',
+        `${model.provider}/${model.modelId}`,
+      ]);
+    };
+    try {
+      let configure = !selected;
+      let makeDefault = true;
+      if (editSettings && selected) {
+        process.stderr.write((await run('status', [])).text + '\n');
+        const action = await choose('Settings', [
+          { id: 'chat', label: 'Choose a chat model' },
+          { id: 'connection', label: 'Add a model connection' },
+          { id: 'memory', label: 'Choose models for memory jobs' },
+          { id: 'login', label: 'Sign in to a provider' },
+        ]);
+        const configured = ws.config().models;
+        const choices = Object.entries(configured).map(([id, model]) => ({
+          id,
+          label: `${id} — ${model.provider}/${model.modelId}`,
+        }));
+        if (action === 'chat') {
+          if (!choices.length)
+            refuse('No named models. Add a connection in settings first.');
+          const scope = await choose(
+            'Apply to new conversations (existing conversations keep their model)',
+            [
+              {
+                id: 'workspace',
+                label: 'Workspace default — preserve identity overrides',
+              },
+              {
+                id: 'identity',
+                label: `This identity (${ws.identity}) — explicit override`,
+              },
+              {
+                id: 'inherit',
+                label: `This identity (${ws.identity}) — follow workspace default`,
+              },
+            ],
+          );
+          const name =
+            scope === 'inherit'
+              ? '--clear'
+              : await choose('Chat model', choices);
+          const defaultName = ws.config().defaultModel;
+          const model =
+            scope === 'inherit'
+              ? defaultName
+                ? configured[defaultName]
+                : undefined
+              : configured[name];
+          if (model) await consent(model);
+          if (scope === 'workspace') await run('model', ['set-default', name]);
+          else await run('users', ['model', ws.identity, name]);
+        } else if (action === 'connection') {
+          configure = true;
+          makeDefault = false;
+        } else if (action === 'memory') {
+          process.stderr.write(
+            'Distillation extracts memories; reflection reviews them; journal writes a daily summary.\nLearning during chat still uses the chat model. Already admitted jobs keep their model.\n',
+          );
+          for (const kind of memoryJobs) {
+            const name = await choose(
+              kind === 'extraction' ? 'Distillation (extraction)' : kind,
+              [
+                { id: '--off', label: 'Off — do not run this job' },
+                { id: '--default', label: 'Follow the effective chat model' },
+                ...choices,
+              ],
+            );
+            const model =
+              name === '--default' ? identityModel(ws).ref : configured[name];
+            if (model) await consent(model);
+            await run('config', ['set', `background.${kind}`, name]);
+          }
+        } else {
+          const models = createModels({
+            credentials: new FileCredentialStore(ws),
+          });
+          const local = registerAll(models, ws);
+          const id = await choose(
+            'Sign in to a provider (credentials do not grant data access)',
+            models
+              .getProviders()
+              .filter(
+                ({ id, auth }) =>
+                  !local.has(id) && (auth.apiKey?.login || auth.oauth?.login),
+              )
+              .map(({ id, name }) => ({ id, label: `${name} (${id})` })),
+          );
+          const auth = models.getProvider(id)!.auth;
+          const method = await choose('Sign-in method', [
+            ...(auth.apiKey?.login
+              ? [{ id: '--api-key', label: 'Enter a provider API key' }]
+              : []),
+            ...(auth.oauth?.login
+              ? [{ id: '--oauth', label: 'Sign in with your provider account' }]
+              : []),
+          ]);
+          closeInput();
+          await run('provider', ['login', id, method]);
+        }
+      }
+      if (configure) {
+        const mode = await choose(
+          'Where should your assistant run its model?',
+          [
+            {
+              id: 'local',
+              label: 'On this computer — use an existing local model server',
+            },
+            {
+              id: 'hosted',
+              label:
+                'Online — connect to a model provider (may charge for usage)',
+            },
+          ],
+        );
+        const models = createModels({
+          credentials: new FileCredentialStore(ws),
+        });
+        const local = registerAll(models, ws);
+        const path = join(ws.root, 'models.json');
+        const compatible = (provider: string) =>
+          models
+            .getModels(provider)
+            .filter(({ api }) => supportsGuardedTransport(api));
+        if (mode === 'local') {
+          const provider = local.size
+            ? local.size === 1 && !editSettings
+              ? [...local][0]
+              : await choose('Local connection', [
+                  ...[...local].map((id) => ({ id, label: id })),
+                  { id: '--add', label: 'Connect another local server' },
+                ])
+            : '--add';
+          if (provider !== '--add') {
+            const modelId = await choose(
+              'Choose a configured local model',
+              compatible(provider).map(({ id }) => ({ id, label: id })),
+            );
+            selected = modelSpec({ provider, modelId });
+          } else {
+            const baseUrl = await ask(
+              'Local server address (default is Ollama)',
+              'http://127.0.0.1:11434/v1',
+            );
+            if (!loopback(baseUrl)) refuse('enter an HTTP(S) loopback URL');
+            if (
+              (await ask(
+                'Does this server run models locally without forwarding to a cloud service? (yes/no)',
+                'no',
+              )) !== 'yes'
+            )
+              refuse(
+                'No local model selected. Use an offline server or choose an online provider in setup.',
+              );
+            const choices = await discoverLocal(baseUrl);
+            const modelId = await choose(
+              'Choose an installed local model',
+              choices,
+            );
+            let id = 'local';
+            for (let i = 2; local.has(id); i++) id = `local-${i}`;
+            selected = modelSpec({ provider: id, modelId });
+            const row = { identity: ws.identity, command: 'setup.local' };
+            options.trail.record('owner.attempt', row);
+            const lock = lockWorkspace(ws.system);
+            try {
+              const current = registerAll(createModels(), ws);
+              if (current.has(id)) refuse('local connection already exists');
+              const saved = JSON.parse(
+                bytes(path)?.toString() ?? '{"providers":{}}',
+              );
+              saved.providers[id] = {
+                api: 'openai-completions',
+                baseUrl,
+                apiKey: 'local',
+                models: [{ id: modelId, contextWindow: 8192, maxTokens: 2048 }],
+              };
+              publish(path, JSON.stringify(saved, null, 2) + '\n');
+            } finally {
+              lock.close();
+            }
+            options.trail.record('owner.result', { ...row, status: 'created' });
+          }
+        } else {
+          const provider = await choose(
+            'Choose an online provider',
+            models
+              .getProviders()
+              .filter(({ id }) => !local.has(id) && compatible(id).length)
+              .map(({ id, name }) => ({ id, label: `${name} (${id})` })),
+          );
+          const auth = await models.checkAuth(provider);
+          if (!auth) {
+            if (!process.stdin.isTTY || options.json)
+              refuse(
+                'This provider needs sign-in. Run setup in a terminal without --json.',
+              );
+            const methods = models.getProvider(provider)!.auth;
+            const choices = [
+              ...(methods.oauth?.login
+                ? [
+                    {
+                      id: '--oauth',
+                      label: 'Sign in with your provider account',
+                    },
+                  ]
+                : []),
+              ...(methods.apiKey?.login
+                ? [{ id: '--api-key', label: 'Enter a provider API key' }]
+                : []),
+            ];
+            if (!choices.length)
+              refuse(
+                'This provider has no interactive sign-in. Choose another provider in setup.',
+              );
+            const method = await choose(
+              'Sign in (this does not grant access to your conversations)',
+              choices,
+            );
+            closeInput();
+            await run('provider', ['login', provider, method]);
+            process.stderr.write(
+              'Sign-in saved locally. If you cancel, setup can reuse it next time.\n',
+            );
+          }
+          const available = (await models.getAvailable(provider)).filter(
+            ({ api }) => supportsGuardedTransport(api),
+          );
+          if (!available.length)
+            refuse(
+              'No supported models are available with this sign-in. Run setup again to pick another provider.',
+            );
+          const modelId = await choose(
+            'Choose a chat model',
+            available.map(({ id, name }) => ({
+              id,
+              label: name === id ? id : `${name} (${id})`,
+            })),
+          );
+          selected = modelSpec({ provider, modelId });
+          await consent(selected);
+        }
+        const registered = ws.config().models;
+        let name = 'default';
+        for (let i = 2; Object.hasOwn(registered, name); i++)
+          name = `default-${i}`;
+        await run('model', [
+          'add',
+          name,
+          selected.provider,
+          selected.modelId,
+          ...(makeDefault ? ['--default'] : []),
+        ]);
+        if (!makeDefault)
+          process.stderr.write(
+            `Added ${name}. Choose it for chat or memory jobs in settings.\n`,
+          );
+      }
+      if (editSettings) {
+        selected = identityModel(ws).ref;
+        process.stderr.write((await run('status', [])).text + '\n');
+      }
+      if (enableTelegram) {
+        const config = gatewayConfig(ws, true);
+        const credentials = new FileCredentialStore(ws);
+        const saved = await credentials.read('telegram');
+        let token =
+          process.env.HERMITCRAB_TELEGRAM_TOKEN ||
+          (saved?.type === 'api_key' ? saved.key : undefined);
+        let sender = config.bindings.find(
+          (binding) => binding.channel === 'telegram',
+        )?.sender;
+        if (!config.telegram) {
+          process.stderr.write(
+            '\nCreate a dedicated bot with @BotFather in Telegram and keep its token private.\n' +
+              'Stop any other poller and remove any webhook for this bot.\n' +
+              'Only the numeric user ID you enter here can DM this assistant; usernames are not IDs.\n' +
+              'Find your own numeric ID using a trusted Telegram ID lookup.\n',
+          );
+          sender = await ask('Your numeric Telegram user ID');
+          if (!numericId(sender))
+            refuse(
+              'enter your own positive numeric Telegram user ID, not a username',
+            );
+        }
+        if (!token) {
+          closeInput();
+          if (!process.stdin.isTTY)
+            refuse(
+              'Telegram token requires a terminal or HERMITCRAB_TELEGRAM_TOKEN',
+            );
+          const session = interaction(process.stderr);
+          try {
+            token = await session.run.prompt({
+              type: 'secret',
+              message: 'BotFather token (hidden):',
+            });
+          } catch {
+            refuse(
+              'Telegram setup cancelled. Run setup --telegram again to continue.',
+            );
+          } finally {
+            session.close();
+          }
+        }
+        const botId = token.split(':')[0];
+        if (config.telegram && config.telegram.botId !== botId)
+          refuse('Telegram token does not match the configured bot');
+        // Reuse transport authentication; setup never polls or claims the first sender.
+        await telegram({ botId }, token, new AbortController().signal);
+        const row = { identity: ws.identity, command: 'setup.telegram' };
+        options.trail.record('owner.attempt', row);
+        await credentials.modify('telegram', async () => ({
+          type: 'api_key',
+          key: token,
+        }));
+        if (!config.telegram) {
+          config.telegram = { botId };
+          config.bindings.push({
+            channel: 'telegram',
+            account: botId,
+            sender: sender!,
+            chat: sender!,
+            identity: ws.identity,
+          });
+          publish(
+            join(ws.root, 'gateway.json'),
+            JSON.stringify(config, null, 2) + '\n',
+          );
+        }
+        telegramBotId = botId;
+        options.trail.record('owner.result', { ...row, status: 'configured' });
+      }
+      if (enableNostr) {
+        const config = gatewayConfig(ws, true);
+        if (config.nostr) {
+          nostrPubkey = provisionNostrKey(ws, config.nostr.pubkey);
+        } else {
+          let sender = await ask(
+            'Your Nostr public key (npub or hex, not nsec)',
+          );
+          if (sender.startsWith('npub1')) {
+            try {
+              const decoded = decode(sender);
+              if (decoded.type === 'npub') sender = decoded.data;
+            } catch {
+              // Report invalid input without printing it.
+            }
+          }
+          if (!pubkey(sender))
+            refuse(
+              'enter your public key as npub or lowercase hex, not a secret key',
+            );
+          const relay = relayURL(
+            await ask('Trusted NIP-17 inbox relay (wss://...)'),
+          );
+          const row = { identity: ws.identity, command: 'setup.nostr' };
+          options.trail.record('owner.attempt', row);
+          nostrPubkey = provisionNostrKey(ws);
+          if (sender === nostrPubkey)
+            refuse('use your own public key, not the assistant key');
+          config.nostr = { pubkey: nostrPubkey, relays: [relay] };
+          config.bindings.push({
+            channel: 'nostr',
+            account: nostrPubkey,
+            sender,
+            chat: sender,
+            identity: ws.identity,
+          });
+          publish(
+            join(ws.root, 'gateway.json'),
+            JSON.stringify(config, null, 2) + '\n',
+          );
+          options.trail.record('owner.result', {
+            ...row,
+            status: 'configured',
+          });
+        }
+      }
+    } finally {
+      closeInput();
+    }
+  }
+  const doctor = await run('doctor', []);
+  const ready = object(doctor.json) && doctor.json.ok === true;
+  return {
+    json: {
+      identity: ws.identity,
+      model: selected,
+      doctor: doctor.json,
+      ...(nostrPubkey ? { nostrPubkey } : {}),
+      ...(telegramBotId ? { telegramBotId } : {}),
+    },
+    text: [
+      selected
+        ? `Workspace setup for ${ws.identity} uses ${selected.provider}/${selected.modelId}.`
+        : 'No chat model configured. Choose one in settings.',
+      ...(!ready ? [doctor.text] : []),
+      ...(nostrPubkey
+        ? [
+            `Message this assistant on Nostr: ${npubEncode(nostrPubkey)}\nHex public key: ${nostrPubkey}`,
+          ]
+        : []),
+      ...(telegramBotId
+        ? [
+            `Telegram bot ${telegramBotId} is configured. Open your bot in Telegram and send a private message from your bound account. The token is saved privately for gateway restarts.`,
+          ]
+        : []),
+      ...(ready
+        ? [
+            'Run `hc chat` to start the gateway and open your first conversation. Keep any --workspace and --identity options you used for setup.',
+          ]
+        : []),
+    ].join('\n\n'),
+  };
+}

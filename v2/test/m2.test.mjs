@@ -44,7 +44,14 @@ const env = {
 };
 const ollama = 'lfm3:1.7b';
 const identity = (root, slug = 'alpha') => join(root, 'identities', slug);
-const memory = (root, ...parts) => join(identity(root), 'memory', ...parts);
+const memory = (root, ...parts) =>
+  join(
+    ['versions', 'forgotten', 'forgotten.md'].includes(parts[0])
+      ? join(root, 'system/hermitcrab-v2/alpha')
+      : identity(root),
+    'memory',
+    ...parts,
+  );
 const fact = (root, name = 'tea.md') => memory(root, 'facts', name);
 const manifest = (root) =>
   readdirSync(memory(root), { recursive: true, withFileTypes: true })
@@ -133,7 +140,7 @@ async function pause(t, root, step, args, input = '') {
 }
 
 test(
-  'chat uses a configured model once, continues the same session, and resumes an interrupted correction',
+  'a configured model runs turns in one session, keeps its binding, and resumes an interrupted correction',
   { timeout: 25_000 },
   async (t) => {
     const root = temp(t, fixture);
@@ -142,33 +149,23 @@ test(
     const selected = { provider: 'scripted', modelId: 'fixture' };
     settings.identities.alpha.model = selected;
     writeFileSync(config, JSON.stringify(settings));
-    const send = (input, ...args) => {
-      const r = spawnSync(
-        process.execPath,
-        argv(root, 'alpha', ['chat', ...args]),
-        { env, input, encoding: 'utf8', timeout: 10_000 },
+    const turn = (request, prompt) =>
+      json(
+        runAt(root, 'alpha', 'turn', 'scripted', 'fixture', request, prompt),
       );
-      assert.ifError(r.error);
-      assert.doesNotMatch(r.stderr, /NETWORK_ATTEMPT/);
-      assert.equal(r.status, 0, r.stderr);
-      return r;
-    };
-    assert.equal(
-      send('first line\nsecond line\n/exit\n').stdout,
-      'No fixture action requested.\nNo fixture action requested.\n',
-    );
+    assert.equal(turn('chat-1', 'first line').status, 'done');
+    assert.equal(turn('chat-2', 'second line').status, 'done');
     const [{ ref }] = ok(root, 'session', 'list');
 
     const original = readFileSync(fact(root));
     const snapshots = memory(root, 'versions', id);
-    const kill = await pause(
-      t,
-      root,
-      'rename',
-      ['chat'],
-      JSON.stringify({ id, body: 'Synthetic interactive correction.\n' }) +
-        '\n',
-    );
+    const kill = await pause(t, root, 'rename', [
+      'turn',
+      'scripted',
+      'fixture',
+      'chat-3',
+      JSON.stringify({ id, body: 'Synthetic interactive correction.\n' }),
+    ]);
     await kill();
     const changed = readFileSync(fact(root));
     assert.notDeepEqual(changed, original);
@@ -177,24 +174,24 @@ test(
       original,
     );
 
-    // Updating the default must not affect the existing conversation or its pending work.
-    settings.identities.alpha.model = {
-      provider: 'openrouter',
-      modelId: 'openai/gpt-4.1-mini',
-    };
-    writeFileSync(config, JSON.stringify(settings));
-    assert.match(
-      send('blocked until resume\n/exit\n').stderr,
-      /Enter \/resume before/,
+    const reader = await openRuntime(
+      new MemoryStore(new Workspace(root, 'alpha')),
+      undefined,
     );
-    assert.doesNotMatch(
-      JSON.stringify(ok(root, 'session', 'show', ref)),
-      /blocked until resume/,
+    let token;
+    try {
+      const pending = (await reader.harness.inspect(ctx)).submissions.find(
+        (row) => row.type === 'input',
+      );
+      assert.ok(pending, 'interrupted submission is missing');
+      token = `${new Workspace(root, 'alpha').binding.workspace}:alpha:${pending.id}`;
+    } finally {
+      await reader.close();
+    }
+    const resumed = json(
+      runAt(root, 'alpha', 'resume', 'scripted', 'fixture', token),
     );
-    assert.match(
-      send('/resume\nthird line\n', ref).stdout,
-      /"status":"corrected".*\nNo fixture action requested\./,
-    );
+    assert.equal(resumed.status, 'done');
     assert.deepEqual(readdirSync(snapshots).sort(), [
       '000000000001.md',
       '000000000002.md',
@@ -207,29 +204,61 @@ test(
         'first line',
         'second line',
         JSON.stringify({ id, body: 'Synthetic interactive correction.\n' }),
-        'third line',
       ],
     );
 
-    const denied = runAt(root, 'alpha', 'session', 'new');
-    refused(denied, /OpenRouter consent required/);
+    // Updating the default must not affect the existing conversation or its pending work.
+    settings.identities.alpha.model = {
+      provider: 'openrouter',
+      modelId: 'openai/gpt-4.1-mini',
+    };
+    writeFileSync(config, JSON.stringify(settings));
+    refused(
+      runAt(root, 'alpha', 'session', 'new'),
+      /OpenRouter consent required/,
+    );
     assert.equal(ok(root, 'session', 'list').length, 1);
     settings.identities.alpha.model = selected;
     writeFileSync(config, JSON.stringify(settings));
-    const other = ok(root, 'session', 'new').ref;
+    const other = ok(root, 'session', 'new', 'scripted', 'fixture').ref;
     assert.equal(
-      send('second session\n', other).stdout,
-      'No fixture action requested.\n',
+      json(
+        runAt(
+          root,
+          'alpha',
+          'session',
+          'turn',
+          other,
+          'scripted',
+          'fixture',
+          'chat-4',
+          'second session',
+        ),
+      ).status,
+      'done',
     );
-    refused(runAt(root, 'beta', 'chat', other), /live session not found/);
+    refused(
+      runAt(
+        root,
+        'beta',
+        'session',
+        'turn',
+        other,
+        'scripted',
+        'fixture',
+        'chat-5',
+        'foreign',
+      ),
+      /live session not found/,
+    );
   },
 );
 
-test('chat rejects absent, malformed, and unknown model defaults without admitting a turn', (t) => {
+test('chat rejects absent and malformed defaults; explicit sessions accept configured ids', (t) => {
   const root = temp(t, fixture);
   const config = join(root, 'workspace.json');
   const settings = readJson(config);
-  refused(runAt(root, 'alpha', 'chat'), /set identities/);
+  refused(runAt(root, 'alpha', 'chat'), /no model configured/);
   settings.identities.alpha.model = {
     provider: 'scripted',
     modelId: 'fixture',
@@ -237,15 +266,15 @@ test('chat rejects absent, malformed, and unknown model defaults without admitti
   };
   writeFileSync(config, JSON.stringify(settings));
   const invalid = runAt(root, 'alpha', 'chat');
-  refused(invalid, /invalid identities.model/);
+  refused(invalid, /invalid model ref/);
   assert.doesNotMatch(invalid.stderr, /synthetic-secret/);
-  settings.identities.alpha.model = { provider: 'ollama', modelId: 'unknown' };
+  settings.identities.alpha.model = {
+    provider: 'ollama',
+    modelId: 'local/custom:tag',
+  };
   writeFileSync(config, JSON.stringify(settings));
-  refused(
-    runAt(root, 'alpha', 'session', 'new'),
-    /model not in pinned catalog/,
-  );
-  assert.deepEqual(ok(root, 'session', 'list'), []);
+  assert.match(ok(root, 'session', 'new').ref, /:alpha:/);
+  assert.equal(ok(root, 'session', 'list').length, 1);
 });
 
 test(
@@ -425,7 +454,10 @@ test(
     );
     const original = readFileSync(bundle);
     ok(target, 'init', '--empty');
-    const seedPath = join(identity(target), 'onboarding', 'state.json');
+    const seedPath = join(
+      target,
+      'system/hermitcrab-v2/alpha/onboarding/state.json',
+    );
     const seed = readFileSync(seedPath);
     const altered = join(paths, 'altered.json');
     const missing = join(paths, 'missing', 'archive.json');
@@ -461,7 +493,7 @@ test(
         runAt(target, 'alpha', 'archive', 'import', altered),
         /invalid fact provenance/,
       );
-      assert.deepEqual(readdirSync(identity(target)), ['onboarding']);
+      assert.deepEqual(readdirSync(identity(target)), []);
       assert.deepEqual(readFileSync(seedPath), seed);
       writeFileSync(fact(source), restore);
       rmSync(altered);
@@ -539,7 +571,7 @@ test(
       edit(value);
       writeFileSync(altered, JSON.stringify(value));
       refused(runAt(target, 'alpha', 'archive', 'import', altered), error);
-      assert.deepEqual(readdirSync(identity(target)), ['onboarding']);
+      assert.deepEqual(readdirSync(identity(target)), []);
       assert.deepEqual(readFileSync(seedPath), seed);
     }
     symlinkSync(bundle, join(paths, 'symlink'));
@@ -603,22 +635,28 @@ test(
     ok(source, 'forget', id);
     ok(source, 'archive', 'export', bundle);
     ok(target, 'init', '--empty');
-    const seedPath = join(identity(target), 'onboarding', 'state.json');
+    const seedPath = join(
+      target,
+      'system/hermitcrab-v2/alpha/onboarding/state.json',
+    );
     const seed = readFileSync(seedPath);
     const kill = await pause(t, target, 'archive-staged', [
       'archive',
       'import',
       bundle,
     ]);
-    assert.deepEqual(readdirSync(identity(target)), ['onboarding']);
+    assert.deepEqual(readdirSync(identity(target)), []);
     assert.deepEqual(readFileSync(seedPath), seed);
-    refused(runAt(target, 'alpha', 'session', 'list'), /already has a writer/);
+    refused(
+      runAt(target, 'alpha', 'save', 'facts', 'Concurrent', 'write'),
+      /already has a writer/,
+    );
     await kill();
     assert.deepEqual(ok(target, 'session', 'list'), []);
     assert.deepEqual(readFileSync(seedPath), seed);
     assert.equal(ok(target, 'archive', 'import', bundle).status, 'imported');
-    assert.equal(existsSync(seedPath), false);
-    assert.equal(ok(target, 'onboarding', 'status').status, 'completed');
+    assert.deepEqual(readFileSync(seedPath), seed);
+    assert.equal(ok(target, 'onboarding', 'status').status, 'active');
     assert.equal(ok(target, 'archive', 'import', bundle).status, 'unchanged');
     assert.deepEqual(manifest(target), manifest(source));
     refused(runAt(target, 'alpha', 'show', id), /fact not found/);
@@ -821,32 +859,7 @@ test(
       requests.push(request);
       assert.deepEqual(
         request.tools.map((tool) => tool.function.name),
-        [
-          'assistant_name',
-          'profile_manage',
-          'whats_left',
-          'memory_inspect',
-          'memory_recall',
-          'source_inspect',
-          'record_status',
-          'memory_save',
-          'memory_correct',
-          'store_list',
-          'store_read',
-          'list_items',
-          'follow_ups',
-          'store_save',
-          'list_add',
-          'list_check',
-          'list_uncheck',
-          'list_remove',
-          'store_correct',
-          'journal_append',
-          'reminder_list',
-          'reminder_change',
-          'reminder_reschedule',
-          'reminder_create',
-        ],
+        ['tool_search'],
       );
       const chunk = {
         id: 'fixture',

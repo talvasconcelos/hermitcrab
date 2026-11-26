@@ -6,19 +6,30 @@ import {
   readSync,
   realpathSync,
 } from 'node:fs';
-import { isAbsolute, dirname, relative, resolve, sep } from 'node:path';
+import { homedir } from 'node:os';
+import { isAbsolute, dirname, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
-  SimplePool,
   finalizeEvent,
+  generateSecretKey,
   getEventHash,
   getPublicKey,
   verifyEvent,
   type Event,
 } from 'nostr-tools';
+import { AbstractSimplePool } from 'nostr-tools/abstract-pool';
 import { unwrapEvent, wrapEvent } from 'nostr-tools/nip17';
 import { decode } from 'nostr-tools/nip19';
-import { object, refuse } from './workspace.js';
+import { encrypt, getConversationKey } from 'nostr-tools/nip44';
+import { createRumor, createSeal } from 'nostr-tools/nip59';
+import {
+  folder,
+  object,
+  publish,
+  refuse,
+  stat,
+  type Workspace,
+} from './workspace.js';
 import type { Channel, ChannelIO } from './channel.js';
 
 export type TelegramConfig = { botId: string; replyToMessage?: boolean };
@@ -165,6 +176,17 @@ export async function telegram(
         }
       }
     },
+    async typing(chat, authorize, stop) {
+      while (!signal.aborted && !stop.aborted && authorize()) {
+        await call(
+          'sendChatAction',
+          { chat_id: chat, action: 'typing' },
+          4000,
+          stop,
+        );
+        await sleep(4000, undefined, { signal: stop }).catch(() => {});
+      }
+    },
     async send(chat, text, authorize, message, stop = signal) {
       let start = 0;
       let sent = false;
@@ -205,22 +227,66 @@ export async function telegram(
   };
 }
 
-export function nostrKey(root: string, path: string | undefined) {
-  const guidance =
-    'set HERMITCRAB_NOSTR_KEY_FILE to an absolute private key file';
-  if (!path || !isAbsolute(path) || resolve(path) !== path) refuse(guidance);
+const keyGuidance =
+  'Nostr key unavailable; run setup --nostr or set HERMITCRAB_NOSTR_KEY_FILE to an absolute private key file';
+
+function keyPathOutside(root: string, path: string | undefined) {
+  if (!path || !isAbsolute(path) || resolve(path) !== path) refuse(keyGuidance);
   const rel = relative(root, path);
   if (rel !== '..' && !rel.startsWith('..' + sep))
     refuse('Nostr key must be outside the workspace');
+  return path;
+}
+
+export function nostrKeyPath(ws: Workspace) {
+  return (
+    process.env.HERMITCRAB_NOSTR_KEY_FILE ??
+    join(
+      realpathSync(homedir()),
+      '.hermitcrab-v2-nostr',
+      ws.binding.workspace + '.key',
+    )
+  );
+}
+
+export function provisionNostrKey(ws: Workspace, expected?: string) {
+  const path = keyPathOutside(ws.root, nostrKeyPath(ws));
+  if (!expected && process.env.HERMITCRAB_NOSTR_KEY_FILE === undefined) {
+    const dir = folder(dirname(path), true);
+    const info = stat(dir)!;
+    if (info.uid !== process.getuid?.() || (info.mode & 0o777) !== 0o700)
+      refuse('Nostr key directory must be owner-only (0700)');
+    if (!stat(path)) {
+      const key = generateSecretKey();
+      try {
+        publish(path, Buffer.from(key).toString('hex') + '\n', true);
+      } finally {
+        key.fill(0);
+      }
+    }
+  }
+  const key = nostrKey(ws.root, path);
+  try {
+    const account = getPublicKey(key);
+    if (expected && account !== expected)
+      refuse('Nostr key does not match the configured account');
+    return account;
+  } finally {
+    key.fill(0);
+  }
+}
+
+export function nostrKey(root: string, input: string | undefined) {
+  const path = keyPathOutside(root, input);
   let fd;
   try {
-    if (realpathSync(dirname(path)) !== dirname(path)) refuse(guidance);
+    if (realpathSync(dirname(path)) !== dirname(path)) refuse(keyGuidance);
     fd = openSync(
       path,
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
     );
   } catch {
-    return refuse(guidance);
+    return refuse(keyGuidance);
   }
   try {
     const file = fstatSync(fd);
@@ -254,10 +320,30 @@ export function nostrKey(root: string, path: string | undefined) {
 
 const day = 86400;
 const secondsNow = () => Math.floor(Date.now() / 1000);
+
+class RelayWebSocket extends WebSocket {
+  private closing = false;
+
+  override close(code?: number, reason?: string) {
+    // Node 22 can synchronously re-emit error when nostr-tools closes a failed connection.
+    if (this.closing) return;
+    this.closing = true;
+    try {
+      super.close(code, reason);
+    } finally {
+      this.closing = false;
+    }
+  }
+}
 export function nostr(
   config: NostrConfig,
   key: Uint8Array,
-  pool = new SimplePool({ enableReconnect: false }),
+  pool = new AbstractSimplePool({
+    verifyEvent,
+    websocketImplementation: RelayWebSocket,
+    maxWaitForConnection: 3000,
+    enableReconnect: false,
+  }),
 ): Channel {
   const account = getPublicKey(key);
   if (account !== config.pubkey)
@@ -285,7 +371,7 @@ export function nostr(
     );
     return results.some((result) => result.status === 'fulfilled');
   };
-  const query = (filter: Parameters<SimplePool['querySync']>[1]) =>
+  const query = (filter: Parameters<AbstractSimplePool['querySync']>[1]) =>
     pool.querySync(relays, filter, { maxWait: 4000 });
   async function catchUp(
     io: ChannelIO,
@@ -552,6 +638,58 @@ export function nostr(
         ),
       );
       if (fault) throw fault;
+    },
+    async typing(chat, authorize, stop) {
+      if (stop.aborted || !pubkey(chat) || !authorize()) return;
+      const discovery = (
+        await query({ kinds: [10050], authors: [chat], limit: 1 })
+      )
+        .filter(
+          (event) =>
+            event.kind === 10050 && event.pubkey === chat && verifyEvent(event),
+        )
+        .sort(
+          (a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id),
+        )[0];
+      const preferred = discovery ? [...new Set(list(discovery.tags))] : [];
+      while (!stop.aborted && authorize()) {
+        const now = secondsNow();
+        const rumor = createRumor(
+          {
+            kind: 14,
+            content: 'Working...',
+            created_at: now,
+            tags: [
+              ['p', chat],
+              ['expiration', String(now + 10)],
+            ],
+          },
+          key,
+        );
+        const seal = createSeal(rumor, key, chat);
+        const ephemeral = generateSecretKey();
+        let wrap: Event;
+        try {
+          // nostr-tools' createWrap only supports 1059. NIP-59 section 4
+          // uses the same NIP-44 envelope with the ephemeral kind 21059.
+          wrap = finalizeEvent(
+            {
+              kind: 21059,
+              content: encrypt(
+                JSON.stringify(seal),
+                getConversationKey(ephemeral, chat),
+              ),
+              created_at: now - Math.floor(Math.random() * 2 * day),
+              tags: [['p', chat]],
+            },
+            ephemeral,
+          );
+        } finally {
+          ephemeral.fill(0);
+        }
+        await publish(preferred.length ? preferred : relays, wrap, stop);
+        await sleep(4000, undefined, { signal: stop }).catch(() => {});
+      }
     },
     async send(chat, text, authorize, message, stop) {
       if (stop?.aborted || !pubkey(chat) || !authorize()) return 'failed';

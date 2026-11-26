@@ -49,7 +49,8 @@ const memory = (root, identity = 'alpha') =>
   join(root, 'identities', identity, 'memory');
 const fact = (root, name = 'tea.md', identity = 'alpha') =>
   join(memory(root, identity), 'facts', name);
-const versions = (root) => join(memory(root), 'versions', id);
+const versions = (root) =>
+  join(root, system, 'alpha', 'memory', 'versions', id);
 const env = {
   ...process.env,
   OPENROUTER_API_KEY: '',
@@ -203,7 +204,10 @@ for (const change of [
           .replace(/ALPHA_PRIVATE prefers black tea[^\n]*\n/, body),
       ),
     );
-    assert.match(run(root, 'beta', ['list']).stderr, /already has a writer/);
+    assert.match(
+      run(root, 'beta', ['save', 'facts', 'Concurrent', 'write']).stderr,
+      /already has a writer/,
+    );
     await kill();
     const token = tokenFor(root, boundary.submissions[0]);
     if (change === 'owner-edit')
@@ -534,7 +538,9 @@ for (const change of ['edited', 'renamed', 'missing']) {
       );
       assert.deepEqual(manifest(root), before);
       assert.equal(
-        existsSync(join(memory(root), 'forgotten', `${id}.md`)),
+        existsSync(
+          join(root, system, 'alpha', 'memory', 'forgotten', `${id}.md`),
+        ),
         false,
       );
       assert.equal(run(root, 'alpha', ['show', id]).status, 1);
@@ -680,46 +686,30 @@ test('Ollama inspect/correct uses only loopback with hosted consent disabled; re
       false,
     );
     assert.deepEqual(
-      request.tools.map((tool) => tool.function.name),
-      [
-        'assistant_name',
-        'profile_manage',
-        'whats_left',
-        'memory_inspect',
-        'memory_recall',
-        'source_inspect',
-        'record_status',
-        'memory_save',
-        'memory_correct',
-        'store_list',
-        'store_read',
-        'list_items',
-        'follow_ups',
-        'store_save',
-        'list_add',
-        'list_check',
-        'list_uncheck',
-        'list_remove',
-        'store_correct',
-        'journal_append',
-        'reminder_list',
-        'reminder_change',
-        'reminder_reschedule',
-        'reminder_create',
-      ],
+      request.tools.map((tool) => tool.function.name).sort(),
+      requests.length === 1
+        ? ['tool_search']
+        : ['memory_correct', 'memory_inspect', 'tool_search'],
     );
     const last = request.messages.at(-1);
     const inspected =
-      last.role === 'tool' ? JSON.parse(last.content) : undefined;
+      last.role === 'tool' && requests.length === 3
+        ? JSON.parse(last.content)
+        : undefined;
     const call =
       requests.length === 1
-        ? { name: 'memory_inspect', arguments: { id } }
+        ? {
+            name: 'tool_search',
+            arguments: { query: 'memory_inspect memory_correct', limit: 2 },
+          }
         : requests.length === 2
-          ? {
-              name: 'memory_correct',
-              arguments: { id, revision: inspected.revision, body },
-            }
-          : undefined;
+          ? { name: 'memory_inspect', arguments: { id } }
+          : requests.length === 3
+            ? {
+                name: 'memory_correct',
+                arguments: { id, revision: inspected.revision, body },
+              }
+            : undefined;
     const chunk = {
       id: `chatcmpl-fixture-${requests.length}`,
       object: 'chat.completion.chunk',
@@ -767,7 +757,7 @@ test('Ollama inspect/correct uses only loopback with hosted consent disabled; re
     await runtime.close();
   }
   assert.equal(result.status, 'done');
-  assert.equal(requests.length, 3);
+  assert.equal(requests.length, 4);
   assert.equal(result.corrections.length, 1);
   assert.equal(result.corrections[0].isError, false);
   assert.equal(
@@ -819,7 +809,7 @@ test('Ollama failure does not fall back to hosted inference; unregistered and cl
       options,
     );
     assert.equal(denied.status, 1);
-    assert.match(denied.stderr, /model not in pinned catalog/);
+    assert.match(denied.stderr, /model not in the .* catalog/);
     assert.doesNotMatch(denied.stderr, /NETWORK_ATTEMPT/);
   }
   const failed = run(
@@ -892,12 +882,12 @@ test('hosted policy denies before transport and revocation preserves the origina
   );
   deniedWithoutRequest(
     run(root, 'alpha', hostedTurn(), { testHost: true }),
-    /OPENROUTER_API_KEY required/,
+    /credentials missing; run provider login openrouter/,
   );
   setHosted(root, true, ['openai/not-a-model']);
   deniedWithoutRequest(
     run(root, 'alpha', hostedTurn('openai/not-a-model'), hosted),
-    /pinned catalog/,
+    /model not in the .* catalog/,
   );
   setHosted(root, true);
   const kill = await paused(t, root, 'fetch', hostedTurn(), hostedEnv);
@@ -950,6 +940,7 @@ test('scripted turn does not use hosted transport, even with a credential presen
 
 test('identity config errors name fields without echoing values or opening system state', (t) => {
   const root = fixture(t);
+  const before = readdirSync(join(root, system), { recursive: true });
   const file = join(root, config);
   const value = JSON.parse(readFileSync(file));
   value.identities.beta.active = false;
@@ -961,5 +952,8 @@ test('identity config errors name fields without echoing values or opening syste
   const error = run(root, 'alpha', ['list']);
   assert.match(error.stderr, /identities.hosted.enabled/);
   assert.doesNotMatch(error.stderr + error.stdout, /DUMMY_SECRET/);
-  assert.equal(existsSync(join(root, 'system')), false);
+  assert.deepEqual(
+    readdirSync(join(root, system), { recursive: true }),
+    before,
+  );
 });

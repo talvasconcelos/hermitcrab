@@ -1,37 +1,46 @@
-import type {
-  AssistantMessage,
-  Model,
-  ProviderStreams,
-  ToolCall,
+import {
+  getCurrentTools,
+  type ProviderStreams,
+  type ToolCall,
 } from '@earendil-works/pi-ai';
-import { createProvider } from '@earendil-works/pi-ai/models';
-import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
+import {
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxToolCall,
+  type FauxContentBlock,
+  type FauxResponseFactory,
+} from '@earendil-works/pi-ai/providers/faux';
 
 export const scriptedRef = { provider: 'scripted', modelId: 'fixture' };
 export function scriptedProvider() {
-  const model: Model<'scripted'> = {
+  const faux = fauxProvider({
     api: 'scripted',
-    id: scriptedRef.modelId,
-    name: 'HermitCrab fixture',
     provider: scriptedRef.provider,
-    type: 'chat',
-    baseUrl: '',
-    input: ['text'],
-    reasoning: false,
-    contextWindow: 32000,
-    maxTokens: 2048,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-  };
-  const stream: ProviderStreams['stream'] = (model, context) => {
-    const events = createAssistantMessageEventStream();
+    models: [
+      {
+        id: scriptedRef.modelId,
+        name: 'HermitCrab fixture',
+        input: ['text'],
+        contextWindow: 32000,
+        maxTokens: 2048,
+      },
+    ],
+    tokenSize: { min: 32, max: 32 },
+  });
+  const respond: FauxResponseFactory = (context) => {
     const start = context.messages.findLastIndex((m) => m.role === 'user');
     const input = context.messages[start];
-    const result = context.messages
+    const results = context.messages
       .slice(start + 1)
-      .findLast((m) => m.role === 'toolResult');
+      .filter((m) => m.role === 'toolResult');
+    let result = results.at(-1);
     let command: {
       id?: string;
       body?: string;
+      journal?: boolean;
+      cutoff?: 'text' | 'thinking';
+      rounds?: number;
+      write?: { path: string; content: string };
       call?: Omit<ToolCall, 'type' | 'id'>;
     } = {};
     try {
@@ -48,20 +57,33 @@ export function scriptedProvider() {
     } catch {
       /* Non-fixture prose has no side effects. */
     }
-    const call = (
-      name: string,
-      args: ToolCall['arguments'],
-      step: string,
-    ): ToolCall => ({
-      type: 'toolCall',
-      id: `fixture_${step}_${start}`,
-      name,
-      arguments: args,
-    });
-    let content: AssistantMessage['content'] = [
+    if (
+      result?.toolName === 'tool_search' &&
+      command.call?.name !== 'tool_search'
+    )
+      result = results.findLast((m) => m.toolName !== 'tool_search');
+    const call = (name: string, args: ToolCall['arguments'], step: string) =>
+      fauxToolCall(name, args, { id: `fixture_${step}_${start}` });
+    let content: FauxContentBlock[] = [
       { type: 'text', text: 'No fixture action requested.' },
     ];
-    if (!result && command.call)
+    if (typeof command.rounds === 'number' && command.rounds >= 0) {
+      if (results.length < command.rounds)
+        content = [call('whats_left', {}, `round${results.length}`)];
+      else if (command.write && !results.some((m) => m.toolName === 'write'))
+        content = [call('write', command.write, 'write')];
+      else
+        content = [
+          {
+            type: 'text',
+            text: command.write
+              ? `Finished after ${results.length} tool rounds and wrote ${command.write.path}.`
+              : `Finished after ${results.length} tool rounds.`,
+          },
+        ];
+    } else if (!result && command.journal === true)
+      content = [{ type: 'text', text: 'A quiet day of settled work.' }];
+    else if (!result && command.call)
       content = [call(command.call.name, command.call.arguments, 'direct')];
     else if (!result && typeof command.id === 'string')
       content = [call('memory_inspect', { id: command.id }, 'inspect')];
@@ -91,39 +113,39 @@ export function scriptedProvider() {
           },
         ];
     }
-    const response: AssistantMessage = {
-      role: 'assistant',
-      api: model.api,
-      provider: model.provider,
-      model: model.id,
-      content,
+    const pending = content.find((part) => part.type === 'toolCall');
+    const last = context.messages
+      .slice(start + 1)
+      .findLast((m) => m.role === 'toolResult');
+    const tools = getCurrentTools(context.messages);
+    if (
+      pending?.type === 'toolCall' &&
+      tools.some((tool) => tool.name === 'tool_search') &&
+      !tools.some((tool) => tool.name === pending.name) &&
+      !(last?.role === 'toolResult' && last.toolName === 'tool_search')
+    )
+      content = [
+        call('tool_search', { query: pending.name, limit: 1 }, 'search'),
+      ];
+    const cutOff =
+      (command.cutoff === 'text' || command.cutoff === 'thinking') &&
+      !content.some((c) => c.type === 'toolCall');
+    if (cutOff)
+      content =
+        command.cutoff === 'thinking'
+          ? [{ type: 'thinking', thinking: 'Fixture reasoning only.' }]
+          : [{ type: 'text', text: 'A fixture answer that ran out of room' }];
+    return fauxAssistantMessage(content, {
       stopReason: content.some((c) => c.type === 'toolCall')
         ? 'toolUse'
-        : 'stop',
-      timestamp: Date.now(),
-      usage: {
-        input: 0,
-        output: 0,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 0,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      },
-    };
-    events.push({
-      type: 'done',
-      reason: response.stopReason as 'stop' | 'toolUse',
-      message: response,
+        : cutOff
+          ? 'length'
+          : 'stop',
     });
-    events.end();
-    return events;
   };
-  return createProvider({
-    id: model.provider,
-    models: [model],
-    auth: {
-      apiKey: { name: 'Local fixture', resolve: async () => ({ auth: {} }) },
-    },
-    api: { stream, streamSimple: stream },
-  });
+  const stream: ProviderStreams['stream'] = (model, context, options) => {
+    faux.appendResponses([respond]);
+    return faux.provider.stream(model, context, options);
+  };
+  return { ...faux.provider, stream, streamSimple: stream };
 }

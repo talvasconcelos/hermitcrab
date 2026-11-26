@@ -21,11 +21,17 @@ import {
   defineDocFamily,
 } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools';
+import {
+  finalizeEvent,
+  generateSecretKey,
+  getEventHash,
+  getPublicKey,
+  verifyEvent,
+} from 'nostr-tools';
 import { SimplePool, useWebSocketImplementation } from 'nostr-tools/pool';
 import { unwrapEvent, wrapEvent } from 'nostr-tools/nip17';
 import { createRumor, createSeal, createWrap } from 'nostr-tools/nip59';
-import { encrypt, getConversationKey } from 'nostr-tools/nip44';
+import { decrypt, encrypt, getConversationKey } from 'nostr-tools/nip44';
 import { channelReceipts, gatewayConfig, runGateway } from '../dist/channel.js';
 import { nostr, nostrKey, telegram } from '../dist/channel-transport.js';
 import { lockWorkspace, Refusal, sha, Workspace } from '../dist/workspace.js';
@@ -152,6 +158,69 @@ test('deny unbound, duplicate and non-owner routes; authorized chat is durable a
     /BETA_GATEWAY_CANARY/,
   );
   assert.ok(!readdirSync(ws.system).includes('beta'));
+});
+
+test('a cut-off DM answer is delivered as an incomplete reply exactly once', async (t) => {
+  const { ws } = workspace(t);
+  const partial = 'A fixture answer that ran out of room';
+  const cut = {
+    ...event,
+    message: '11',
+    text: JSON.stringify({ cutoff: 'text' }),
+  };
+  assert.deepEqual(await host(ws, [cut]), [
+    [
+      '123',
+      `${partial}\n\nThis answer is incomplete: the model reached its output limit before finishing.`,
+    ],
+  ]);
+  assert.deepEqual(
+    channelReceipts(ws).map(({ status }) => status),
+    ['delivered'],
+  );
+  // The admitted event is answered once; a repeat is not answered again.
+  assert.deepEqual(await host(ws, [cut]), []);
+  assert.deepEqual(
+    channelReceipts(ws).map(({ status }) => status),
+    ['delivered'],
+  );
+  assert.deepEqual(
+    await host(ws, [
+      {
+        ...event,
+        message: '12',
+        text: JSON.stringify({ cutoff: 'thinking' }),
+      },
+    ]),
+    [
+      [
+        '123',
+        'The model reached its output limit while reasoning and wrote no answer. Ask again with a narrower request.',
+      ],
+    ],
+  );
+  // A receipt reports the send, not the quality of the answer it carried.
+  const [[, undelivered]] = await host(
+    ws,
+    [
+      {
+        ...event,
+        message: '13',
+        text: JSON.stringify({ cutoff: 'text' }),
+      },
+    ],
+    { write: () => 'failed' },
+  );
+  assert.equal(
+    undelivered,
+    `${partial}\n\nThis answer is incomplete: the model reached its output limit before finishing.`,
+  );
+  assert.deepEqual(
+    channelReceipts(ws)
+      .map(({ status }) => status)
+      .sort(),
+    ['delivered', 'delivered', 'failed'],
+  );
 });
 
 test('missing Pi conversations repair both persisted gateway mappings', async (t) => {
@@ -709,6 +778,114 @@ test('Telegram validates its bot, sorts and deduplicates update IDs, and splits 
   assert.equal(sent.length, 3);
 });
 
+test('Telegram typing refreshes only while authorized and stops on abort without affecting delivery', async () => {
+  const controller = new AbortController();
+  let allowed = true;
+  const actions = [];
+  const adapter = await telegram(
+    { botId: '900' },
+    '900:' + 'x'.repeat(32),
+    controller.signal,
+    async (url, init) => {
+      const body = JSON.parse(init.body);
+      if (url.endsWith('/getMe'))
+        return Response.json({ ok: true, result: { id: 900, is_bot: true } });
+      assert.ok(url.endsWith('/sendChatAction'));
+      actions.push(body);
+      if (actions.length === 2) allowed = false;
+      return Response.json({ ok: true, result: true });
+    },
+  );
+  // An unbound route must never produce visible activity.
+  await adapter.typing('321', () => false, controller.signal);
+  assert.equal(actions.length, 0);
+  const working = adapter.typing('123', () => allowed, controller.signal);
+  while (actions.length < 2)
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  controller.abort();
+  await working;
+  assert.deepEqual(actions, [
+    { chat_id: '123', action: 'typing' },
+    { chat_id: '123', action: 'typing' },
+  ]);
+  await adapter.typing('123', () => true, controller.signal);
+  assert.equal(actions.length, 2);
+  const revoked = new AbortController();
+  await adapter.typing('123', () => allowed, revoked.signal);
+  assert.equal(actions.length, 2);
+  const failed = new AbortController();
+  const unavailable = await telegram(
+    { botId: '900' },
+    '900:' + 'x'.repeat(32),
+    new AbortController().signal,
+    async (url) => {
+      if (url.endsWith('/getMe'))
+        return Response.json({ ok: true, result: { id: 900, is_bot: true } });
+      failed.abort();
+      throw new Error('synthetic network failure');
+    },
+  );
+  await unavailable.typing('123', () => true, failed.signal);
+});
+
+test('Nostr working status is encrypted ephemeral kind 21059, authorized and never a durable DM', async () => {
+  const key = generateSecretKey();
+  const userKey = generateSecretKey();
+  const sender = getPublicKey(userKey);
+  const account = getPublicKey(key);
+  const relay = 'wss://fixture.invalid/';
+  const stop = new AbortController();
+  const published = [];
+  const adapter = nostr({ pubkey: account, relays: [relay] }, key, {
+    async querySync(urls, filter) {
+      assert.deepEqual(urls, [relay]);
+      assert.deepEqual(filter, { kinds: [10050], authors: [sender], limit: 1 });
+      return [];
+    },
+    publish(urls, event) {
+      assert.deepEqual(urls, [relay]);
+      published.push(event);
+      stop.abort();
+      return [Promise.resolve()];
+    },
+    destroy() {},
+  });
+  try {
+    await adapter.typing(sender, () => false, stop.signal);
+    assert.equal(published.length, 0);
+    await adapter.typing(sender, () => true, stop.signal);
+    assert.equal(published.length, 1);
+    const [wrap] = published;
+    assert.equal(wrap.kind, 21059);
+    assert.ok(verifyEvent(wrap));
+    assert.notEqual(wrap.pubkey, account);
+    assert.deepEqual(wrap.tags, [['p', sender]]);
+    assert.ok(!wrap.content.includes('Working'));
+    const seal = JSON.parse(
+      decrypt(wrap.content, getConversationKey(userKey, wrap.pubkey)),
+    );
+    assert.equal(seal.kind, 13);
+    assert.equal(seal.pubkey, account);
+    assert.ok(verifyEvent(seal));
+    const rumor = JSON.parse(
+      decrypt(seal.content, getConversationKey(userKey, account)),
+    );
+    assert.equal(rumor.id, getEventHash(rumor));
+    assert.equal(rumor.content, 'Working...');
+    assert.equal(rumor.pubkey, account);
+    assert.equal(rumor.kind, 14);
+    assert.deepEqual(rumor.tags, [
+      ['p', sender],
+      ['expiration', String(rumor.created_at + 10)],
+    ]);
+    await adapter.typing(sender, () => true, stop.signal);
+    assert.equal(published.length, 1);
+  } finally {
+    adapter.close();
+    userKey.fill(0);
+  }
+});
+
 test('NIP-17 admits randomized wraps using the verified rumor ID and never connects to unlisted relays', async (t) => {
   const { ws } = workspace(t);
   const key = generateSecretKey();
@@ -796,6 +973,7 @@ test('NIP-17 admits randomized wraps using the verified rumor ID and never conne
     },
     publish(urls, event) {
       assert.deepEqual(urls, [relay]);
+      if (event.kind === 21059) return [Promise.resolve('ok')];
       const rumor = unwrapEvent(event, alice);
       published.push(rumor.content);
       threaded.push(rumor.tags.find(([name]) => name === 'e'));

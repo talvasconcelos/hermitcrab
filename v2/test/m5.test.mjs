@@ -56,6 +56,10 @@ const run = (root, slug, args, options = {}) =>
     ],
     { encoding: 'utf8', timeout: 20_000, env: { ...env, ...options.env } },
   );
+const left = (root, slug = 'alpha') => {
+  const view = ok(root, slug, ['whats-left']);
+  return [...view.tasks, ...view.goals];
+};
 const ok = (root, slug, args, options) => {
   const result = run(root, slug, args, options);
   assert.equal(result.status, 0, result.stderr);
@@ -76,7 +80,7 @@ const audit = (root) =>
     .split('\n')
     .map((line) => JSON.parse(line));
 const versions = (root, store, id) =>
-  join(identity(root), store, 'versions', id);
+  join(root, 'system/hermitcrab-v2/alpha/store-versions', store, id);
 
 function mockProvider(path) {
   globalThis.fetch = async (url, options) => {
@@ -84,7 +88,12 @@ function mockProvider(path) {
     const request = JSON.parse(options.body);
     appendFileSync(path, JSON.stringify(request) + '\n');
     const user = request.messages.findLast(({ role }) => role === 'user');
-    const results = request.messages.filter(({ role }) => role === 'tool');
+    const results = request.messages.filter(
+      ({ role }, index) =>
+        role === 'tool' &&
+        request.messages[index - 1]?.tool_calls?.[0]?.function.name !==
+          'tool_search',
+    );
     const tick = user.content.includes('mark eggs');
     const remove = user.content === 'remove only milk';
     const calls = [];
@@ -111,6 +120,23 @@ function mockProvider(path) {
       calls.push({
         name: 'list_add',
         args: { list: 'Groceries', items: ['milk', 'eggs', 'bread'] },
+      });
+    if (
+      calls.some(
+        ({ name }) =>
+          !request.tools.some(({ function: tool }) => tool.name === name),
+      )
+    )
+      calls.splice(0, calls.length, {
+        name: 'tool_search',
+        args: {
+          query: remove
+            ? 'list_remove'
+            : tick
+              ? 'list_items list_check'
+              : 'store_save list_add',
+          limit: remove ? 1 : 2,
+        },
       });
     const answer = remove
       ? 'Check the list before trying again.'
@@ -423,11 +449,12 @@ if (process.argv[2] === '--m5-child') {
       ['whats-left'],
     ]) {
       const result = ok(root, 'alpha', args);
-      assert.equal(
-        (Array.isArray(result) ? result.find((row) => row.id === id) : result)
-          ?.status,
-        'open',
-      );
+      const row = Array.isArray(result)
+        ? result.find((item) => item.id === id)
+        : result.tasks
+          ? result.tasks.find((item) => item.id === id)
+          : result;
+      assert.equal(row?.status, 'open');
     }
     assert.equal(
       ok(root, 'alpha', ['status', id, 'in_progress']).status,
@@ -446,7 +473,7 @@ if (process.argv[2] === '--m5-child') {
     );
     assert.equal(ok(root, 'alpha', ['status', id, 'done']).status, 'corrected');
     assert.equal(ok(root, 'alpha', ['show', id]).status, 'done');
-    assert.ok(!ok(root, 'alpha', ['whats-left']).some((row) => row.id === id));
+    assert.ok(!left(root).some((row) => row.id === id));
   });
 
   test('status editing preserves quoted keys, comments, YAML layout and body bytes', () => {
@@ -504,7 +531,7 @@ if (process.argv[2] === '--m5-child') {
     assert.match(updated, /^custom: keep-me$/mu);
     assert.equal(record(Buffer.from(updated)).body, body);
     assert.equal(ok(root, 'alpha', ['show', id]).status, 'in_progress');
-    assert.equal(ok(root, 'alpha', ['whats-left']).length, 1);
+    assert.equal(left(root).length, 1);
     assert.equal(ok(root, 'alpha', ['list', 'tasks'])[0].status, 'in_progress');
 
     refused(root, 'alpha', ['status', id, 'shipped'], /invalid status/);
@@ -517,7 +544,7 @@ if (process.argv[2] === '--m5-child') {
     assert.deepEqual(readdirSync(join(identity(root), 'memory', 'tasks')), [
       'ship-v2.md',
     ]);
-    assert.deepEqual(ok(root, 'alpha', ['whats-left']), []);
+    assert.deepEqual(left(root), []);
     const done = ok(root, 'alpha', ['show', id]);
     assert.equal(done.status, 'done');
     assert.match(done.frontmatter, /custom: keep-me/u);
@@ -533,7 +560,7 @@ if (process.argv[2] === '--m5-child') {
       ok(root, 'alpha', ['status', id, 'deferred']).status,
       'corrected',
     );
-    assert.deepEqual(ok(root, 'alpha', ['whats-left']), []);
+    assert.deepEqual(left(root), []);
     assert.equal(ok(root, 'alpha', ['list', 'tasks'])[0].status, 'deferred');
 
     const goal = ok(root, 'alpha', [
@@ -571,12 +598,12 @@ if (process.argv[2] === '--m5-child') {
     const fact = ok(root, 'alpha', ['save', 'facts', 'Tea', 'Black tea.']);
     refused(root, 'alpha', ['status', fact.id, 'open'], /no lifecycle status/);
     const task = ok(root, 'alpha', ['save', 'tasks', 'Alpha only', 'Private.']);
-    assert.deepEqual(ok(root, 'beta', ['whats-left']), []);
+    assert.deepEqual(left(root, 'beta'), []);
     refused(root, 'beta', ['status', task.id, 'done'], /fact not found/);
     refused(root, 'beta', ['show', task.id], /fact not found/);
     const own = ok(root, 'beta', ['save', 'tasks', 'Beta only', 'Private.']);
     assert.deepEqual(
-      ok(root, 'beta', ['whats-left']).map((row) => row.id),
+      left(root, 'beta').map((row) => row.id),
       [own.id],
     );
   });
@@ -719,38 +746,15 @@ if (process.argv[2] === '--m5-child') {
       .trim()
       .split('\n')
       .map((line) => JSON.parse(line));
-    assert.equal(requests.length, 6);
+    assert.equal(requests.length, 8);
     assert.deepEqual(
       requests[0].tools.map((tool) => tool.function.name),
-      [
-        'assistant_name',
-        'profile_manage',
-        'whats_left',
-        'memory_inspect',
-        'memory_recall',
-        'source_inspect',
-        'record_status',
-        'memory_save',
-        'memory_correct',
-        'store_list',
-        'store_read',
-        'list_items',
-        'follow_ups',
-        'store_save',
-        'list_add',
-        'list_check',
-        'list_uncheck',
-        'list_remove',
-        'store_correct',
-        'journal_append',
-        'reminder_list',
-        'reminder_change',
-        'reminder_reschedule',
-        'reminder_create',
-      ],
+      ['tool_search'],
     );
     assert.equal(
-      statSync(join(identity(root), 'lists', 'versions')).isDirectory(),
+      statSync(
+        join(root, 'system/hermitcrab-v2/alpha/store-versions/lists'),
+      ).isDirectory(),
       true,
     );
   });

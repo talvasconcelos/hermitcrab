@@ -3,6 +3,7 @@ import {
   AssistantEntry,
   ResetEntry,
   UserEntry,
+  type Conversation,
   type ConversationId,
   type Cursor,
   type Harness,
@@ -23,6 +24,7 @@ export const historyBytes = 8 * 1024 * 1024;
 const maxEntries = 20_000;
 const maxScannedEntries = 100_000;
 const maxSessions = 500;
+const maxSearchQuery = 256;
 const slug = /^[a-z][a-z0-9_]{0,31}$/;
 const piId = (id: string) =>
   /^[1-9][0-9]{0,15}$/.test(id) && Number.isSafeInteger(Number(id));
@@ -127,9 +129,21 @@ async function* pages<T>(fetch: (cursor?: Cursor) => Promise<Page<T, Cursor>>) {
   } while (cursor);
 }
 
+export async function latestReset(conversation: Conversation) {
+  let scanned = 0;
+  for await (const entry of pages((cursor) =>
+    conversation.entries({ order: 'descending' }, 100, cursor, ctx),
+  )) {
+    if (ResetEntry.is(entry)) return entry.id;
+    if (++scanned >= maxScannedEntries)
+      refuse('session view exceeds raw entry scan limit');
+  }
+  return 0;
+}
+
 export async function histories(ws: Workspace, harness?: Harness) {
   ws.authorize();
-  const raw = boundedBytes(join(ws.identityRoot, historyFile), historyBytes);
+  const raw = boundedBytes(join(ws.state, historyFile), historyBytes);
   const archived = raw ? decodeHistory(raw, ws.identity) : [];
   const all = new Map(
     archived.map((row) => [row.ref, { ...row, live: false }]),
@@ -144,9 +158,9 @@ export async function histories(ws: Workspace, harness?: Harness) {
   for await (const row of pages((cursor) =>
     harness.commit((tx) => tx.scanConversations({}, 100, cursor), ctx),
   )) {
-    // The owner CLI does not create forks or expose Pi-internal task-owned conversations.
-    if (row.owner || row.parent)
-      refuse('unsupported Pi conversation ownership');
+    // Task-owned assistant work is not part of the owner transcript.
+    if (row.owner) continue;
+    if (row.parent) refuse('unsupported Pi conversation fork');
     const conv = await harness.conversation(row.id, ctx);
     if (!conv) refuse('session disappeared during read');
     const ref = scopeOf(ws) + row.id;
@@ -198,7 +212,7 @@ export async function sessionView(
   action: 'list' | 'search' | 'show' | 'export',
   arg?: string,
 ) {
-  if (action === 'search' && (!arg?.trim() || arg.length > 256))
+  if (action === 'search' && (!arg?.trim() || arg.length > maxSearchQuery))
     refuse('invalid session search query');
   const rows = await histories(ws, harness);
   if (action === 'list')
@@ -230,6 +244,67 @@ export async function sessionView(
   const match = row.entries.find((e) => e.id === entry);
   if (!match) refuse('entry not found');
   return { ...match, ref: arg, live: row.live };
+}
+
+export async function searchTranscript(
+  ws: Workspace,
+  harness: Harness,
+  args: { query?: string; recent?: boolean; max_results?: number },
+  before: number,
+  allows: (text: string, source: string) => boolean,
+) {
+  const needle = (args.query ?? '').trim().replace(/\s+/gu, ' ').toLowerCase();
+  const limit = args.max_results ?? 3;
+  if ((!args.recent && !needle) || (args.query?.length ?? 0) > maxSearchQuery)
+    refuse('provide a session search query or recent=true');
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10)
+    refuse('invalid session search result limit');
+
+  const rows = await histories(ws, harness);
+  return rows
+    .map(({ ref, live, entries }) => {
+      const excerpts: {
+        id: number;
+        ref: string;
+        role: 'user' | 'assistant';
+        text: string;
+      }[] = [];
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const entry = entries[i];
+        if (live && entry.id >= before) continue;
+        if (entry.kind === 'reset') {
+          if (args.recent) break;
+          continue;
+        }
+        const display = entry.text.trim().replace(/\s+/gu, ' ');
+        const match = args.recent ? 0 : display.toLowerCase().indexOf(needle);
+        const source = `${ref}:${entry.id}`;
+        if (match < 0 || !allows(entry.text, `pi:${source}`)) continue;
+        const start = Math.max(0, match - 80);
+        const excerpt = display
+          .slice(start, start + (args.recent ? 220 : 400))
+          .replace(/^[\udc00-\udfff]|[\ud800-\udbff]$/gu, '');
+        excerpts.push({
+          id: entry.id,
+          ref: source,
+          role: entry.kind,
+          text: excerpt,
+        });
+        if (excerpts.length === (args.recent ? 6 : 2)) break;
+      }
+      return { ref, live, excerpts };
+    })
+    .filter(({ excerpts }) => excerpts.length)
+    .sort(
+      (a, b) =>
+        Number(b.live) - Number(a.live) || b.excerpts[0].id - a.excerpts[0].id,
+    )
+    .slice(0, limit)
+    .map(({ ref, live, excerpts }) => ({
+      ref,
+      live,
+      excerpts: excerpts.map(({ ref, role, text }) => ({ ref, role, text })),
+    }));
 }
 
 // Resolve one admitted record source through the owner session resolver. The

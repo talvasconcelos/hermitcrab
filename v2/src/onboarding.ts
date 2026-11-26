@@ -6,16 +6,20 @@ import {
   readSync,
   readdirSync,
   renameSync,
-  rmdirSync,
   unlinkSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { MemoryStore } from './memory/store.js';
+import { record, withSource } from './records.js';
+import { allow } from './policy.js';
+import { directUserText } from './pi/provenance.js';
 import {
   boundedBytes,
   folder,
   object,
   publish,
   refuse,
+  Refusal,
   sha,
   stat,
   type Workspace,
@@ -43,9 +47,15 @@ type State = {
 };
 type ChatText = { role: 'user' | 'assistant'; text: string };
 const section = '## Onboarding Insights';
+// One admission rule for onboarding and reflection: an always-loaded profile
+// holds only explicit cross-topic defaults, never contextual facts.
+export const profileAdmission =
+  'Admit an insight to a profile only under this rule: it must be an explicit cross-topic default — a standing preference about how the assistant should reply or what applies across topics, stated by the user in their own words. Contextual or topic-specific claims (for example recipe units, one project, one document, or the current request) are not profile insights; they stay in retrievable memory. USER.md receives only those cross-topic defaults. IDENTITY.md receives only the assistant\'s chosen name, role, or standing persona that the user explicitly set. Mark every insight with "scope":"cross-topic" or "scope":"contextual"; a contextual entry is refused.';
 const normalize = (text: string) =>
   text.normalize('NFKC').replace(/\s+/gu, ' ').trim();
 const key = (text: string) => normalize(text).toLowerCase();
+const preferenceSource = / <!-- memory:([a-f0-9-]{36}) -->$/u;
+const displayLine = (line: string) => line.replace(preferenceSource, '');
 const printable = (text: string) => !/[\p{C}\p{Zl}\p{Zp}]/u.test(text);
 const count = (n: unknown, min: number, max: number): n is number =>
   typeof n === 'number' && Number.isSafeInteger(n) && n >= min && n <= max;
@@ -70,31 +80,6 @@ export function initOnboarding(root: string, now: number) {
     JSON.stringify(fresh(new Date(now).toISOString())),
     true,
   );
-}
-
-// Native archives replace a genuinely empty root. Only init's untouched seed
-// (not paused, resumed, used, or audited state) may be discarded for an import.
-export function pristineOnboarding(root: string) {
-  const dir = join(root, 'onboarding');
-  if (readdirSync(folder(dir)).join() !== 'state.json') return;
-  const path = join(dir, 'state.json');
-  const raw = boundedBytes(path, stateLimit);
-  if (!raw) return;
-  try {
-    const state = JSON.parse(raw.toString());
-    if (
-      !timestamp(state.started_at) ||
-      raw.toString() !== JSON.stringify(fresh(state.started_at))
-    )
-      return;
-  } catch {
-    return;
-  }
-  return () => {
-    unlinkSync(path);
-    rmdirSync(dir);
-    return () => publish(join(folder(dir, true), 'state.json'), raw, true);
-  };
 }
 
 export function clipLines(value: string, cap: number, keepPrefix = false) {
@@ -187,6 +172,7 @@ export class Onboarding {
   constructor(
     private readonly ws: Workspace,
     private readonly clock: () => number,
+    private readonly boundary?: (step: string) => void,
   ) {}
 
   private now() {
@@ -194,7 +180,7 @@ export class Onboarding {
   }
   private dir(create = false) {
     this.ws.authorize();
-    const dir = join(this.ws.identityRoot, 'onboarding');
+    const dir = join(this.ws.state, 'onboarding');
     return create || stat(dir) ? folder(dir, create) : undefined;
   }
 
@@ -361,13 +347,26 @@ export class Onboarding {
             (row.status === 'rejected' && row.line === undefined) ||
             (row.status === 'forgotten' &&
               typeof row.line === 'string' &&
-              bullet(row.line) === row.line &&
+              bullet(displayLine(row.line)) === displayLine(row.line) &&
               this.id(target, row.line) === id)
           ),
       )
     )
       refuse('invalid profile suppression ledger');
     return rows as Record<string, Removed>;
+  }
+
+  private visibleLine(line: string) {
+    const source = preferenceSource.exec(line)?.[1];
+    if (!source) return line;
+    try {
+      const fact = new MemoryStore(this.ws).show(source);
+      if (fact.category === 'facts' && bullet(fact.body) === displayLine(line))
+        return displayLine(line);
+    } catch (error) {
+      if (!(error instanceof Refusal)) throw error;
+    }
+    return undefined;
   }
 
   // Only the bounded prefix is read for prompt composition; never load the rest
@@ -423,10 +422,12 @@ export class Onboarding {
       const removed = this.removed(target);
       return text
         .split(/\r?\n/u)
-        .filter(
-          (line) =>
-            printable(line) && !Object.hasOwn(removed, this.id(target, line)),
-        )
+        .flatMap((line) => {
+          if (!printable(line) || Object.hasOwn(removed, this.id(target, line)))
+            return [];
+          const visible = this.visibleLine(line);
+          return visible === undefined ? [] : [visible];
+        })
         .join('\n')
         .trim();
     } catch {
@@ -441,7 +442,7 @@ export class Onboarding {
         this.ws.binding.workspace,
         this.ws.identity,
         target,
-        key(line),
+        key(displayLine(line)),
       ]),
     );
   }
@@ -454,22 +455,112 @@ export class Onboarding {
     };
   }
 
+  async recover(target: Target) {
+    this.ws.authorize();
+    const path = join(this.dir(true)!, `${target}.unresolved`);
+    const raw = boundedBytes(path, profileLimit * 5);
+    if (!raw) return;
+    allow(this.ws, 'memory:write');
+    const intent = JSON.parse(raw.toString());
+    if (
+      !object(intent) ||
+      intent.kind !== 'profile-source' ||
+      JSON.stringify(intent.binding) !== JSON.stringify(this.ws.binding) ||
+      intent.target !== target ||
+      typeof intent.next !== 'string' ||
+      !(intent.before === null || typeof intent.before === 'string') ||
+      typeof intent.ledgerBefore !== 'string' ||
+      typeof intent.ledgerAfter !== 'string' ||
+      !object(intent.source) ||
+      typeof intent.source.id !== 'string' ||
+      typeof intent.source.before !== 'string' ||
+      typeof intent.source.after !== 'string' ||
+      typeof intent.source.body !== 'string' ||
+      !['correct', 'forget', 'reject', 'restore'].includes(
+        String(intent.source.action),
+      )
+    )
+      refuse('unresolved profile transition requires owner review');
+    const current = this.read(target);
+    const ledger = JSON.stringify(this.removed(target));
+    const before = intent.before;
+    if (
+      (current.text !== (before ?? '') && current.text !== intent.next) ||
+      (ledger !== intent.ledgerBefore && ledger !== intent.ledgerAfter)
+    )
+      refuse('profile transition conflicts with owner edits');
+    const source = intent.source;
+    const store = new MemoryStore(
+      this.ws,
+      async (step) => {
+        this.boundary?.('memory-' + step);
+      },
+      { target, checksum: sha(raw) },
+    );
+    const state = store.profileSource(source.id as string);
+    if (state.revision !== source.before && state.revision !== source.after)
+      refuse('profile transition conflicts with source edits');
+    if (source.action === 'correct') {
+      const result = await store.correct(
+        source.id as string,
+        source.before as string,
+        source.body as string,
+        'profile:' + sha(raw),
+        typeof source.reference === 'string' ? source.reference : undefined,
+      );
+      if (result.status === 'unresolved')
+        refuse('unresolved profile source correction');
+    } else if (source.action === 'restore') {
+      if (state.suppressed) await store.restore(source.id as string);
+    } else {
+      await store.forget(source.id as string);
+    }
+    this.boundary?.('profile-source');
+    // Recheck after every awaited source operation; never overwrite an owner edit.
+    if (
+      this.read(target).text !== current.text ||
+      JSON.stringify(this.removed(target)) !== ledger
+    )
+      refuse('profile transition conflicts with owner edits');
+    const after = store.profileSource(source.id as string);
+    if (
+      after.revision !== source.after ||
+      after.suppressed !==
+        (source.action === 'forget' || source.action === 'reject')
+    )
+      refuse('unresolved profile source transition');
+    this.write(
+      target,
+      before === null ? undefined : Buffer.from(before as string),
+      intent.next as string,
+      () =>
+        publish(this.removalPath(target, true)!, intent.ledgerAfter as string),
+      sha(raw),
+    );
+  }
+
   private write(
     target: Target,
     raw: Buffer | undefined,
     next: string,
     changeLedger?: () => void,
+    transition?: string,
   ) {
     if (Buffer.byteLength(next) > profileLimit)
       refuse('profile exceeds size limit');
     const dir = this.dir(true)!;
     const pending = join(dir, `${target}.unresolved`);
-    if (stat(pending)) refuse('profile write requires owner review');
-    publish(
-      pending,
-      JSON.stringify({ before: raw ? sha(raw) : null, after: sha(next) }),
-      true,
-    );
+    if (transition) {
+      if (sha(boundedBytes(pending, profileLimit * 5) ?? '') !== transition)
+        refuse('profile transition changed');
+    } else {
+      if (stat(pending)) refuse('profile write requires owner review');
+      publish(
+        pending,
+        JSON.stringify({ before: raw ? sha(raw) : null, after: sha(next) }),
+        true,
+      );
+    }
     const versions = folder(
       join(folder(join(dir, 'versions'), true), target),
       true,
@@ -487,7 +578,9 @@ export class Onboarding {
         true,
       );
     changeLedger?.();
+    this.boundary?.('profile-ledger');
     publish(this.path(target), next);
+    this.boundary?.('profile-write');
     unlinkSync(pending);
   }
 
@@ -511,39 +604,72 @@ export class Onboarding {
     return { name: n, style: retainedStyle };
   }
 
-  profile(args: {
+  async profile(args: {
     target: string;
     action: string;
     id?: string;
     revision?: string;
     bullet?: string;
+    source?: string;
   }) {
     const target = targetOf(args.target);
+    await this.recover(target);
     const { raw, text } = this.read(target);
     const removed = this.removed(target);
     const revision = sha(JSON.stringify([sha(raw ?? ''), removed]));
     const items = managed(text).bullets;
     const visible = items
-      .map((line) => ({ id: this.id(target, line), bullet: line }))
-      .filter(({ id }) => !Object.hasOwn(removed, id));
+      .map((line) => ({
+        id: this.id(target, line),
+        line,
+        bullet: this.visibleLine(line),
+      }))
+      .filter(
+        ({ id, bullet }) => bullet !== undefined && !Object.hasOwn(removed, id),
+      );
     if (args.action === 'inspect')
       return {
         target,
         revision,
-        items: visible,
+        items: visible.map(({ id, bullet }) => ({ id, bullet })),
         ...(target === 'IDENTITY.md' ? identityLabels(text) : {}),
         forgotten: Object.entries(removed)
           .filter(([, row]) => row.status === 'forgotten')
           .map(([id]) => id),
       };
-    if (args.revision !== revision) refuse('stale profile revision');
+    if (!args.revision)
+      refuse('missing profile revision; inspect this target first');
+    if (args.revision !== revision)
+      refuse('stale profile revision; inspect this target again');
     const id = args.id;
     if (!id || !digest.test(id)) refuse('profile insight not found');
     let next = items;
     const tombstone = removed[id];
+    const store = new MemoryStore(this.ws);
+    let sourceChange:
+      | {
+          id: string;
+          action: string;
+          before: string;
+          after: string;
+          body: string;
+          reference?: string;
+        }
+      | undefined;
     if (args.action === 'restore') {
       if (tombstone?.status !== 'forgotten' || !tombstone.line)
         refuse('profile insight not found');
+      const source = preferenceSource.exec(tombstone.line)?.[1];
+      if (source) {
+        const state = store.profileSource(source);
+        sourceChange = {
+          id: source,
+          action: args.action,
+          before: state.revision,
+          after: state.revision,
+          body: '',
+        };
+      }
       if (!items.includes(tombstone.line)) next = [...items, tombstone.line];
       delete removed[id];
     } else {
@@ -561,11 +687,50 @@ export class Onboarding {
       if (!['correct', 'reject', 'forget'].includes(args.action))
         refuse('unknown profile action');
       next = items.filter((line) => this.id(target, line) !== id);
-      if (replacement && !next.some((line) => key(line) === key(replacement)))
+      if (
+        replacement &&
+        !next.some(
+          (line) => this.id(target, line) === this.id(target, replacement),
+        )
+      )
         next.push(replacement);
+      const source = preferenceSource.exec(item.line)?.[1];
+      if (source) {
+        if (replacement) {
+          const state = store.profileSource(source);
+          const body = replacement.slice(2);
+          sourceChange = {
+            id: source,
+            action: args.action,
+            before: state.revision,
+            after: sha(
+              args.source
+                ? withSource(
+                    Buffer.from(record(state.raw).header + body),
+                    args.source,
+                  )
+                : Buffer.from(record(state.raw).header + body),
+            ),
+            body,
+            ...(args.source ? { reference: args.source } : {}),
+          };
+          next = next.map((line) =>
+            line === replacement ? `${line} <!-- memory:${source} -->` : line,
+          );
+        } else {
+          const state = store.profileSource(source);
+          sourceChange = {
+            id: source,
+            action: args.action,
+            before: state.revision,
+            after: state.revision,
+            body: '',
+          };
+        }
+      }
       removed[id] =
         args.action === 'forget'
-          ? { status: 'forgotten', line: item.bullet }
+          ? { status: 'forgotten', line: item.line }
           : { status: 'rejected' };
     }
     if (
@@ -573,9 +738,27 @@ export class Onboarding {
       Buffer.byteLength(JSON.stringify(removed)) > profileLimit
     )
       refuse('profile limit reached');
-    this.write(target, raw, replaceManaged(text, next), () =>
-      publish(this.removalPath(target, true)!, JSON.stringify(removed)),
-    );
+    if (sourceChange) {
+      publish(
+        join(this.dir(true)!, `${target}.unresolved`),
+        JSON.stringify({
+          kind: 'profile-source',
+          binding: this.ws.binding,
+          target,
+          before: raw?.toString() ?? null,
+          next: replaceManaged(text, next),
+          ledgerBefore: JSON.stringify(this.removed(target)),
+          ledgerAfter: JSON.stringify(removed),
+          source: sourceChange,
+        }),
+        true,
+      );
+      this.boundary?.('profile-intent');
+      await this.recover(target);
+    } else
+      this.write(target, raw, replaceManaged(text, next), () =>
+        publish(this.removalPath(target, true)!, JSON.stringify(removed)),
+      );
     this.audit('written', `explicit profile ${args.action}`, target);
     return { status: args.action, id };
   }
@@ -639,10 +822,22 @@ export class Onboarding {
     }
   }
 
+  promotePreferences(
+    output: string,
+    facts: readonly { id: string; text: string }[],
+    allows: (text: string) => boolean,
+  ) {
+    const grounded = new Map(
+      facts.map(({ id, text }) => [normalize(text), id]),
+    );
+    this.apply(output, [], allows, grounded);
+  }
+
   private apply(
     output: string,
     messages: ChatText[],
     allows: (text: string) => boolean,
+    grounded?: ReadonlyMap<string, string>,
   ) {
     let value: unknown;
     try {
@@ -667,32 +862,36 @@ export class Onboarding {
     }
     const user = messages
       .filter(({ role }) => role === 'user')
-      .map(({ text }) => normalize(text));
+      .map(({ text }) => normalize(directUserText(text)));
     for (const row of value.insights) {
       const target =
         object(row) &&
         (row.target === 'IDENTITY.md' || row.target === 'USER.md')
           ? row.target
           : undefined;
-      const line = object(row) ? bullet(row.bullet) : undefined;
+      let line = object(row) ? bullet(row.bullet) : undefined;
       const evidence =
         object(row) &&
         typeof row.evidence === 'string' &&
         row.evidence.length <= 3000
           ? normalize(row.evidence)
           : '';
+      const source = grounded?.get(evidence);
       if (
         !target ||
         !line ||
         !evidence ||
         !object(row) ||
-        Object.keys(row).length !== 5 ||
+        Object.keys(row).length !== 6 ||
+        (row.scope !== 'cross-topic' && row.scope !== 'contextual') ||
         typeof row.reason !== 'string' ||
         row.reason.length > 300 ||
         typeof row.confidence !== 'number' ||
         row.confidence < 0.75 ||
         row.confidence > 1 ||
-        !user.some((text) => text.includes(evidence)) ||
+        (grounded
+          ? !source || target !== 'USER.md' || line !== bullet(evidence)
+          : !user.some((text) => text.includes(evidence))) ||
         !allows(evidence) ||
         !allows(line)
       ) {
@@ -704,22 +903,66 @@ export class Onboarding {
         );
         continue;
       }
+      if (object(row) && row.scope === 'contextual') {
+        this.audit(
+          'skipped',
+          'contextual claim stays in retrievable memory',
+          target,
+          evidence,
+        );
+        continue;
+      }
+      if (target === 'USER.md' && !grounded) {
+        if (Object.hasOwn(this.removed(target), this.id(target, line))) {
+          this.audit('skipped', 'suppressed profile insight', target, evidence);
+          continue;
+        }
+        // New preferences use the same evidence text as memory extraction/reflection.
+        line = bullet(evidence);
+        if (
+          !line ||
+          !user.some(
+            (text) =>
+              text === evidence ||
+              text.split(/(?<=[.!?])\s+/u).includes(evidence),
+          )
+        ) {
+          this.audit(
+            'validation_failed',
+            'preference requires a complete evidence sentence',
+            target,
+            evidence,
+          );
+          continue;
+        }
+      }
       try {
         const { raw, text } = this.read(target);
         const items = managed(text).bullets;
         if (Object.hasOwn(this.removed(target), this.id(target, line)))
           this.audit('skipped', 'suppressed profile insight', target, evidence);
-        else if (items.some((item) => key(item) === key(line)))
+        else if (
+          items.some((item) => this.id(target, item) === this.id(target, line))
+        ) {
+          if (source) {
+            const linked = `${line} <!-- memory:${source} -->`;
+            const next = items.map((item) =>
+              this.id(target, item) === this.id(target, line) ? linked : item,
+            );
+            if (next.some((item, i) => item !== items[i]))
+              this.write(target, raw, replaceManaged(text, next));
+          }
           this.audit(
             'duplicate',
             'profile insight already exists',
             target,
             evidence,
           );
-        else if (items.length >= 6)
+        } else if (items.length >= 6)
           this.audit('skipped', 'profile section full', target, evidence);
         else {
-          this.write(target, raw, replaceManaged(text, [...items, line]));
+          const linked = source ? `${line} <!-- memory:${source} -->` : line;
+          this.write(target, raw, replaceManaged(text, [...items, linked]));
           this.audit('written', 'grounded profile insight', target, evidence);
         }
       } catch {

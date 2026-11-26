@@ -185,6 +185,8 @@ export function compose(
     title: string;
     type?: string;
     provenance?: string[];
+    due?: string;
+    priority?: string;
   },
   body: string,
 ) {
@@ -193,9 +195,39 @@ export function compose(
     title: fields.title,
   };
   if (fields.type) meta.type = fields.type;
+  if (fields.due !== undefined) meta.due = fields.due;
+  if (fields.priority !== undefined) meta.priority = fields.priority;
   if (fields.provenance?.length)
     meta.provenance = fields.provenance.map((source) => ({ source }));
   return Buffer.from(`---\n${stringify(meta).trimEnd()}\n---\n${body}`);
+}
+
+// Scheduling fields are optional and read back verbatim. A prose deadline
+// ("next week") is preserved rather than guessed into a date.
+export function scheduleOf(item: Item) {
+  const meta = metaOf(item.frontmatter);
+  return {
+    due: typeof meta.due === 'string' ? meta.due : undefined,
+    priority: typeof meta.priority === 'string' ? meta.priority : undefined,
+  };
+}
+
+export function scheduleFields(due: unknown, priority: unknown) {
+  const text = (value: unknown, field: string, limit: number) => {
+    if (value === undefined) return undefined;
+    if (
+      typeof value !== 'string' ||
+      !value.trim() ||
+      value.length > limit ||
+      /[\u0000-\u001f\u007f]/u.test(value)
+    )
+      refuse(`invalid ${field}`);
+    return value.trim();
+  };
+  return {
+    due: text(due, 'due date', 128),
+    priority: text(priority, 'priority', 32),
+  };
 }
 
 export function sources(raw: Buffer) {

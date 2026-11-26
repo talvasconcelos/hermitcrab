@@ -16,6 +16,7 @@ import {
   defineExtension,
   defineTask,
   Harness,
+  type ModelRef,
   type TaskId,
 } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
@@ -26,6 +27,7 @@ import {
   boundedBytes,
   digest,
   folder,
+  modelSpec,
   object,
   publish,
   refuse,
@@ -152,6 +154,9 @@ type Fields = {
   next_due_at: string | null;
   status: Status;
   occurrence: number;
+  scheduled_action?: ModelRef;
+  delegated?: true;
+  person_id?: string;
 };
 const fields = [
   'schedule',
@@ -160,7 +165,16 @@ const fields = [
   'next_due_at',
   'status',
   'occurrence',
+  'scheduled_action',
 ];
+function scheduledAction(value: unknown, route: unknown, schedule: Schedule) {
+  if (value === undefined) return;
+  if (typeof route !== 'string' || !digest.test(route))
+    refuse('scheduled action requires an authorized destination');
+  if (schedule.kind === 'every' && schedule.seconds < 300)
+    refuse('schedule agent actions at least five minutes apart');
+  return modelSpec(value);
+}
 function due(schedule: Schedule, occurrence: number) {
   return iso(
     schedule.kind === 'at'
@@ -200,6 +214,21 @@ function readFields(meta: Record<string, unknown>): Fields | undefined {
       ? null
       : due(schedule, occurrence);
   if (next_due_at !== expected) refuse('invalid reminder next_due_at');
+  const action = scheduledAction(
+    meta.scheduled_action,
+    meta.delivery_route,
+    schedule,
+  );
+  if (
+    meta.delegated !== undefined &&
+    (meta.delegated !== true || !action || schedule.kind !== 'at')
+  )
+    refuse('invalid background delegation');
+  if (
+    meta.person_id !== undefined &&
+    (typeof meta.person_id !== 'string' || !uuid.test(meta.person_id))
+  )
+    refuse('invalid follow-up contact');
   return {
     schedule,
     status,
@@ -207,6 +236,11 @@ function readFields(meta: Record<string, unknown>): Fields | undefined {
     next_due_at: expected,
     occurrence,
     tz: timezone(meta.tz),
+    ...(action ? { scheduled_action: action } : {}),
+    ...(meta.delegated === true ? { delegated: true as const } : {}),
+    ...(typeof meta.person_id === 'string'
+      ? { person_id: meta.person_id }
+      : {}),
   };
 }
 const render = (meta: Record<string, unknown>, body: string) =>
@@ -253,6 +287,9 @@ export class Reminders {
     source: string;
     operation?: string;
     destination?: string;
+    actionModel?: ModelRef;
+    delegated?: true;
+    personId?: string;
   }) {
     const title = input.title.trim();
     if (!title || title.length > 200 || /[\u0000\r\n]/u.test(title))
@@ -280,7 +317,11 @@ export class Reminders {
         ? sources(record.raw).includes(input.source)
         : meta.creation_operation === input.operation,
     );
-    if (!matching.length && input.operation !== undefined) {
+    if (
+      !matching.length &&
+      input.operation !== undefined &&
+      !input.actionModel
+    ) {
       // Older records have only provenance. Recognize an exact legacy request
       // without making a shared entry ref the key for newly created reminders.
       matching.push(
@@ -289,6 +330,7 @@ export class Reminders {
           if (
             meta.creation_operation !== undefined ||
             !fields ||
+            fields.scheduled_action ||
             record.title !== title ||
             record.body.trimEnd() !== input.body.trimEnd() ||
             meta.delivery_route !== input.destination
@@ -313,7 +355,23 @@ export class Reminders {
         ...matching[0].fields,
       };
     const now = this.clock();
-    const schedule = scheduleOf(input, tz, now);
+    const schedule = input.delegated
+      ? { kind: 'at' as const, at: iso(now) }
+      : scheduleOf(input, tz, now);
+    const action = scheduledAction(
+      input.actionModel,
+      input.destination,
+      schedule,
+    );
+    if (
+      action &&
+      items.filter(
+        ({ fields }) =>
+          fields?.scheduled_action &&
+          ['active', 'paused'].includes(fields.status),
+      ).length >= 16
+    )
+      refuse('finish or cancel a scheduled action before adding another');
     const next_due_at = due(schedule, 0);
     if (time(next_due_at) < now) refuse('reminder time is in the past');
     const fields: Fields = {
@@ -323,6 +381,9 @@ export class Reminders {
       next_due_at,
       status: 'active',
       occurrence: 0,
+      ...(action ? { scheduled_action: action } : {}),
+      ...(input.delegated ? { delegated: true } : {}),
+      ...(input.personId ? { person_id: input.personId } : {}),
     };
     const id = randomUUID();
     publish(
@@ -409,6 +470,9 @@ export class Reminders {
     );
     const now = this.clock();
     const schedule = scheduleOf(input, tz, now);
+    if (value.delegated && schedule.kind !== 'at')
+      refuse('background delegation cannot recur');
+    scheduledAction(value.scheduled_action, item.meta.delivery_route, schedule);
     const next_due_at = due(schedule, 0);
     if (time(next_due_at) < now) refuse('reminder time is in the past');
     const fields: Fields = {
@@ -422,10 +486,13 @@ export class Reminders {
     return { id, ...fields };
   }
   save(item: ReturnType<Reminders['items']>[number], fields: Fields) {
+    this.recheck(item);
+    publish(item.path, render({ ...item.meta, ...fields }, item.record.body));
+  }
+  recheck(item: ReturnType<Reminders['items']>[number]) {
     this.ws.authorize();
     if (sha(boundedBytes(item.path, 64 * 1024) ?? '') !== item.record.revision)
-      refuse('reminder changed during tick');
-    publish(item.path, render({ ...item.meta, ...fields }, item.record.body));
+      refuse('schedule changed during tick');
   }
 }
 
@@ -567,6 +634,11 @@ export async function tickReminders(
     route: string,
     title: string,
     body: string,
+    action?: {
+      model: ModelRef;
+      delegated?: true;
+      authorize: () => void;
+    },
   ) => Promise<'delivered' | 'failed' | 'uncertain'>,
 ) {
   const { ws, clock } = reminders;
@@ -683,6 +755,13 @@ export async function tickReminders(
                     route,
                     item.record.title,
                     item.record.body,
+                    value.scheduled_action
+                      ? {
+                          model: value.scheduled_action,
+                          delegated: value.delegated,
+                          authorize: () => reminders.recheck(item),
+                        }
+                      : undefined,
                   );
                 } catch {
                   status = 'uncertain';
