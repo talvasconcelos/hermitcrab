@@ -42,7 +42,7 @@ const identity = (root, slug = 'alpha') => join(root, 'identities', slug);
 const facts = (root, slug = 'alpha') =>
   join(identity(root, slug), 'memory', 'facts');
 const versions = (root, factId = id) =>
-  join(identity(root), 'memory', 'versions', factId);
+  join(root, 'system/hermitcrab-v2/alpha/memory/versions', factId);
 const run = (root, slug, args, options = {}) =>
   spawnSync(
     process.execPath,
@@ -307,9 +307,28 @@ test('everyday stores write records, journal appends, and removals move to trash
     ),
     'utf8',
   );
+  assert.match(
+    first,
+    /^---\ntype: journal\ndate: \d{4}-\d{2}-\d{2}\n---\n\n# Journal /,
+  );
   assert.ok(second.startsWith(first));
+  assert.equal(second.match(/^type: journal$/gm).length, 1);
   assert.match(second, /Second entry stays on the same day/);
   assert.equal(ok(root, 'alpha', ['journal', 'list']).length, 1);
+
+  const legacy = '# My journal\n\nOwner text and properties stay untouched.\n';
+  const journal = new Journal(
+    new Workspace(root, 'alpha'),
+    () => new Date('2026-01-02T23:59:00Z'),
+  );
+  writeFileSync(join(identity(root), 'journal', '2026-01-02.md'), legacy);
+  const key = 'a'.repeat(64);
+  assert.equal(journal.append('Grounded recap.', key).status, 'appended');
+  const appended = journal.show().body;
+  assert.ok(appended.startsWith(legacy));
+  assert.ok(!appended.includes('type: journal'));
+  assert.equal(journal.append('Grounded recap.', key).status, 'unchanged');
+  assert.equal(journal.show().body, appended);
 });
 
 test('non-owner identities cannot purge, approve, or reach past their root', (t) => {

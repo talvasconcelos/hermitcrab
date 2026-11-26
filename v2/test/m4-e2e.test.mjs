@@ -25,7 +25,11 @@ const second = 'Build logs stay on the team drive.';
 const forgotten = 'FORGOTTEN_CANARY: the old release phrase.';
 const sourceFile = fileURLToPath(new URL('./fixture', import.meta.url));
 const self = fileURLToPath(import.meta.url);
-const run = (root, args, { time = now, identity = 'alpha', kill, mock } = {}) =>
+const run = (
+  root,
+  args,
+  { time = now, identity = 'alpha', kill, mock, advancing } = {},
+) =>
   spawnSync(
     process.execPath,
     [
@@ -48,6 +52,7 @@ const run = (root, args, { time = now, identity = 'alpha', kill, mock } = {}) =>
         M4_TIME: String(time),
         M4_KILL: kill ?? '',
         M4_MOCK: mock ?? '',
+        M4_ADVANCING: advancing ? '1' : '',
       },
     },
   );
@@ -160,10 +165,13 @@ function mockProvider(path) {
 
 if (process.argv[2] === '--m4-child') {
   if (process.env.M4_MOCK) mockProvider(process.env.M4_MOCK);
+  const start = performance.now();
   process.exitCode = await main(
     process.argv.slice(3),
     undefined,
-    () => Number(process.env.M4_TIME),
+    () =>
+      Number(process.env.M4_TIME) +
+      (process.env.M4_ADVANCING ? Math.floor(performance.now() - start) : 0),
     (phase) => {
       if (phase === process.env.M4_KILL) process.kill(process.pid, 'SIGKILL');
     },
@@ -484,7 +492,7 @@ if (process.argv[2] === '--m4-child') {
     );
   });
 
-  test('extraction, reflection and heartbeat are opt-in, scoped, and idempotent', (t) => {
+  test('extraction and reflection are opt-in, scoped, and idempotent', (t) => {
     const root = fixture(t);
     const mock = join(root, 'model-requests.jsonl');
     const requests = () =>
@@ -531,20 +539,32 @@ if (process.argv[2] === '--m4-child') {
     assert.deepEqual(json(root, ['tick'], { mock }).background, {});
     assert.equal(existsSync(mock), false);
     assert.equal(existsSync(state(root, 'extraction')), false);
-    config(root, (value) =>
+    config(root, (value) => {
+      value.models = {
+        fast: { provider: 'ollama', modelId: 'fixture-fast' },
+        deep: { provider: 'ollama', modelId: 'fixture-reflection' },
+      };
       Object.assign(value.identities.alpha, {
         model: { provider: 'ollama', modelId: model },
-        background: { extraction: true, reflection: true, heartbeat: true },
-      }),
-    );
+        background: { extraction: 'fast', reflection: 'deep' },
+      });
+    });
     const result = json(root, ['tick'], { mock });
     assert.deepEqual(result.background, {
       extraction: 'done',
       reflection: 'done',
-      heartbeat: 'written',
     });
     const traffic = requests();
     assert.equal(traffic.length, 4);
+    assert.deepEqual(
+      traffic.map(({ model }) => model),
+      [
+        'fixture-fast',
+        'fixture-fast',
+        'fixture-reflection',
+        'fixture-reflection',
+      ],
+    );
     for (const request of traffic) {
       assert.deepEqual(
         request.tools.map(({ function: { name } }) => name),
@@ -563,7 +583,7 @@ if (process.argv[2] === '--m4-child') {
     assert.equal(history.length, 1);
     const before = json(root, ['list']);
     const versions = readdirSync(
-      join(root, 'identities', 'alpha', 'memory', 'versions'),
+      join(root, 'system/hermitcrab-v2/alpha/memory/versions'),
     );
     for (const record of [first, other]) {
       assert.match(
@@ -581,17 +601,77 @@ if (process.argv[2] === '--m4-child') {
     );
     assert.deepEqual(
       json(root, ['tick'], { mock, time: now + 3_599_999 }).background,
-      { extraction: 'empty', reflection: 'unchanged', heartbeat: 'unchanged' },
+      { extraction: 'empty', reflection: 'unchanged' },
     );
     assert.deepEqual(
       json(root, ['tick'], { mock, time: now + 3_600_000 }).background,
-      { extraction: 'empty', reflection: 'unchanged', heartbeat: 'written' },
+      { extraction: 'empty', reflection: 'unchanged' },
     );
     assert.deepEqual(requests(), traffic);
     assert.deepEqual(json(root, ['list']), before);
     assert.deepEqual(
-      readdirSync(join(root, 'identities', 'alpha', 'memory', 'versions')),
+      readdirSync(join(root, 'system/hermitcrab-v2/alpha/memory/versions')),
       versions,
+    );
+  });
+
+  test('an interrupted memory job stays pinned, and a denied route consumes no work', (t) => {
+    const root = fixture(t);
+    const mock = join(root, 'model-requests.jsonl');
+    const traffic = () =>
+      readFileSync(mock, 'utf8').trim().split('\n').map(JSON.parse);
+    const turn = (request, input) =>
+      json(root, ['turn', 'scripted', 'fixture', request, input]);
+    turn('source', `${planned} ${second}`);
+    config(root, (value) => {
+      value.models = {
+        denied: { provider: 'openrouter', modelId: 'openrouter/free' },
+        first: { provider: 'ollama', modelId: 'fixture-first' },
+        next: { provider: 'ollama', modelId: 'fixture-next' },
+      };
+      value.identities.alpha.background = { extraction: 'denied' };
+    });
+    const denied = run(root, ['tick'], { mock });
+    assert.equal(denied.status, 1);
+    assert.match(denied.stderr, /consent required/);
+    assert.equal(existsSync(mock), false);
+    const selected = run(root, ['model', 'remove', 'denied']);
+    assert.equal(selected.status, 1);
+    assert.match(selected.stderr, /model is selected by identity alpha/);
+
+    config(root, (value) => {
+      value.identities.alpha.background.extraction = 'first';
+    });
+    assert.equal(
+      run(root, ['tick'], { mock, kill: 'model' }).signal,
+      'SIGKILL',
+    );
+    assert.deepEqual(
+      traffic().map((request) => request.model),
+      ['fixture-first'],
+    );
+    config(root, (value) => {
+      value.identities.alpha.background.extraction = 'next';
+    });
+    assert.equal(
+      json(root, ['tick'], { mock, time: now + 120_000, advancing: true })
+        .background.extraction,
+      'done',
+    );
+    const resumed = traffic();
+    assert.ok(resumed.length > 1);
+    assert.ok(resumed.every((request) => request.model === 'fixture-first'));
+
+    turn('later-source', 'Settled new work.');
+    assert.equal(
+      json(root, ['tick'], { mock, time: now + 120_000 }).background.extraction,
+      'done',
+    );
+    assert.deepEqual(
+      traffic()
+        .slice(resumed.length)
+        .map((request) => request.model),
+      ['fixture-next'],
     );
   });
 

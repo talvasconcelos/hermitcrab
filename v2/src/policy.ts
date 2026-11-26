@@ -9,6 +9,7 @@ export type Capability =
   | 'store:read'
   | 'store:write'
   | 'journal:append'
+  | 'web:read'
   | 'admin';
 
 const identity: Capability[] = [
@@ -17,6 +18,7 @@ const identity: Capability[] = [
   'store:read',
   'store:write',
   'journal:append',
+  'web:read',
 ];
 
 // Paths no owner approval can reach. A child process may not touch these either.

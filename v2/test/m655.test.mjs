@@ -105,33 +105,37 @@ test('chat lists every outstanding task/goal after restart, scoped and suppressi
     body: 'BETA_PRIVATE_ACTION',
   });
   const view = turn(root, 'alpha', 'list-after-restart', 'whats_left');
-  assert.deepEqual(view.scope, {
-    tasks: ['open', 'in_progress'],
-    goals: ['active'],
-    excludes: ['reminders', 'checklist_items'],
-  });
-  assert.deepEqual(view.items, run(root, 'alpha', ['whats-left']));
-  assert.deepEqual(view.items.map(({ id }) => id).sort(), expected.sort());
-  assert.equal(view.items.length, 14);
-  assert.ok(
-    view.items.every(({ revision }) => /^[0-9a-f]{64}$/.test(revision)),
-  );
+  assert.deepEqual(view.scope.tasks, ['open', 'in_progress']);
+  assert.deepEqual(view.scope.goals, ['active']);
+  assert.deepEqual(view.scope.excludes, [
+    'done',
+    'cancelled',
+    'achieved',
+    'abandoned',
+  ]);
+  const items = [...view.tasks, ...view.goals];
+  const owner = run(root, 'alpha', ['whats-left']);
+  assert.deepEqual(items, [...owner.tasks, ...owner.goals]);
+  assert.deepEqual(items.map(({ id }) => id).sort(), expected.sort());
+  assert.equal(items.length, 14);
+  assert.ok(items.every(({ revision }) => /^[0-9a-f]{64}$/.test(revision)));
   assert.ok(!JSON.stringify(view).includes('BETA'));
   assert.ok(!JSON.stringify(view).includes(hidden.id));
   const beta = turn(root, 'beta', 'list-beta', 'whats_left');
   assert.deepEqual(
-    beta.items.map(({ id }) => id),
+    beta.tasks.map(({ id }) => id),
     [foreign.id],
   );
   for (const id of expected)
     run(root, 'alpha', [
       'status',
       id,
-      view.items.find((row) => row.id === id).category === 'tasks'
+      items.find((row) => row.id === id).category === 'tasks'
         ? 'done'
         : 'achieved',
     ]);
-  assert.deepEqual(turn(root, 'alpha', 'list-empty', 'whats_left').items, []);
+  const empty = turn(root, 'alpha', 'list-empty', 'whats_left');
+  assert.deepEqual([...empty.tasks, ...empty.goals], []);
   const configPath = join(root, 'workspace.json');
   const config = JSON.parse(readFileSync(configPath, 'utf8'));
   config.identities.alpha.active = false;

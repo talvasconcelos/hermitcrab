@@ -1,0 +1,1604 @@
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { createServer } from 'node:net';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
+import { createModels } from '@earendil-works/pi-ai/models';
+import {
+  CompactionEntry,
+  createRegistry,
+  Harness,
+  ProviderDoc,
+} from '@earendil-works/pi-durable';
+import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
+import { generateSecretKey, getPublicKey } from 'nostr-tools';
+import { unwrapEvent, wrapEvent } from 'nostr-tools/nip17';
+import { npubEncode } from 'nostr-tools/nip19';
+import { isReadOnly } from '../dist/cli.js';
+import { localSocket, runGateway } from '../dist/channel.js';
+import { connectLocal } from '../dist/local-client.js';
+import { MemoryStore } from '../dist/memory/store.js';
+import { openRuntime, prefixFor } from '../dist/pi/runtime.js';
+import { scopeOf } from '../dist/pi/sessions.js';
+import { lockWorkspace, sha, Workspace } from '../dist/workspace.js';
+
+const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+const pty = fileURLToPath(new URL('./pty_driver.py', import.meta.url));
+const env = { ...process.env, NODE_OPTIONS: '', OPENROUTER_API_KEY: '' };
+delete env.NODE_TEST_CONTEXT;
+
+function workspace(t) {
+  const root = mkdtempSync(join(tmpdir(), 'hc-local-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const init = spawnSync(
+    process.execPath,
+    [
+      '--disable-warning=ExperimentalWarning',
+      cli,
+      '--workspace',
+      root,
+      '--identity',
+      'alpha',
+      'init',
+    ],
+    { encoding: 'utf8', env },
+  );
+  assert.equal(init.status, 0, init.stderr);
+  const path = join(root, 'workspace.json');
+  const value = JSON.parse(readFileSync(path, 'utf8'));
+  value.identities.alpha.model = { provider: 'scripted', modelId: 'fixture' };
+  delete value.identities.alpha.background;
+  writeFileSync(path, JSON.stringify(value, null, 2) + '\n');
+  return root;
+}
+
+const run = (root, args, options = {}) =>
+  spawnSync(
+    process.execPath,
+    [
+      '--disable-warning=ExperimentalWarning',
+      cli,
+      '--workspace',
+      root,
+      '--identity',
+      options.identity ?? 'alpha',
+      ...args,
+    ],
+    {
+      encoding: 'utf8',
+      timeout: 30_000,
+      env: { ...env, ...options.env },
+      input: options.input,
+      cwd: root,
+    },
+  );
+
+async function gateway(t, root) {
+  const child = spawn(
+    process.execPath,
+    [
+      '--disable-warning=ExperimentalWarning',
+      cli,
+      '--workspace',
+      root,
+      '--identity',
+      'alpha',
+      'gateway',
+    ],
+    { env, stdio: ['ignore', 'ignore', 'pipe'] },
+  );
+  let stderr = '';
+  child.stderr.on('data', (chunk) => (stderr += chunk));
+  t.after(async () => {
+    if (child.exitCode !== null) return;
+    child.kill('SIGTERM');
+    await new Promise((resolve) => child.once('exit', resolve));
+  });
+  const socket = localSocket({
+    state: join(root, 'system', 'hermitcrab-v2', 'alpha'),
+  });
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    if (existsSync(socket)) return { child, socket, stderr: () => stderr };
+    if (child.exitCode !== null) assert.fail(`gateway exited: ${stderr}`);
+    await sleep(100);
+  }
+  assert.fail(`gateway did not start: ${stderr}`);
+}
+
+const sessions = (root) =>
+  JSON.parse(run(root, ['session', 'list', '--json']).stdout);
+
+test('a clean home can resume setup, pick an installed model and chat without starting the gateway separately', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'hc-setup-'));
+  const root = join(home, '.hermitcrab');
+  const requests = [];
+  const server = createHttpServer(async (request, response) => {
+    if (request.url === '/v1/models') {
+      response.setHeader('content-type', 'application/json');
+      response.end(
+        JSON.stringify({
+          data: [
+            { id: 'tiny' },
+            { id: 'other-model' },
+            { id: 'malformed\x1b[2J' },
+          ],
+        }),
+      );
+      return;
+    }
+    if (request.url === '/v1/chat/completions') {
+      let body = '';
+      for await (const chunk of request) body += chunk;
+      const requestBody = JSON.parse(body);
+      requests.push(requestBody);
+      const chunk = {
+        id: 'first-chat',
+        object: 'chat.completion.chunk',
+        created: 0,
+        model: 'tiny',
+        choices: [
+          {
+            index: 0,
+            delta: {
+              role: 'assistant',
+              content: 'Set a 5-minute timer, then write the first task.',
+            },
+            finish_reason: 'stop',
+          },
+        ],
+      };
+      response.setHeader('content-type', 'text/event-stream');
+      response.end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  t.after(() => {
+    if (
+      existsSync(
+        localSocket({ state: join(root, 'system', 'hermitcrab-v2', 'owner') }),
+      )
+    )
+      run(root, ['gateway', 'stop'], { identity: 'owner' });
+    server.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const invoke = async (args, input) => {
+    const child = spawn(
+      process.execPath,
+      ['--disable-warning=ExperimentalWarning', cli, ...args],
+      {
+        cwd: home,
+        env: { ...env, HOME: home },
+        signal: AbortSignal.timeout(30_000),
+      },
+    );
+    let stdout = '',
+      stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (line) => (stdout += line));
+    child.stderr.setEncoding('utf8').on('data', (line) => (stderr += line));
+    child.stdin.end(input);
+    const [status] = await once(child, 'close');
+    return { status, stdout, stderr };
+  };
+  const setup = ['setup'];
+  const local = `1\nhttp://127.0.0.1:${server.address().port}/v1\nyes\n`;
+  const denied = await invoke(setup, '1\nhttps://unapproved.example/v1\n');
+  assert.equal(denied.status, 1);
+  assert.match(denied.stderr, /loopback URL/);
+  const interrupted = await invoke(setup, local);
+  assert.equal(interrupted.status, 1);
+  assert.match(interrupted.stderr, /Setup cancelled/);
+  assert.equal(existsSync(join(root, 'models.json')), false);
+  const configured = await invoke(setup, local + '2\n');
+  assert.equal(configured.status, 0, configured.stderr);
+  assert.match(configured.stderr, /2\. tiny/);
+  assert.doesNotMatch(configured.stderr, /malformed/);
+  assert.match(configured.stdout, /local\/tiny/);
+  assert.match(configured.stdout, /Run `hc chat` to start the gateway/);
+  assert.equal((await invoke(setup)).stdout, configured.stdout);
+  const config = JSON.parse(readFileSync(join(root, 'workspace.json'), 'utf8'));
+  assert.deepEqual(Object.keys(config.identities), ['owner']);
+  assert.deepEqual(config.identities.owner.hosted, {
+    enabled: false,
+    models: [],
+  });
+  const reply = await invoke(
+    ['chat'],
+    'What is a simple way to get started?\n',
+  );
+  assert.equal(reply.status, 0, reply.stderr);
+  assert.match(reply.stdout, /Set a 5-minute timer, then write the first task/);
+  assert.equal(requests[0].model, 'tiny');
+  assert.match(
+    JSON.stringify(requests[0].messages),
+    /What is a simple way to get started/,
+  );
+  assert.equal(
+    JSON.parse((await invoke(['gateway', 'status'])).stdout).running,
+    true,
+  );
+  assert.equal(
+    JSON.parse((await invoke(['gateway', 'stop'])).stdout).status,
+    'stopped',
+  );
+  assert.equal(
+    JSON.parse((await invoke(['gateway', 'start'])).stdout).running,
+    true,
+  );
+});
+
+test('hosted setup requires credentials and exact consent before selecting the default', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'hc-setup-hosted-'));
+  t.after(() => {
+    if (
+      existsSync(
+        localSocket({ state: join(root, 'system', 'hermitcrab-v2', 'alpha') }),
+      )
+    )
+      run(root, ['gateway', 'stop']);
+    rmSync(root, { recursive: true, force: true });
+  });
+  const provider = '2\nopenai\n';
+  const input = provider + 'gpt-4.1-mini\n';
+  const creds = { OPENAI_API_KEY: 'fixture-not-a-real-api-key' };
+  const setup = ['setup', '--json'];
+  const unsigned = run(root, setup, {
+    env: { OPENAI_API_KEY: '' },
+    input: provider,
+  });
+  assert.equal(unsigned.status, 1);
+  assert.match(unsigned.stderr, /This provider needs sign-in/);
+  const cancelled = run(root, setup, { env: creds, input });
+  assert.match(cancelled.stderr, /Setup cancelled/);
+  const declined = run(root, setup, { env: creds, input: input + '\n' });
+  assert.equal(declined.status, 1);
+  assert.match(declined.stderr, /Hosted access was not granted/);
+  const config = () =>
+    JSON.parse(readFileSync(join(root, 'workspace.json'), 'utf8'));
+  assert.equal(config().defaultModel, undefined);
+  assert.deepEqual(config().identities.alpha.hosted, {
+    enabled: false,
+    models: [],
+  });
+  const result = run(root, setup, { env: creds, input: input + 'yes\n' });
+  assert.equal(result.status, 0, result.stderr);
+  const { doctor, model } = JSON.parse(result.stdout);
+  assert.equal(doctor.ok, true);
+  assert.deepEqual(model, { provider: 'openai', modelId: 'gpt-4.1-mini' });
+  assert.deepEqual(config().identities.alpha.hosted, {
+    enabled: true,
+    models: ['openai/gpt-4.1-mini'],
+  });
+  assert.equal(run(root, ['users', 'add', 'beta']).status, 0);
+  const foreign = run(root, setup, { identity: 'beta' });
+  assert.equal(foreign.status, 1);
+  assert.match(foreign.stderr, /requires the owner identity/);
+  assert.deepEqual(config().identities.beta.hosted, {
+    enabled: false,
+    models: [],
+  });
+  const denied = run(
+    root,
+    ['turn', 'openai', 'gpt-4.1-mini', 'beta-a', 'SYNTHETIC_LOCAL_ONLY'],
+    {
+      identity: 'beta',
+      env: { OPENAI_API_KEY: '' },
+    },
+  );
+  assert.equal(denied.status, 1);
+  assert.match(denied.stderr, /consent|hosted.*not allowed/i);
+  assert.doesNotMatch(denied.stderr, /SYNTHETIC_LOCAL_ONLY/);
+  assert.ok(sessions(root).every(({ entries }) => entries === 0));
+});
+
+test('Nostr setup provisions an external owner-only key and preserves the DM account on restart', (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'hc-nostr-'));
+  const root = join(home, 'ws');
+  mkdirSync(root);
+  const options = {
+    env: {
+      HOME: home,
+      HERMITCRAB_NOSTR_KEY_FILE: undefined,
+      OPENAI_API_KEY: 'fixture-not-a-real-api-key',
+    },
+  };
+  t.after(() => {
+    if (
+      existsSync(
+        localSocket({ state: join(root, 'system', 'hermitcrab-v2', 'alpha') }),
+      )
+    )
+      run(root, ['gateway', 'stop'], options);
+    rmSync(home, { recursive: true, force: true });
+  });
+  const senderKey = generateSecretKey();
+  const sender = getPublicKey(senderKey);
+  // No external traffic: the selected relay is an unused loopback port.
+  const relay = 'wss://127.0.0.1:1/';
+  const setup = run(root, ['setup', '--nostr'], {
+    ...options,
+    input: [
+      'hosted',
+      'openai',
+      'gpt-4.1-mini',
+      'yes',
+      npubEncode(sender),
+      relay,
+      '',
+    ].join('\n'),
+  });
+  assert.equal(setup.status, 0, setup.stderr);
+  const config = JSON.parse(readFileSync(join(root, 'gateway.json'), 'utf8'));
+  const account = config.nostr.pubkey;
+  assert.ok(setup.stdout.includes(npubEncode(account)));
+  assert.deepEqual(config.bindings, [
+    {
+      channel: 'nostr',
+      account,
+      sender,
+      chat: sender,
+      identity: 'alpha',
+    },
+  ]);
+  const { id } = JSON.parse(readFileSync(join(root, 'workspace.json'), 'utf8'));
+  const keyPath = join(home, '.hermitcrab-v2-nostr', id + '.key');
+  const secret = readFileSync(keyPath, 'utf8').trim();
+  assert.equal(statSync(keyPath).mode & 0o777, 0o600);
+  assert.equal(
+    statSync(join(home, '.hermitcrab-v2-nostr')).mode & 0o777,
+    0o700,
+  );
+  assert.ok(!setup.stdout.includes(secret) && !setup.stderr.includes(secret));
+  assert.ok(!JSON.stringify(config).includes(secret));
+  const assistantKey = Buffer.from(secret, 'hex');
+  assert.equal(getPublicKey(assistantKey), account);
+  assert.equal(
+    unwrapEvent(
+      wrapEvent(senderKey, { publicKey: account }, 'Disposable NIP-17 canary'),
+      assistantKey,
+    ).content,
+    'Disposable NIP-17 canary',
+  );
+  assert.equal(
+    unwrapEvent(
+      wrapEvent(assistantKey, { publicKey: sender }, 'Disposable reply'),
+      senderKey,
+    ).content,
+    'Disposable reply',
+  );
+  const repeated = run(root, ['setup', '--nostr', '--json'], options);
+  assert.equal(repeated.status, 0, repeated.stderr);
+  assert.equal(JSON.parse(repeated.stdout).nostrPubkey, account);
+  assert.equal(readFileSync(keyPath, 'utf8').trim(), secret);
+  const wrongKey = join(home, 'wrong.key');
+  writeFileSync(wrongKey, Buffer.from(senderKey).toString('hex'), {
+    mode: 0o600,
+  });
+  const refused = run(root, ['gateway', 'start'], {
+    env: { HOME: home, HERMITCRAB_NOSTR_KEY_FILE: wrongKey },
+  });
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /Nostr key does not match/);
+  for (let n = 0; n < 2; n++) {
+    const started = run(root, ['gateway', 'start'], options);
+    assert.equal(started.status, 0, started.stderr);
+    assert.equal(JSON.parse(started.stdout).nostrPubkey, account);
+    const status = run(root, ['channels', 'status'], options);
+    assert.match(status.stdout, new RegExp(account));
+    assert.ok(!status.stdout.includes(secret));
+    const stopped = run(root, ['gateway', 'stop'], options);
+    assert.equal(stopped.status, 0, stopped.stderr);
+  }
+});
+
+test('guided Telegram setup keeps explicit ownership, private credentials and delivery across restart', async (t) => {
+  const root = workspace(t);
+  const token = '900:' + 'x'.repeat(32);
+  const preload = join(root, 'telegram-fixture.mjs');
+  const inbox = join(root, 'updates.json');
+  const trace = join(root, 'telegram-trace.jsonl');
+  writeFileSync(inbox, '[]');
+  writeFileSync(
+    preload,
+    `import { appendFileSync, readFileSync } from 'node:fs';
+     globalThis.fetch = async (url, init) => {
+       if (!String(url).startsWith('https://api.telegram.org/bot'))
+         throw new Error('Unexpected network request');
+       const method = new URL(url).pathname.split('/').at(-1);
+       const body = JSON.parse(init.body);
+       appendFileSync(${JSON.stringify(trace)}, JSON.stringify({ method, body }) + '\\n');
+       let result;
+       if (method === 'getMe') result = { id: 900, is_bot: true };
+       else if (method === 'getUpdates') {
+         result = JSON.parse(readFileSync(${JSON.stringify(inbox)}, 'utf8'))
+           .filter(row => row.update_id >= (body.offset ?? 0));
+         if (!result.length) await new Promise(resolve => setTimeout(resolve, 50));
+       } else if (method === 'sendChatAction') result = true;
+       else if (method === 'sendMessage')
+         result = { message_id: 10, chat: { id: Number(body.chat_id) } };
+       else throw new Error('Unexpected Telegram method');
+       return Response.json({ ok: true, result });
+     };`,
+  );
+  const options = {
+    env: {
+      NODE_OPTIONS: `--import=${preload}`,
+      HERMITCRAB_TELEGRAM_TOKEN: token,
+    },
+  };
+  const savedOptions = {
+    env: { ...options.env, HERMITCRAB_TELEGRAM_TOKEN: '' },
+  };
+  t.after(() => run(root, ['gateway', 'stop'], savedOptions));
+  const invalid = run(root, ['setup', '--telegram'], {
+    ...options,
+    input: '@not-a-numeric-owner\n',
+  });
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /numeric Telegram user ID/);
+  assert.ok(!existsSync(join(root, 'gateway.json')));
+  assert.ok(!existsSync(trace));
+  const failed = run(root, ['setup', '--telegram'], {
+    env: { ...options.env, HERMITCRAB_TELEGRAM_TOKEN: '901:' + 'y'.repeat(32) },
+    input: '123\n',
+  });
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /Telegram bot authentication failed/);
+  assert.ok(!existsSync(join(root, 'gateway.json')));
+  const configured = run(root, ['setup', '--telegram', '--json'], {
+    ...options,
+    input: '123\n',
+  });
+  assert.equal(configured.status, 0, configured.stderr);
+  assert.equal(JSON.parse(configured.stdout).telegramBotId, '900');
+  const configPath = join(root, 'gateway.json');
+  const original = readFileSync(configPath, 'utf8');
+  assert.deepEqual(JSON.parse(original), {
+    telegram: { botId: '900' },
+    bindings: [
+      {
+        channel: 'telegram',
+        account: '900',
+        sender: '123',
+        chat: '123',
+        identity: 'alpha',
+      },
+    ],
+  });
+  const authPath = join(root, 'system', 'hermitcrab-v2', 'alpha', 'auth.json');
+  assert.equal(statSync(authPath).mode & 0o777, 0o600);
+  assert.equal(
+    JSON.parse(readFileSync(authPath, 'utf8')).credentials.telegram.key,
+    token,
+  );
+  const repeated = run(root, ['setup', '--telegram'], savedOptions);
+  assert.equal(repeated.status, 0, repeated.stderr);
+  assert.equal(readFileSync(configPath, 'utf8'), original);
+  const wrong = run(root, ['setup', '--telegram'], {
+    env: { ...options.env, HERMITCRAB_TELEGRAM_TOKEN: '901:' + 'y'.repeat(32) },
+  });
+  assert.equal(wrong.status, 1);
+  assert.match(wrong.stderr, /does not match the configured bot/);
+  assert.equal(
+    JSON.parse(readFileSync(authPath, 'utf8')).credentials.telegram.key,
+    token,
+  );
+  const foreign = run(root, ['setup', '--telegram'], {
+    ...savedOptions,
+    identity: 'beta',
+  });
+  assert.equal(foreign.status, 1);
+  const update = (id, sender) => ({
+    update_id: id,
+    message: {
+      message_id: id,
+      from: { id: sender, is_bot: false },
+      chat: { id: sender, type: 'private' },
+      text: 'synthetic Telegram greeting',
+    },
+  });
+  const start = async () => {
+    const child = spawn(
+      process.execPath,
+      [cli, '--workspace', root, '--identity', 'alpha', 'gateway'],
+      {
+        env: { ...env, ...savedOptions.env },
+        stdio: 'ignore',
+      },
+    );
+    t.after(() => child.kill('SIGTERM'));
+    for (let i = 0; i < 100; i++) {
+      if (existsSync(localSocket(new Workspace(root, 'alpha')))) return;
+      await sleep(50);
+    }
+    assert.fail('Telegram fixture gateway did not start');
+  };
+  const rows = () =>
+    readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse);
+  const waitFor = async (predicate) => {
+    for (let i = 0; i < 200; i++) {
+      if (predicate()) return;
+      await sleep(50);
+    }
+    assert.fail('Telegram fixture did not settle');
+  };
+  writeFileSync(inbox, JSON.stringify([update(1, 321), update(2, 123)]));
+  await start();
+  await waitFor(
+    () => rows().filter((row) => row.method === 'sendMessage').length === 1,
+  );
+  assert.equal(run(root, ['gateway', 'stop'], savedOptions).status, 0);
+  // Keep old updates in the recording; the persisted cursor must skip them.
+  writeFileSync(
+    inbox,
+    JSON.stringify([update(1, 321), update(2, 123), update(3, 123)]),
+  );
+  await start();
+  await waitFor(
+    () => rows().filter((row) => row.method === 'sendMessage').length === 2,
+  );
+  assert.equal(run(root, ['gateway', 'stop'], savedOptions).status, 0);
+  await start();
+  await waitFor(() =>
+    rows().some((row) => row.method === 'getUpdates' && row.body.offset === 4),
+  );
+  assert.equal(run(root, ['gateway', 'stop'], savedOptions).status, 0);
+  const sent = rows().filter((row) => row.method === 'sendMessage');
+  assert.equal(sent.length, 2);
+  const actions = rows().filter((row) => row.method === 'sendChatAction');
+  assert.equal(actions.length, 2);
+  assert.ok(
+    actions.every(
+      (row) => row.body.chat_id === '123' && row.body.action === 'typing',
+    ),
+  );
+  assert.ok(
+    rows().findIndex((row) => row.method === 'sendChatAction') <
+      rows().findIndex((row) => row.method === 'sendMessage'),
+  );
+  assert.ok(
+    sent.every(
+      (row) =>
+        row.body.chat_id === '123' &&
+        row.body.text === 'No fixture action requested.',
+    ),
+  );
+  assert.deepEqual(
+    JSON.parse(run(root, ['gateway', 'receipts', '--json']).stdout).map(
+      (row) => row.status,
+    ),
+    ['delivered', 'delivered'],
+  );
+  const audit = readFileSync(
+    join(root, 'system', 'hermitcrab-v2', 'audit', 'audit.jsonl'),
+    'utf8',
+  );
+  assert.match(audit, /channel.refused/);
+  for (const text of [
+    configured.stdout,
+    configured.stderr,
+    repeated.stdout,
+    original,
+    audit,
+    readFileSync(trace, 'utf8'),
+  ])
+    assert.ok(!text.includes(token));
+});
+
+test('read-only policy keeps inspection open and mutations serialized', () => {
+  assert.equal(isReadOnly('list', []), true);
+  assert.equal(isReadOnly('list', ['facts']), true);
+  assert.equal(isReadOnly('list', ['add', 'x', 'y']), false);
+  assert.equal(isReadOnly('tick', []), false);
+  assert.equal(isReadOnly('status', []), true);
+  assert.equal(isReadOnly('status', ['id', 'done']), false);
+  assert.equal(isReadOnly('gateway', ['status']), true);
+  assert.equal(isReadOnly('gateway', ['stop']), true);
+  assert.equal(isReadOnly('gateway', []), false);
+  assert.equal(isReadOnly('chat', []), true);
+  assert.equal(isReadOnly('model', ['list']), true);
+  assert.equal(isReadOnly('model', ['add', 'x']), false);
+});
+
+test('local gateway owns writes while inspection stays available', async (t) => {
+  const root = workspace(t);
+  const running = await gateway(t, root);
+  assert.equal(statSync(running.socket).mode & 0o777, 0o600);
+  assert.equal(
+    existsSync(
+      join(root, 'system', 'hermitcrab-v2', 'alpha', 'gateway', 'local.pid'),
+    ),
+    true,
+  );
+
+  assert.deepEqual(
+    JSON.parse(run(root, ['list', 'facts', '--json']).stdout),
+    [],
+  );
+  const status = JSON.parse(run(root, ['status', '--json']).stdout);
+  assert.equal(status.gateway.socket, 'present');
+  const doctor = JSON.parse(run(root, ['doctor', '--json']).stdout);
+  assert.equal(doctor.ok, true, JSON.stringify(doctor.checks));
+  const tick = run(root, ['tick']);
+  assert.equal(tick.status, 1);
+  assert.match(tick.stderr, /workspace already has a writer/);
+  const login = run(root, ['login', 'not-a-provider']);
+  assert.equal(login.status, 1);
+  assert.doesNotMatch(login.stderr, /workspace already has a writer/);
+
+  const stop = run(root, ['gateway', 'stop']);
+  assert.equal(stop.status, 0, stop.stderr);
+  await new Promise((resolve) => running.child.once('exit', resolve));
+  assert.equal(existsSync(running.socket), false);
+});
+
+test('chat starts fresh on reconnect and restart; explicit session refs resume', async (t) => {
+  const root = workspace(t);
+  let running = await gateway(t, root);
+  const first = run(root, ['chat'], {
+    input: 'Intro line\n- task one\n- task two\n- task three\n',
+  });
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(first.stdout, /No fixture action requested/);
+  let rows = sessions(root);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].entries, 2);
+
+  const saved = {
+    root,
+    identity: 'alpha',
+    state: join(root, 'system', 'hermitcrab-v2', 'alpha'),
+  };
+  const connection = await connectLocal(saved);
+  const notice = await connection.command('resume', []);
+  assert.equal(notice.text, 'No interrupted turn to resume.');
+  connection.cancel();
+  await sleep(150);
+  connection.close();
+
+  const second = run(root, ['chat'], { input: 'follow up\n' });
+  assert.equal(second.status, 0, second.stderr);
+  rows = sessions(root);
+  assert.equal(rows.length, 2);
+  assert.deepEqual(
+    rows.map((row) => row.entries),
+    [2, 2],
+  );
+
+  run(root, ['gateway', 'stop']);
+  await new Promise((resolve) => running.child.once('exit', resolve));
+  running = await gateway(t, root);
+  rows = sessions(root);
+  assert.equal(rows.length, 2);
+  const third = run(root, ['chat'], { input: 'after restart\n' });
+  assert.equal(third.status, 0, third.stderr);
+  rows = sessions(root);
+  assert.equal(rows.length, 3);
+  assert.deepEqual(
+    rows.map((row) => row.entries),
+    [2, 2, 2],
+  );
+  const resumed = run(root, ['chat', rows[0].ref], {
+    input: 'explicit follow up\n',
+  });
+  assert.equal(resumed.status, 0, resumed.stderr);
+  rows = sessions(root);
+  assert.equal(rows.length, 3);
+  assert.deepEqual(rows.map((row) => row.entries).sort(), [2, 2, 4]);
+});
+
+test('a cut-off local answer is reported as incomplete once and keeps its tool effect', async (t) => {
+  const root = workspace(t);
+  await gateway(t, root);
+  const ws = new Workspace(root, 'alpha');
+  const connection = await connectLocal(ws);
+  t.after(() => connection.close());
+  const partial = await connection.turn(
+    '66666666-6666-4666-8666-666666666666',
+    JSON.stringify({
+      call: {
+        name: 'reminder_create',
+        arguments: {
+          title: 'Cut-off reminder',
+          body: 'Created before the answer was cut off.',
+          kind: 'at',
+          at: new Date(Date.now() + 3_600_000).toISOString(),
+        },
+      },
+      cutoff: 'text',
+    }),
+  );
+  assert.match(partial.text, /A fixture answer that ran out of room/);
+  assert.match(partial.text, /This answer is incomplete/);
+  assert.deepEqual(
+    JSON.parse(run(root, ['reminder', 'list', '--json']).stdout).map(
+      ({ title }) => title,
+    ),
+    ['Cut-off reminder'],
+  );
+  // One admission and one answer: a retry would append another user entry.
+  assert.deepEqual(
+    sessions(root).map((row) => row.entries),
+    [2],
+  );
+
+  const silent = await connection.turn(
+    '66666666-6666-4666-8666-666666666667',
+    JSON.stringify({ cutoff: 'thinking' }),
+  );
+  assert.match(silent.text, /reached its output limit while reasoning/);
+  assert.doesNotMatch(silent.text, /inspect the session history/);
+  assert.equal(
+    JSON.parse(run(root, ['reminder', 'list', '--json']).stdout).length,
+    1,
+  );
+  // The reasoning-only answer stays out of the visible transcript.
+  assert.deepEqual(
+    sessions(root).map((row) => row.entries),
+    [3],
+  );
+});
+
+test('a resumed turn reports the same cut-off answer', async (t) => {
+  const root = workspace(t);
+  const ws = new Workspace(root, 'alpha');
+  const model = { provider: 'scripted', modelId: 'fixture' };
+  const lock = lockWorkspace(root);
+  let ref;
+  try {
+    const storage = await openNodeSqliteStorage(ws.database, {
+      prefix: prefixFor(ws.identity),
+    });
+    const harness = await Harness.open(
+      storage,
+      { models: createModels(), registry: createRegistry() },
+      ctx,
+    );
+    try {
+      const conv = await harness.createConversation(
+        { ownership: { kind: 'ownerless' }, agent: { model, maxTurns: 6 } },
+        ctx,
+      );
+      // Admit a turn without driving it, the way a stopped gateway leaves one.
+      await conv.submit(
+        {
+          type: 'input',
+          requestId: 'local-resume-cutoff',
+          content: JSON.stringify({ cutoff: 'text' }),
+        },
+        ctx,
+      );
+      ref = scopeOf(ws) + conv.id;
+    } finally {
+      await harness.close(ctx);
+      await storage.close(ctx);
+    }
+  } finally {
+    lock.close();
+  }
+  mkdirSync(join(ws.state, 'gateway'), { recursive: true });
+  writeFileSync(
+    join(ws.state, 'gateway', 'local-session.json'),
+    JSON.stringify({ ref, model }) + '\n',
+  );
+  const stop = new AbortController();
+  const running = runGateway(
+    new MemoryStore(ws),
+    [],
+    Date.now,
+    () => model,
+    stop.signal,
+  );
+  // Attach a rejection handler while waiting for the socket.
+  void running.catch(() => {});
+  t.after(async () => {
+    stop.abort();
+    await running;
+  });
+  for (
+    let attempt = 0;
+    attempt < 100 && !existsSync(localSocket(ws));
+    attempt++
+  )
+    await sleep(20);
+  const connection = await connectLocal(ws);
+  t.after(() => connection.close());
+  const resumed = await connection.command('resume', []);
+  assert.match(resumed.text, /A fixture answer that ran out of room/);
+  assert.match(resumed.text, /This answer is incomplete/);
+  // The resumed submission settles once; a second resume finds nothing pending.
+  assert.equal(
+    (await connection.command('resume', [])).text,
+    'No interrupted turn to resume.',
+  );
+  assert.deepEqual(
+    sessions(root).map((row) => row.entries),
+    [2],
+  );
+});
+
+test('a real pseudo-terminal pastes multiple lines as one message', async (t) => {
+  const root = workspace(t);
+  await gateway(t, root);
+  const result = spawnSync(
+    'python3',
+    [
+      pty,
+      process.execPath,
+      cli,
+      root,
+      'alpha',
+      'Intro line\n- task one\n- task two\n- task three',
+    ],
+    { encoding: 'utf8', timeout: 30_000, env },
+  );
+  if (result.error?.code === 'ENOENT') {
+    t.skip('python3 is not available for the pseudo-terminal test');
+    return;
+  }
+  assert.equal(result.status, 0, result.stdout.slice(-2000));
+  assert.match(result.stdout, /\x1b\[\?1049h.*\x1b\[2J\x1b\[H/su);
+  assert.match(result.stdout, /\x1b\[\?1049l/u);
+  const exitOutput = result.stdout.slice(
+    result.stdout.lastIndexOf('\x1b[?1049l'),
+  );
+  assert.doesNotMatch(exitOutput, /Working…|Waiting for gateway…|\/exit/);
+  assert.match(result.stdout, /Model: fixture · scripted/);
+  assert.match(result.stdout, /Ask me something…/);
+  assert.match(result.stdout, /Enter to send · Alt\+Enter for a new line/);
+  assert.match(result.stdout, /\x1b\[48;/u);
+  const plain = result.stdout.replace(/\x1b\[[0-9;?]*[a-zA-Z]/gu, '');
+  assert.match(plain, /No fixture action requested/);
+  const rows = sessions(root);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].entries, 2);
+});
+
+test('small-context gateway turns compact without losing history or cache affinity on restart', async (t) => {
+  const root = workspace(t);
+  const model = { provider: 'desk-models', modelId: 'tiny' };
+  const configPath = join(root, 'workspace.json');
+  const config = JSON.parse(readFileSync(configPath, 'utf8'));
+  config.models = { tiny: model };
+  config.identities.alpha.model = 'tiny';
+  writeFileSync(configPath, JSON.stringify(config));
+  writeFileSync(
+    join(root, 'models.json'),
+    JSON.stringify({
+      providers: {
+        [model.provider]: {
+          api: 'openai-completions',
+          apiKey: 'local',
+          baseUrl: 'http://127.0.0.1:1234/v1',
+          models: [{ id: model.modelId, contextWindow: 8192, maxTokens: 1024 }],
+        },
+      },
+    }),
+  );
+  const ws = new Workspace(root, 'alpha');
+  const store = new MemoryStore(ws);
+  let now = Date.UTC(2026, 10, 20);
+  const clock = () => now;
+  writeFileSync(
+    join(ws.identityRoot, 'GUIDANCE.md'),
+    'Stable local owner guidance.',
+  );
+  const requests = [];
+  const detail = 'Detail about the ongoing project. '.repeat(135);
+  const original = 'For project Linden remember oolong.';
+  const summary = 'Linden uses oolong.';
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(String(url), 'http://127.0.0.1:1234/v1/chat/completions');
+    assert.equal(
+      new Headers(init.headers).get('authorization'),
+      'Bearer local',
+    );
+    assert.equal(init.redirect, 'error');
+    assert.equal(init.redirect, 'error');
+    const messages = JSON.stringify(JSON.parse(init.body).messages);
+    requests.push(messages);
+    const compacting = messages.includes(
+      'You are a context summarization assistant',
+    );
+    if (!compacting && messages.length > 18_000)
+      return Response.json(
+        {
+          error: {
+            code: 'context_length_exceeded',
+            message: 'This model maximum context length exceeded',
+          },
+        },
+        { status: 400 },
+      );
+    const input = Math.ceil(messages.length / 4);
+    const chunk = {
+      id: 'small-context-fixture',
+      object: 'chat.completion.chunk',
+      created: 0,
+      model: model.modelId,
+      choices: [
+        {
+          index: 0,
+          delta: {
+            role: 'assistant',
+            content: compacting ? summary : 'Synthetic reply',
+          },
+          finish_reason: 'stop',
+        },
+      ],
+      usage: {
+        prompt_tokens: input,
+        prompt_tokens_details: {
+          cached_tokens: requests.length === 1 ? 0 : 16,
+          cache_write_tokens: requests.length === 1 ? 8 : 0,
+        },
+        completion_tokens: 5,
+        total_tokens: input + 5,
+      },
+    };
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  });
+
+  async function turns(numbers) {
+    const lock = lockWorkspace(root);
+    const controller = new AbortController();
+    const running = runGateway(
+      store,
+      [],
+      clock,
+      () => model,
+      controller.signal,
+    );
+    try {
+      const socket = localSocket(ws);
+      for (let i = 0; i < 100 && !existsSync(socket); i++) await sleep(20);
+      const client = await connectLocal(ws);
+      try {
+        for (const n of numbers) {
+          const request = `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+          const prompt = `Turn ${n}. ${n === 1 ? original + ' ' : ''}${detail}`;
+          assert.equal(
+            (await client.turn(request, prompt)).text,
+            'Synthetic reply',
+          );
+        }
+      } finally {
+        client.close();
+      }
+    } finally {
+      controller.abort();
+      try {
+        await running;
+      } finally {
+        lock.close();
+      }
+    }
+  }
+
+  async function snapshot() {
+    const reader = await openRuntime(store);
+    try {
+      const h = reader.harness;
+      const rows = await h.commit((tx) => tx.scanConversations({}, 10), ctx);
+      assert.equal(rows.items.length, 1);
+      const id = rows.items[0].id;
+      const provider = await h.snapshot(ProviderDoc, id, ctx);
+      const conversation = await h.conversation(id, ctx);
+      const { items } = await conversation.entries(
+        { order: 'ascending' },
+        100,
+        undefined,
+        ctx,
+      );
+      assert.ok(provider?.sessionId);
+      assert.ok(items.some((entry) => CompactionEntry.is(entry)));
+      assert.ok(
+        items.some(
+          (entry) =>
+            entry.kind === 'pi.user' &&
+            JSON.stringify(entry.model).includes(original),
+        ),
+      );
+      return { id, sessionId: provider.sessionId };
+    } finally {
+      await reader.close();
+    }
+  }
+
+  await turns([1, 2, 3, 4]);
+  const before = await snapshot();
+  now += 300_000;
+  await turns([5]);
+  assert.deepEqual(await snapshot(), before);
+  const last = requests.at(-1);
+  assert.equal((last.match(/Stable local owner guidance/g) ?? []).length, 1);
+  assert.match(last, /2026-11-20T00:05:00/);
+  const usage = await openRuntime(store);
+  try {
+    const counters = (await usage.harness.usage(ctx)).models[
+      'desk-models/tiny'
+    ];
+    assert.ok(counters.cacheRead >= 16);
+    assert.equal(counters.cacheWrite, 8);
+  } finally {
+    await usage.close();
+  }
+  assert.ok(requests.at(-1).includes(summary));
+  assert.ok(!requests.at(-1).includes(original));
+});
+
+test('a due local reminder is delivered to the connected terminal', async (t) => {
+  const root = workspace(t);
+  await gateway(t, root);
+  const ws = {
+    root,
+    identity: 'alpha',
+    state: join(root, 'system', 'hermitcrab-v2', 'alpha'),
+  };
+  const connection = await connectLocal(ws);
+  t.after(() => connection.close());
+  let reminder;
+  connection.onReminder((event) => (reminder = event));
+  const at = new Date(Date.now() + 1500).toISOString();
+  const prompt = JSON.stringify({
+    call: {
+      name: 'reminder_create',
+      arguments: {
+        title: 'Stand up',
+        body: 'Stretch for a minute.',
+        kind: 'at',
+        at,
+      },
+    },
+  });
+  const reply = await connection.turn(
+    '11111111-1111-4111-8111-111111111111',
+    prompt,
+  );
+  assert.equal(typeof reply.text, 'string');
+  const deadline = Date.now() + 15_000;
+  while (!reminder && Date.now() < deadline) await sleep(100);
+  assert.ok(reminder, 'no local reminder delivered');
+  assert.equal(reminder.title, 'Stand up');
+  assert.match(String(reminder.body), /Stretch/);
+  const list = JSON.parse(run(root, ['reminder', 'list', '--json']).stdout);
+  assert.equal(list.length, 1);
+});
+
+test('a due reminder is durable while no terminal is connected', async (t) => {
+  const root = workspace(t);
+  let running = await gateway(t, root);
+  const ws = {
+    root,
+    identity: 'alpha',
+    state: join(root, 'system', 'hermitcrab-v2', 'alpha'),
+  };
+  const first = await connectLocal(ws);
+  const at = new Date(Date.now() + 3000).toISOString();
+  await first.turn(
+    '55555555-5555-4555-8555-555555555555',
+    JSON.stringify({
+      call: {
+        name: 'reminder_create',
+        arguments: {
+          title: 'Offline reminder',
+          body: 'Delivered after reconnect.',
+          kind: 'at',
+          at,
+        },
+      },
+    }),
+  );
+  first.close();
+  run(root, ['gateway', 'stop']);
+  await new Promise((resolve) => running.child.once('exit', resolve));
+  await sleep(3600);
+  running = await gateway(t, root);
+  await sleep(1500);
+  const second = await connectLocal(ws);
+  t.after(() => second.close());
+  let reminder;
+  second.onReminder((event) => (reminder = event));
+  const deadline = Date.now() + 8000;
+  while (!reminder && Date.now() < deadline) await sleep(100);
+  assert.ok(reminder, 'queued local reminder was not replayed');
+  assert.equal(reminder.title, 'Offline reminder');
+  assert.match(String(reminder.body), /after reconnect/);
+});
+
+test('requested scheduled work reads fresh scoped state after restart and runs once', async (t) => {
+  const root = workspace(t);
+  const added = run(root, ['users', 'add', 'beta']);
+  assert.equal(added.status, 0, added.stderr);
+  const ws = new Workspace(root, 'alpha');
+  const store = new MemoryStore(ws);
+  await new MemoryStore(new Workspace(root, 'beta')).create({
+    category: 'tasks',
+    title: 'OTHER_IDENTITY_CANARY',
+    body: 'Private task.',
+    source: 'owner:cli',
+  });
+  const model = { provider: 'scripted', modelId: 'fixture' };
+  let now = Date.UTC(2026, 10, 21, 9);
+  const outbox = join(ws.state, 'gateway', 'local-outbox.jsonl');
+  let controller;
+  let running;
+  async function start() {
+    controller = new AbortController();
+    running = runGateway(
+      store,
+      [],
+      () => now,
+      () => model,
+      controller.signal,
+    );
+    // Attach a rejection handler while waiting for the socket.
+    void running.catch(() => {});
+    for (
+      let attempt = 0;
+      attempt < 100 && !existsSync(localSocket(ws));
+      attempt++
+    )
+      await sleep(20);
+    assert.equal(existsSync(localSocket(ws)), true);
+  }
+  async function stop() {
+    controller?.abort();
+    await running;
+  }
+  t.after(stop);
+  await start();
+  const connection = await connectLocal(ws);
+  try {
+    const call = (id, name, args) =>
+      connection.turn(
+        `00000000-0000-4000-8000-${String(id).padStart(12, '0')}`,
+        JSON.stringify({ call: { name, arguments: args } }),
+      );
+    const body = JSON.stringify({
+      call: { name: 'whats_left', arguments: {} },
+    });
+    const tooFast = await call(1, 'schedule_action', {
+      title: 'Check tasks',
+      body,
+      kind: 'every',
+      seconds: 30,
+    });
+    assert.match(tooFast.text, /at least five minutes/);
+    const scheduled = await call(2, 'schedule_action', {
+      title: 'Check tasks',
+      body,
+      kind: 'every',
+      seconds: 3600,
+    });
+    const row = JSON.parse(scheduled.text);
+    assert.deepEqual(row.scheduled_action, model);
+    assert.equal(row.next_due_at, new Date(now + 3_600_000).toISOString());
+    const reminder = await call(3, 'reminder_create', {
+      title: 'Stretch',
+      body: 'Take a short break.',
+      kind: 'every',
+      seconds: 3600,
+    });
+    assert.equal(JSON.parse(reminder.text).scheduled_action, undefined);
+    for (const [id, action, status] of [
+      [4, 'pause', 'paused'],
+      [6, 'cancel', 'cancelled'],
+    ]) {
+      const pending = JSON.parse(
+        (
+          await call(id, 'schedule_action', {
+            title: `Should never run: ${action}`,
+            body,
+            kind: 'at',
+            at: row.next_due_at,
+          })
+        ).text,
+      );
+      const changed = await call(id + 1, 'reminder_change', {
+        id: pending.id,
+        action,
+      });
+      assert.equal(JSON.parse(changed.text).status, status);
+    }
+    const forbidden = await call(8, 'schedule_action', {
+      title: 'Attempt to save a task',
+      body: JSON.stringify({
+        call: {
+          name: 'memory_save',
+          arguments: {
+            category: 'tasks',
+            title: 'FORBIDDEN_WRITE_CANARY',
+            body: 'Must never be created.',
+          },
+        },
+      }),
+      kind: 'at',
+      at: row.next_due_at,
+    });
+    assert.deepEqual(JSON.parse(forbidden.text).scheduled_action, model);
+  } finally {
+    connection.close();
+    await stop();
+  }
+  await store.create({
+    category: 'tasks',
+    title: 'AFTER_SCHEDULING_CANARY',
+    body: 'Fresh task.',
+    source: 'owner:cli',
+  });
+  now += 3_600_000;
+  await start();
+  let messages = '';
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (existsSync(outbox)) messages = readFileSync(outbox, 'utf8');
+    if (messages.split('\n').filter(Boolean).length >= 3) break;
+    await sleep(25);
+  }
+  await stop();
+  const rows = messages.trim().split('\n').map(JSON.parse);
+  assert.deepEqual(rows.map(({ title }) => title).sort(), [
+    'Scheduled action: Attempt to save a task',
+    'Scheduled action: Check tasks',
+    'Stretch',
+  ]);
+  assert.match(
+    rows.find(
+      ({ title }) => title === 'Scheduled action: Attempt to save a task',
+    ).body,
+    /Tool memory_save is not available/,
+  );
+  assert.equal(
+    store.list('tasks').some(({ title }) => title === 'FORBIDDEN_WRITE_CANARY'),
+    false,
+  );
+  const result = rows.find(
+    ({ title }) => title === 'Scheduled action: Check tasks',
+  );
+  assert.match(result.body, /AFTER_SCHEDULING_CANARY/);
+  assert.doesNotMatch(result.body, /OTHER_IDENTITY_CANARY/);
+  assert.equal(
+    rows.find(({ title }) => title === 'Stretch').body,
+    'Take a short break.',
+  );
+  await start();
+  await stop();
+  assert.equal(readFileSync(outbox, 'utf8'), messages);
+});
+
+test('background delegation and contact follow-ups use the authorized chat delivery route', async (t) => {
+  const root = workspace(t);
+  const now = Date.UTC(2026, 10, 21, 9);
+  const ws = new Workspace(root, 'alpha');
+  const store = new MemoryStore(ws);
+  const stop = new AbortController();
+  const running = runGateway(
+    store,
+    [],
+    () => now,
+    () => ({ provider: 'scripted', modelId: 'fixture' }),
+    stop.signal,
+  );
+  t.after(async () => {
+    stop.abort();
+    await running;
+  });
+  for (let i = 0; i < 100 && !existsSync(localSocket(ws)); i++) await sleep(20);
+  const connection = await connectLocal(ws);
+  t.after(() => connection.close());
+  const messages = [];
+  connection.onReminder((event) => messages.push(event));
+  let n = 0;
+  const request = (name, args) =>
+    connection.turn(
+      `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`,
+      JSON.stringify({ call: { name, arguments: args } }),
+    );
+  for (const tool of ['person_profile', 'subagent']) {
+    const reply = await request('tool_search', { query: tool, limit: 1 });
+    assert.match(reply.text, new RegExp(tool));
+  }
+  const person = JSON.parse(
+    (
+      await request('person_profile', {
+        action: 'create',
+        name: 'Linden lead',
+        notes: 'Synthetic contact.',
+      })
+    ).text,
+  );
+  const scheduled = JSON.parse(
+    (
+      await request('person_profile', {
+        action: 'follow_up',
+        id: person.id,
+        kind: 'at',
+        at: new Date(now).toISOString(),
+        summary: 'Ask about agenda bullets.',
+      })
+    ).text,
+  );
+  assert.equal(scheduled.person_id, person.id);
+  const delegated = JSON.parse(
+    (
+      await request('subagent', {
+        background: true,
+        task: JSON.stringify({ call: { name: 'whats_left', arguments: {} } }),
+      })
+    ).text,
+  );
+  assert.equal(delegated.delegated, true);
+  for (let i = 0; i < 100 && messages.length < 2; i++) await sleep(20);
+  assert.equal(messages.length, 2);
+  assert.equal(
+    messages.find((e) => e.title === 'Follow up: Linden lead')?.body,
+    'Ask about agenda bullets.',
+  );
+  assert.match(
+    messages.find((e) => e.title === 'Delegated task')?.body ?? '',
+    /Tool whats_left is not available/,
+  );
+  connection.close();
+  stop.abort();
+  await running;
+  const receipts = JSON.parse(run(root, ['reminder', 'receipts']).stdout);
+  assert.deepEqual(
+    receipts.map((r) => r.status),
+    ['delivered', 'delivered'],
+  );
+  assert.equal(sessions(root).length, 1);
+});
+
+test('sandboxed Bash stages reads and requires owner approval only for destructive file effects', async (t) => {
+  if (!existsSync('/usr/bin/bwrap') || !existsSync('/usr/bin/prlimit')) {
+    t.skip('Bubblewrap and prlimit are required to exercise the Linux sandbox');
+    return;
+  }
+  const root = workspace(t);
+  const ws = new Workspace(root, 'alpha');
+  const input = join(ws.identityRoot, 'input.txt');
+  const result = join(ws.identityRoot, 'result.txt');
+  writeFileSync(input, 'hello from the staged file');
+  writeFileSync(join(ws.identityRoot, 'USER.md'), 'PROTECTED_PROFILE_CANARY');
+  const listener = createServer((socket) => socket.end('HOST_NETWORK_CANARY'));
+  await new Promise((resolve) => listener.listen(0, '127.0.0.1', resolve));
+  t.after(() => listener.close());
+  await gateway(t, root);
+  const connection = await connectLocal(ws);
+  t.after(() => connection.close());
+  let index = 0;
+  const call = async (name, args) =>
+    (
+      await connection.turn(
+        `00000000-0000-4000-8000-${String(++index).padStart(12, '0')}`,
+        JSON.stringify({ call: { name, arguments: args } }),
+      )
+    ).text;
+  assert.match(await call('tool_search', { query: 'bash', limit: 1 }), /bash/);
+  const bash = (args) => call('bash', args);
+  const denied = await bash({
+    command: 'cat /inputs/USER.md',
+    inputs: ['USER.md'],
+  });
+  assert.match(denied, /outside the allowed workspace files/);
+  assert.doesNotMatch(denied, /PROTECTED_PROFILE_CANARY/);
+  const made = await bash({
+    command: `set -e; test ! -e /etc/passwd; test ! -e /home; test ! -e /usr/local; if (echo hello >/dev/tcp/127.0.0.1/${listener.address().port}) 2>/dev/null; then exit 77; fi; cat /inputs/input.txt > /result`,
+    inputs: ['input.txt'],
+    effect: { operation: 'create', path: 'result.txt' },
+  });
+  assert.ok(existsSync(result), made);
+  assert.equal(readFileSync(result, 'utf8'), 'hello from the staged file');
+
+  const replace = {
+    command: 'printf changed > /result',
+    effect: { operation: 'replace', path: 'result.txt' },
+  };
+  assert.match(await bash(replace), /Owner approval required/);
+  assert.equal(readFileSync(result, 'utf8'), 'hello from the staged file');
+  const issue = (operation, prior, next) => {
+    const approved = run(root, [
+      'approve',
+      'shell-effect',
+      operation,
+      'result.txt',
+      sha(prior),
+      next ? sha(next) : '-',
+    ]);
+    assert.equal(approved.status, 0, approved.stderr);
+    return JSON.parse(approved.stdout).id;
+  };
+  replace.effect.approval = issue(
+    'replace',
+    'hello from the staged file',
+    'changed',
+  );
+  const wrong = await bash({
+    ...replace,
+    command: 'printf unexpected > /result',
+  });
+  assert.match(wrong, /approval does not match/);
+  assert.equal(readFileSync(result, 'utf8'), 'hello from the staged file');
+  await bash(replace);
+  assert.equal(readFileSync(result, 'utf8'), 'changed');
+  writeFileSync(result, 'hello from the staged file');
+  assert.match(await bash(replace), /already used/);
+  const remove = {
+    command: 'true',
+    effect: { operation: 'delete', path: 'result.txt' },
+  };
+  assert.match(await bash(remove), /Owner approval required/);
+  assert.equal(readFileSync(result, 'utf8'), 'hello from the staged file');
+  remove.effect.approval = issue('delete', 'hello from the staged file');
+  await bash(remove);
+  assert.equal(existsSync(result), false);
+});
+
+test('settings preserve overrides and resumed models while the gateway keeps running', async (t) => {
+  const root = workspace(t);
+  writeFileSync(
+    join(root, 'models.json'),
+    JSON.stringify({
+      providers: {
+        desk: {
+          api: 'openai-completions',
+          baseUrl: 'http://127.0.0.1:1/v1',
+          apiKey: 'local',
+          models: [{ id: 'first' }, { id: 'second' }],
+        },
+      },
+    }),
+  );
+  assert.equal(
+    run(root, ['model', 'add', 'first', 'desk', 'first', '--default']).status,
+    0,
+  );
+  assert.equal(
+    run(root, ['model', 'add', 'second', 'desk', 'second']).status,
+    0,
+  );
+  assert.equal(run(root, ['users', 'add', 'beta']).status, 0);
+  const running = await gateway(t, root);
+  const ws = new Workspace(root, 'alpha');
+  const client = await connectLocal(ws);
+  t.after(() => client.close());
+  const original = await client.command('new', []);
+  assert.match(original.text, /scripted\/fixture/);
+  const changed = run(root, ['settings'], {
+    input: 'chat\nworkspace\nsecond\n',
+  });
+  assert.equal(changed.status, 0, changed.stderr);
+  assert.equal(ws.config().defaultModel, 'second');
+  assert.deepEqual(ws.config().policy.model, {
+    provider: 'scripted',
+    modelId: 'fixture',
+  });
+  assert.match(changed.stderr, /\[identity\]/);
+  assert.match(changed.stderr, /scripted fixture/);
+  const follow = run(root, ['settings'], { input: 'chat\ninherit\n' });
+  assert.equal(follow.status, 0, follow.stderr);
+  const saved = await client.command('status', []);
+  assert.equal(saved.value.session, original.session);
+  assert.deepEqual(saved.value.model, {
+    provider: 'scripted',
+    modelId: 'fixture',
+  });
+  const fresh = await client.command('new', []);
+  assert.match(fresh.text, /desk\/second/);
+  assert.notEqual(fresh.session, original.session);
+  const cancelled = run(root, ['settings'], { input: 'chat\n0\n' });
+  assert.equal(cancelled.status, 1);
+  assert.equal(ws.config().defaultModel, 'second');
+  assert.equal(running.child.exitCode, null);
+  assert.equal(run(root, ['settings'], { identity: 'beta' }).status, 1);
+  assert.equal(
+    run(root, ['config', 'set', 'background.extraction', 'first']).status,
+    0,
+  );
+  assert.equal(
+    run(root, ['config', 'set', 'background.reflection', 'second']).status,
+    0,
+  );
+  assert.equal(
+    run(root, ['config', 'set', 'background.journal', '--off']).status,
+    0,
+  );
+  const status = JSON.parse(run(root, ['status', '--json']).stdout);
+  assert.match(status.background, /extraction: desk\/first \(local\)/);
+  assert.match(status.background, /reflection: desk\/second \(local\)/);
+  assert.doesNotMatch(status.background, /journal/);
+  assert.equal(run(root, ['gateway', 'stop']).status, 0);
+  const after = JSON.parse(run(root, ['config', 'show', '--json']).stdout);
+  assert.deepEqual(after.background, {
+    extraction: 'first',
+    reflection: 'second',
+    journal: false,
+  });
+});
+
+test('settings add a second local connection without overwriting the first or changing the chat default', async (t) => {
+  const root = workspace(t);
+  const config = JSON.parse(readFileSync(join(root, 'workspace.json'), 'utf8'));
+  delete config.identities.alpha.model;
+  config.models = { chat: { provider: 'openai', modelId: 'gpt-4.1-mini' } };
+  config.defaultModel = 'chat';
+  config.identities.alpha.hosted = {
+    enabled: true,
+    models: ['openai/gpt-4.1-mini'],
+  };
+  writeFileSync(join(root, 'workspace.json'), JSON.stringify(config));
+  const existing = {
+    api: 'openai-completions',
+    baseUrl: 'http://127.0.0.1:1/v1',
+    apiKey: 'local',
+    models: [{ id: 'old' }],
+  };
+  writeFileSync(
+    join(root, 'models.json'),
+    JSON.stringify({ providers: { old: existing } }),
+  );
+  const server = createHttpServer((_request, response) =>
+    response.end(JSON.stringify({ data: [{ id: 'memory-model' }] })),
+  );
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const running = await gateway(t, root);
+  const child = spawn(
+    process.execPath,
+    [cli, '--workspace', root, '--identity', 'alpha', 'settings'],
+    { env },
+  );
+  let stdout = '',
+    stderr = '';
+  child.stdout.on('data', (chunk) => {
+    stdout += chunk;
+  });
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk;
+  });
+  child.stdin.end(
+    `connection\nlocal\n--add\nhttp://127.0.0.1:${server.address().port}/v1\nyes\n1\n`,
+  );
+  assert.equal((await once(child, 'close'))[0], 0, stderr);
+  const providers = JSON.parse(
+    readFileSync(join(root, 'models.json'), 'utf8'),
+  ).providers;
+  assert.deepEqual(providers.old, existing);
+  assert.equal(providers.local.models[0].id, 'memory-model');
+  assert.equal(new Workspace(root, 'alpha').config().defaultModel, 'chat');
+  const jobs = run(root, ['settings'], {
+    input: 'memory\ndefault\ndefault\nchat\n',
+  });
+  assert.equal(jobs.status, 0, jobs.stderr);
+  const configured = new Workspace(root, 'alpha').config();
+  assert.deepEqual(configured.policy.background, {
+    extraction: 'default',
+    reflection: 'default',
+    journal: 'chat',
+  });
+  assert.match(jobs.stderr, /extraction: local\/memory-model \(local\)/);
+  assert.match(jobs.stderr, /journal: openai\/gpt-4.1-mini \(online\)/);
+  assert.equal(running.child.exitCode, null);
+});

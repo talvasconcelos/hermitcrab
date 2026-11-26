@@ -1,7 +1,8 @@
+#!/usr/bin/env node
 import { randomUUID } from 'node:crypto';
-import { readdirSync } from 'node:fs';
-import { join } from 'node:path';
-import { createInterface } from 'node:readline';
+import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable';
@@ -13,13 +14,22 @@ import { archive } from './archive.js';
 import {
   channelReceipts,
   gatewayConfig,
+  localSocket,
   runGateway,
   type Channel,
 } from './channel.js';
-import { nostr, nostrKey, telegram } from './channel-transport.js';
+import {
+  nostr,
+  nostrKey,
+  nostrKeyPath,
+  telegram,
+} from './channel-transport.js';
 import { tickBackground } from './background.js';
 import { approvalAction, approve, consume } from './approvals.js';
 import { categories } from './records.js';
+import { overview } from './overview.js';
+import { ingestPage } from './web.js';
+import { restoreBackup } from './backup.js';
 import {
   addItems,
   checklistView,
@@ -29,6 +39,12 @@ import {
   storeName,
 } from './stores.js';
 import { openRuntime } from './pi/runtime.js';
+import { configuredModel, namedModel } from './models.js';
+import { operator } from './operator.js';
+import { setup } from './setup.js';
+import { FileCredentialStore } from './auth.js';
+import { connectLocal, ensureGateway } from './local-client.js';
+import { interactiveChat, pipedChat } from './terminal.js';
 import {
   Reminders,
   reminderReceipts,
@@ -37,7 +53,7 @@ import {
   type Clock,
   type TickBoundary,
 } from './reminders.js';
-import { liveRef, scopeOf, sessionView } from './pi/sessions.js';
+import { liveRef, sessionView } from './pi/sessions.js';
 import {
   folder,
   lockWorkspace,
@@ -49,119 +65,219 @@ import {
   Workspace,
 } from './workspace.js';
 
-function configuredModel(ws: Workspace) {
-  const { model } = ws.authorize();
-  if (model === undefined)
-    refuse(
-      'set identities.<identity>.model in workspace.json before starting a new session',
-    );
-  if (
-    !object(model) ||
-    Object.keys(model).length !== 2 ||
-    typeof model.provider !== 'string' ||
-    !/^[a-z][a-z0-9-]{0,31}$/.test(model.provider) ||
-    typeof model.modelId !== 'string' ||
-    !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,255}$/.test(model.modelId)
-  )
-    refuse('invalid identities.model: expected provider and modelId');
-  return { provider: model.provider, modelId: model.modelId };
+const usage = `HermitCrab v2
+
+Usage: hc [--workspace PATH] [--identity ID] COMMAND [args]
+Default workspace: ~/.hermitcrab. Default identity: owner.
+
+Talk
+  setup [--nostr] [--telegram]    configure a single-owner workspace, model and DMs
+  settings                       change chat model, connections and memory jobs
+  init [--empty]                  create a workspace and owner identity
+  chat [SESSION_REF] [--model NAME]
+                                  terminal chat through the local gateway
+  session list|show REF|search TEXT|new [MODEL | PROVIDER MODEL]|reset REF|export REF
+  turn PROVIDER MODEL REQUEST PROMPT
+  resume PROVIDER MODEL SUBMISSION
+
+Memory
+  save CATEGORY TITLE BODY        facts, decisions, goals, tasks, reflections
+  recall QUERY [CATEGORY]         show ID                         whats-left
+  status ID VALUE                 change a record lifecycle status
+  correct ID REVISION BODY        undo ID [VERSION]
+  forget ID                       restore ID
+  list [CATEGORY]                 list add|show|check|uncheck|remove|undo
+  store STORE list|show|save|remove
+  ingest URL                      keep readable URL knowledge with provenance
+  backup create PATH [--encrypt]  full operational clone with optional passphrase encryption
+  backup restore PATH             restore into an empty directory
+  journal list|show|append        reminder add|list|show|pause|resume|cancel|receipts
+
+Operate
+  status                          runtime diagnostic (use --json to script)
+  doctor                          actionable checks; no secrets, no paid calls
+  model list|show NAME|add NAME PROVIDER MODEL [--default]|remove NAME
+        set-default NAME|--clear|test NAME
+  provider list|models PROVIDER|login PROVIDER [--oauth|--api-key]|logout PROVIDER
+  config show | config set KEY VALUE
+  channels status                 audit list [--limit N]
+  users list|status SLUG|add SLUG|suspend SLUG|resume SLUG|archive SLUG|restore SLUG|model SLUG NAME|hosted SLUG MODEL|off
+  profile show [TARGET]|name NAME [STYLE]|correct TARGET ID REVISION BULLET|reject|forget|restore
+  onboarding status|pause|resume|complete|reset
+
+Runtime
+  gateway | serve                 start the gateway (local terminal + remote bindings)
+  gateway start|status|stop|receipts    tick
+  archive export|import           approve ACTION ARGS | purge ...
+
+Output is human-readable for operator commands; pass --json for scripting.
+Pass --help after a command, for example: hermitcrab model add --help.`;
+
+const commandHelp = new Map(
+  Object.entries({
+    settings:
+      'settings\n  Change chat model, add a connection, sign in, or assign memory jobs. Existing conversations keep their model.',
+    setup:
+      'setup [--nostr] [--telegram]\n  Configure a single-owner workspace and model. --nostr provisions an assistant key and binds your public key. --telegram authenticates your bot, saves its token privately and binds your numeric user ID. Stop the gateway before channel setup.',
+    init: 'init [--empty]\n  Initialize a workspace in an empty directory.',
+    chat: 'chat [SESSION_REF] [--model NAME]\n  Start a fresh chat with the default model. Pass SESSION_REF to resume a previous conversation. Piped input sends one turn; /help lists chat commands.',
+    model:
+      'model list | show NAME | add NAME PROVIDER MODEL [--default] | remove NAME | set-default NAME|--clear | test NAME',
+    'model add':
+      'model add NAME PROVIDER MODEL [--default]\n  Register a short name for an exact model ID from provider models PROVIDER. --default selects it for new sessions. Hosted models also need provider login (or an environment credential) and config set hosted PROVIDER/MODEL.',
+    'model set-default':
+      'model set-default NAME|--clear\n  Set or clear the workspace default. An identity override wins, and existing sessions keep their model.',
+    'model test':
+      'model test NAME\n  Check configuration and credentials without sending a model request. Use doctor to check consent for the selected model.',
+    provider:
+      'provider list | models PROVIDER | login PROVIDER [--oauth|--api-key] | logout PROVIDER\n  Register a model separately with model add; login only configures credentials.',
+    'provider models':
+      'provider models PROVIDER\n  List exact model IDs for a provider. Run provider list for provider IDs.',
+    'provider login':
+      'provider login PROVIDER [--oauth|--api-key]\n  Sign in at an interactive terminal. Defaults to OAuth if available. This does not select a model or grant consent to send it conversation data.',
+    config:
+      'config show | set timezone TZ|--clear | set default-model NAME|--clear | set hosted PROVIDER/MODEL|off | set background.JOB NAME|--default|--off | set interactive-max-turns N|--clear',
+    'config set':
+      'config set timezone TZ|--clear\n  config set default-model NAME|--clear\n  config set hosted PROVIDER/MODEL|off\n  config set background.JOB NAME|--default|--off\n  JOB is extraction, reflection or journal.\n  config set interactive-max-turns N|--clear\n  Authorize one hosted model to receive conversation data, or revoke all hosted consent with off. Include the provider even if the model ID itself contains a slash (for example openrouter/openrouter/free). interactive-max-turns sets the tool rounds a user-initiated turn may take (default 20) for coding or longer tasks; --clear restores 20. Scheduled and maintenance work keep their own budgets.',
+    doctor:
+      'doctor\n  Check selected model, credentials, consent and workspace readiness without a model request.',
+    gateway:
+      'gateway [start|status|stop|receipts]\n  Run in the foreground with no arguments, or use start to detach.',
+    serve: 'serve\n  Run the gateway in the foreground.',
+    channels:
+      'channels status\n  Show local and remote channel configuration and delivery counts.',
+    status:
+      'status [ID VALUE]\n  Show runtime diagnostics, or update the lifecycle status of a record.',
+    session:
+      'session list | show REF | search TEXT | export REF | reset REF | new [NAME | PROVIDER MODEL]\n  session turn REF PROVIDER MODEL REQUEST_ID PROMPT | resume REF PROVIDER MODEL SUBMISSION_ID',
+    turn: 'turn PROVIDER MODEL REQUEST_ID PROMPT',
+    resume: 'resume PROVIDER MODEL SUBMISSION_ID',
+    history: 'history\n  Show entries in the root conversation.',
+    save: 'save CATEGORY TITLE BODY [--due VALUE] [--priority VALUE]',
+    recall: 'recall QUERY [CATEGORY]',
+    show: 'show ID',
+    'whats-left': 'whats-left\n  Show the outstanding work overview.',
+    correct: 'correct ID REVISION BODY',
+    undo: 'undo ID [VERSION]',
+    forget: 'forget ID',
+    restore: 'restore ID',
+    list: 'list [CATEGORY]\n  list add REF ITEM | show REF | check REF ITEM | uncheck REF ITEM | remove REF ITEM | undo REF [VERSION]',
+    store: 'store STORE list | show ID | save TITLE BODY | remove ID',
+    ingest: 'ingest URL\n  Keep readable URL content and its source.',
+    backup:
+      'backup create PATH [--encrypt] | restore PATH\n  Make a private operational clone or restore one into an empty directory.',
+    archive: 'archive export PATH | import PATH [APPROVAL]',
+    journal: 'journal list | show [YYYY-MM-DD] | append TEXT',
+    reminder:
+      'reminder add at TIMESTAMP|every SECONDS TITLE BODY | list | show ID | pause ID | resume ID | cancel ID | receipts',
+    audit: 'audit list [--limit N]',
+    users:
+      'users list | status SLUG | add SLUG | suspend SLUG | resume SLUG | archive SLUG | restore SLUG | model SLUG NAME|--clear | hosted SLUG MODEL|off',
+    profile:
+      'profile show [TARGET] | name NAME [STYLE] | correct TARGET ID REVISION BULLET | reject|forget|restore TARGET ID REVISION',
+    onboarding: 'onboarding status | pause | resume | complete | reset',
+    tick: 'tick\n  Process due reminders and background work once.',
+    approve:
+      'approve ACTION ARGS\n  Issue a local owner approval for the exact effect. Actions: purge, import, shell-effect.',
+    purge: 'purge CATEGORY_OR_STORE ID APPROVAL',
+  }),
+);
+
+async function chat(
+  ws: Workspace,
+  options: { ref?: string; model?: string } = {},
+) {
+  await ensureGateway(ws);
+  const connection = await connectLocal(ws);
+  try {
+    let modelLabel: string | undefined;
+    if (!options.ref) {
+      const selected = options.model
+        ? namedModel(ws, options.model)
+        : configuredModel(ws);
+      modelLabel = `${selected.provider}/${selected.modelId}`;
+      const created = await connection.command(
+        'new',
+        options.model ? [options.model] : [],
+      );
+      if (typeof created.session !== 'string')
+        refuse('gateway did not create a conversation');
+      options = { ...options, ref: created.session };
+    }
+    return process.stdin.isTTY
+      ? await interactiveChat(connection, {
+          ...options,
+          modelLabel,
+          historyFile: join(ws.state, 'history', 'chat'),
+        })
+      : await pipedChat(connection, options);
+  } catch (error) {
+    refuse(error instanceof Error ? error.message : 'local request failed');
+  } finally {
+    connection.close();
+  }
 }
 
-async function chat(store: MemoryStore, ref: string | undefined, clock: Clock) {
-  const { ws } = store;
-  const id = ref === undefined ? ROOT_CONVERSATION_ID : liveRef(ws, ref);
-  const reader = await openRuntime(store, undefined, clock);
-  const { model, pending } = await (async () => {
-    try {
-      const conv = await reader.harness?.conversation(id, ctx);
-      if (!conv && ref !== undefined) refuse('live session not found');
-      const model = conv ? (await conv.agent(ctx)).model : configuredModel(ws);
-      if (!model) refuse('live session has no model binding');
-      const pending = (await reader.harness?.inspect(ctx))?.submissions.find(
-        (row) => row.conversationId === id && row.type === 'input',
-      );
-      return { model, pending: pending && scopeOf(ws) + pending.id };
-    } finally {
-      await reader.close();
-    }
-  })();
-  let resume = pending;
-  const lines = createInterface({
-    input: process.stdin,
-    crlfDelay: Infinity,
-    terminal: false,
-  });
-  const prompt = () => {
-    if (process.stdin.isTTY) process.stderr.write('You> ');
-  };
+// Read-only commands never take the writer lease, so an idle gateway cannot
+// block inspecting facts, sessions or diagnostics. Mutations still serialize.
+export function isReadOnly(command: string, args: string[]) {
+  if (['doctor', 'audit', 'channels', 'provider', 'help'].includes(command))
+    return true;
+  if (command === 'status') return args.length === 0;
+  if (command === 'config') return args[0] === 'show';
+  if (command === 'model')
+    return ['list', 'show', 'test'].includes(args[0] ?? '');
+  if (command === 'users') return ['list', 'status'].includes(args[0] ?? '');
+  if (command === 'profile') return (args[0] ?? 'show') === 'show';
+  if (command === 'onboarding') return args[0] === 'status';
+  if (command === 'session')
+    return ['list', 'show', 'search', 'export'].includes(args[0] ?? '');
+  if (command === 'reminder')
+    return ['list', 'show', 'receipts'].includes(args[0] ?? '');
+  if (command === 'store') return ['list', 'show'].includes(args[1] ?? '');
+  if (command === 'journal') return ['list', 'show'].includes(args[0] ?? '');
+  if (command === 'list')
+    return (
+      args.length === 0 ||
+      !['add', 'check', 'uncheck', 'remove', 'undo'].includes(args[0] ?? '')
+    );
+  if (command === 'history') return true;
+  if (command === 'chat') return true;
+  if (command === 'gateway')
+    return ['receipts', 'start', 'status', 'stop'].includes(args[0] ?? '');
+  return false;
+}
+
+function gatewayState(ws: Workspace) {
+  const socket = localSocket(ws);
+  let pid: number | undefined;
   try {
-    if (resume)
-      console.error(
-        'Interrupted turn in this session. Enter /resume to recover it.',
-      );
-    prompt();
-    for await (const line of lines) {
-      const message = line.trim();
-      if (message === '/exit') break;
-      if (
-        !message ||
-        (resume ? message !== '/resume' : message === '/resume')
-      ) {
-        if (message)
-          console.error(
-            resume
-              ? 'Enter /resume before sending a new message.'
-              : 'No interrupted turn to resume.',
-          );
-        prompt();
-        continue;
-      }
-      const runtime = await openRuntime(store, model, clock);
-      try {
-        const result = await runtime.turn(
-          resume ? { resume } : { request: randomUUID(), prompt: message },
-          undefined,
-          id,
-          ref !== undefined,
-        );
-        resume = undefined;
-        if (result.status === 'unanswered') {
-          console.error(
-            `Turn unanswered (${result.reason?.replace(/[^a-z0-9_]/g, '') || 'unknown'}).`,
-          );
-          return 1;
-        }
-        if (result.corrections.some((c) => c.isError))
-          console.error(
-            'A memory correction did not succeed; inspect the session before retrying.',
-          );
-        const answer = result.answer
-          ?.flatMap((m) =>
-            m.role === 'assistant'
-              ? m.content.flatMap((block) =>
-                  block.type === 'text' ? [block.text] : [],
-                )
-              : [],
-          )
-          .join('\n');
-        if (answer)
-          console.log(
-            answer.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu, ''),
-          );
-        else
-          console.error(
-            'No text reply; inspect session history for tool results.',
-          );
-        await runtime.afterReply();
-      } finally {
-        await runtime.close();
-      }
-      prompt();
-    }
-    return 0;
-  } finally {
-    lines.close();
+    const raw = readFileSync(join(ws.state, 'gateway', 'local.pid'), 'utf8');
+    if (/^[1-9][0-9]*\n?$/.test(raw)) pid = Number(raw);
+  } catch {
+    /* No pid file means no gateway was started by this workspace. */
   }
+  return {
+    running: existsSync(socket),
+    socket,
+    pid: pid ?? null,
+  };
+}
+
+async function stopGateway(ws: Workspace) {
+  const state = gatewayState(ws);
+  if (!state.pid) refuse('no local gateway is running');
+  try {
+    process.kill(state.pid, 'SIGTERM');
+  } catch {
+    refuse('local gateway is not running');
+  }
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    if (!existsSync(state.socket)) return { status: 'stopped', pid: state.pid };
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  refuse('gateway did not stop in time');
 }
 
 export async function main(
@@ -174,43 +290,150 @@ export async function main(
   let identity: string | undefined;
   let audit: Audit | undefined;
   try {
-    const [workspaceFlag, path, identityFlag, slug, selected, ...args] = argv;
+    const json = argv.includes('--json');
+    const topic = argv.filter((value) => value !== '--json');
+    let workspaceArg: string | undefined;
+    let identityArg: string | undefined;
+    while (topic[0] === '--workspace' || topic[0] === '--identity') {
+      const [flag, value] = topic.splice(0, 2);
+      if (!value || value.startsWith('--')) refuse(`missing value for ${flag}`);
+      if (flag === '--workspace') {
+        if (workspaceArg !== undefined) refuse('duplicate --workspace');
+        workspaceArg = value;
+      } else {
+        if (identityArg !== undefined) refuse('duplicate --identity');
+        identityArg = value;
+      }
+    }
+    const helpFlag = ['--help', '-h'].includes(topic.at(-1) ?? '');
+    const helpTopic = topic[0] === 'help' ? topic.slice(1) : topic.slice(0, -1);
+    const commandGroup =
+      /^(model|provider|config|session|list|store|backup|archive|journal|reminder|audit|users|profile|onboarding|gateway|channels|approve)$/u;
+    if (
+      !topic.length ||
+      topic[0] === 'help' ||
+      (helpFlag &&
+        (topic.length <= 2 ||
+          (topic.length === 3 && commandGroup.test(topic[0])) ||
+          (topic.length === 4 && topic[0] === 'config' && topic[1] === 'set')))
+    ) {
+      const help =
+        commandHelp.get(helpTopic.join(' ')) ??
+        commandHelp.get(helpTopic.slice(0, 2).join(' ')) ??
+        commandHelp.get(helpTopic[0] ?? '');
+      if (helpTopic.length && !help) refuse('unknown help topic; run help');
+      console.log(
+        help ? `Usage: hc [--workspace PATH] [--identity ID] ${help}` : usage,
+      );
+      return 0;
+    }
+    if (topic[0] === 'login') topic.splice(0, 1, 'provider', 'login');
+    const [selected, ...args] = topic;
+    const path = workspaceArg ?? join(realpathSync(homedir()), '.hermitcrab');
+    const slug = identityArg ?? 'owner';
     command = selected;
     identity = slug;
-    if (
-      workspaceFlag !== '--workspace' ||
-      !path ||
-      identityFlag !== '--identity' ||
-      !slug ||
-      !selected
-    ) {
-      refuse(
-        'usage: --workspace PATH --identity ID init|chat|list|status|show|save|recall|whats-left|correct|undo|forget|restore|purge|approve|store|journal|turn|resume|history|session|archive|onboarding|reminder|tick|serve|gateway',
-      );
+    if (command === 'setup' || command === 'init') {
+      const options =
+        command === 'setup' ? ['--nostr', '--telegram'] : ['--empty'];
+      if (
+        args.some((arg) => !options.includes(arg)) ||
+        new Set(args).size !== args.length ||
+        !/^[a-z][a-z0-9_]{0,31}$/.test(slug)
+      )
+        refuse(
+          `usage: ${command} ${options.map((option) => `[${option}]`).join(' ')} with a valid identity slug`,
+        );
+      if (workspaceArg === undefined && !stat(path)) folder(path, true);
     }
-    const lock = lockWorkspace(path);
+    if (workspaceArg === undefined && !stat(path))
+      refuse('no default workspace at ~/.hermitcrab; run setup');
+    if (command === 'approve' && args[0] === 'shell-effect') {
+      const resolved = resolve(path);
+      if (!stat(resolved)?.isDirectory() || realpathSync(resolved) !== resolved)
+        refuse('invalid workspace path');
+      const ws = new Workspace(resolved, slug);
+      ws.authorize();
+      allow(ws, 'admin');
+      if (existsSync(localSocket(ws))) {
+        const connection = await connectLocal(ws);
+        try {
+          const approval = await connection.command(
+            'approve-shell',
+            args.slice(1),
+          );
+          console.log(JSON.stringify(approval.value));
+          return 0;
+        } catch (error) {
+          refuse(
+            error instanceof Error ? error.message : 'shell approval failed',
+          );
+        } finally {
+          connection.close();
+        }
+      }
+    }
+    // Model/config edits take their short settings lease in mutateWorkspace,
+    // independently of the gateway's long-lived runtime lease.
+    const settingsOnly =
+      command === 'settings' || command === 'model' || command === 'config';
+    const lock =
+      isReadOnly(selected, args) || settingsOnly
+        ? undefined
+        : lockWorkspace(path);
+    const rootPath = lock
+      ? lock.root
+      : (() => {
+          const resolved = resolve(path);
+          if (
+            !stat(resolved)?.isDirectory() ||
+            realpathSync(resolved) !== resolved
+          )
+            refuse('invalid workspace path');
+          return resolved;
+        })();
     let turnRuntime: Awaited<ReturnType<typeof openRuntime>> | undefined;
     try {
-      if (command === 'init') {
-        if (
-          !/^[a-z][a-z0-9_]{0,31}$/.test(slug) ||
-          args.length > 1 ||
-          (args.length && args[0] !== '--empty')
-        ) {
-          refuse('usage: init [--empty] with a valid identity slug');
-        }
-        if (readdirSync(lock.root).length)
-          refuse('init requires an empty directory');
+      if (command === 'backup' && args[0] === 'restore' && args.length === 2) {
+        console.log(
+          JSON.stringify(await restoreBackup(rootPath, args[1], slug)),
+        );
+        return 0;
+      }
+      if (
+        command === 'init' ||
+        (command === 'setup' && !stat(join(rootPath, 'workspace.json')))
+      ) {
+        if (readdirSync(rootPath).length)
+          refuse(
+            'init requires an empty directory; use --workspace PATH to keep existing data untouched',
+          );
         const root = folder(
-          join(folder(join(lock.root, 'identities'), true), slug),
+          join(folder(join(rootPath, 'identities'), true), slug),
           true,
         );
-        if (!args.length)
-          folder(join(folder(join(root, 'memory'), true), 'facts'), true);
-        initOnboarding(root, clock());
+        const empty = command === 'init' && args[0] === '--empty';
+        if (!empty) {
+          const memory = folder(join(root, 'memory'), true);
+          for (const category of categories)
+            folder(join(memory, category), true);
+        }
+        initOnboarding(
+          folder(
+            join(
+              folder(
+                join(folder(join(rootPath, 'system'), true), 'hermitcrab-v2'),
+                true,
+              ),
+              slug,
+            ),
+            true,
+          ),
+          clock(),
+        );
         const id = randomUUID();
         publish(
-          join(lock.root, 'workspace.json'),
+          join(rootPath, 'workspace.json'),
           JSON.stringify(
             {
               version: 2,
@@ -221,6 +444,15 @@ export async function main(
                 [slug]: {
                   active: true,
                   hosted: { enabled: false, models: [] },
+                  ...(empty
+                    ? {}
+                    : {
+                        background: {
+                          extraction: true,
+                          reflection: true,
+                          journal: true,
+                        },
+                      }),
                 },
               },
             },
@@ -229,18 +461,52 @@ export async function main(
           ) + '\n',
           true,
         );
-        console.log(
-          JSON.stringify({ status: 'initialized', id, identity: slug }),
-        );
-        return 0;
+        if (command === 'init') {
+          console.log(
+            JSON.stringify({ status: 'initialized', id, identity: slug }),
+          );
+          return 0;
+        }
       }
-      const ws = new Workspace(lock.root, slug);
+      const ws = new Workspace(rootPath, slug);
       const trail = new Audit(join(ws.system, 'audit'));
       audit = trail;
       const store = new MemoryStore(ws, boundary);
-      if ((command === 'serve' || command === 'gateway') && !args.length) {
-        const config = gatewayConfig(ws);
+      if (command === 'setup' || command === 'settings') {
+        if (command === 'settings' && args.length) refuse('usage: settings');
+        const rendered = await setup(
+          { ws, store, trail, clock, json },
+          args.includes('--nostr'),
+          command === 'settings',
+          args.includes('--telegram'),
+        );
+        console.log(json ? JSON.stringify(rendered.json) : rendered.text);
+        return 0;
+      }
+      if (command === 'gateway' && args[0] === 'start' && args.length === 1) {
+        allow(ws, 'admin');
         configuredModel(ws);
+        await ensureGateway(ws);
+        (await connectLocal(ws)).close();
+        const account = gatewayConfig(ws, true).nostr?.pubkey;
+        console.log(
+          JSON.stringify({
+            ...gatewayState(ws),
+            ...(account ? { nostrPubkey: account } : {}),
+          }),
+        );
+        return 0;
+      }
+      if (command === 'gateway' && args[0] === 'status' && args.length === 1) {
+        console.log(JSON.stringify(gatewayState(ws)));
+        return 0;
+      }
+      if (command === 'gateway' && args[0] === 'stop' && args.length === 1) {
+        console.log(JSON.stringify(await stopGateway(ws)));
+        return 0;
+      }
+      if ((command === 'serve' || command === 'gateway') && !args.length) {
+        const config = gatewayConfig(ws, true);
         const stop = new AbortController();
         const shutdown = () => {
           if (stop.signal.aborted) process.exit(1);
@@ -253,17 +519,16 @@ export async function main(
         try {
           if (config.nostr)
             channels.push(
-              nostr(
-                config.nostr,
-                nostrKey(ws.root, process.env.HERMITCRAB_NOSTR_KEY_FILE),
-              ),
+              nostr(config.nostr, nostrKey(ws.root, nostrKeyPath(ws))),
             );
           if (config.telegram) {
+            const saved = await new FileCredentialStore(ws).read('telegram');
             try {
               channels.push(
                 await telegram(
                   config.telegram,
-                  process.env.HERMITCRAB_TELEGRAM_TOKEN,
+                  process.env.HERMITCRAB_TELEGRAM_TOKEN ||
+                    (saved?.type === 'api_key' ? saved.key : undefined),
                   stop.signal,
                 ),
               );
@@ -274,6 +539,10 @@ export async function main(
           }
           if (!stop.signal.aborted) {
             console.error('HermitCrab gateway listening');
+            if (config.nostr)
+              console.error(
+                `Nostr assistant public key: ${config.nostr.pubkey}`,
+              );
             await runGateway(
               store,
               channels,
@@ -308,10 +577,34 @@ export async function main(
           await runtime.close();
         }
       };
-      if (command === 'chat' && args.length <= 1)
-        return await chat(store, args[0], clock);
+      if (command === 'chat') {
+        let ref: string | undefined;
+        let model: string | undefined;
+        for (let index = 0; index < args.length; index += 1) {
+          if (args[index] === '--model') {
+            if (model !== undefined || !args[index + 1])
+              refuse('usage: chat [SESSION_REF] [--model NAME]');
+            model = args[(index += 1)];
+          } else if (!ref && !args[index].startsWith('--')) ref = args[index];
+          else refuse('usage: chat [SESSION_REF] [--model NAME]');
+        }
+        if (model) namedModel(ws, model);
+        else if (!ref) configuredModel(ws);
+        return await chat(ws, { ref, model });
+      }
       const [a, b, c] = args;
       let result: unknown;
+      const rendered = await operator(command, args, {
+        ws,
+        store,
+        trail,
+        clock,
+        json,
+      });
+      if (rendered) {
+        console.log(json ? JSON.stringify(rendered.json) : rendered.text);
+        return 0;
+      }
       if (command === 'onboarding') {
         if (
           args.length !== 1 ||
@@ -364,16 +657,21 @@ export async function main(
           (['show', 'search', 'export', 'reset'].includes(a) &&
             args.length === 2 &&
             b) ||
-          (a === 'new' && (args.length === 1 || (args.length === 3 && b && c)))
+          (a === 'new' &&
+            (args.length === 1 ||
+              (args.length === 2 && b) ||
+              (args.length === 3 && b && c)))
         )) {
           refuse(
-            'usage: session list|show REF|search TEXT|export REF|reset REF|new [PROVIDER MODEL]',
+            'usage: session list|show REF|search TEXT|export REF|reset REF|new [MODEL | PROVIDER MODEL]',
           );
         }
         const selected =
           a === 'new'
             ? b
-              ? { provider: b, modelId: c }
+              ? c
+                ? { provider: b, modelId: c }
+                : namedModel(ws, b)
               : configuredModel(ws)
             : undefined;
         const runtime = await openRuntime(store, selected, clock);
@@ -425,13 +723,44 @@ export async function main(
             await runtime.close();
           }
         }
-      } else if (command === 'save' && args.length === 3) {
+      } else if (command === 'save') {
+        let due: string | undefined;
+        let priority: string | undefined;
+        const values: string[] = [];
+        for (let index = 0; index < args.length; index += 1) {
+          if (args[index] === '--due' || args[index] === '--priority') {
+            const key = args[index];
+            const value = args[(index += 1)];
+            if (!value)
+              refuse(
+                'usage: save CATEGORY TITLE BODY [--due VALUE] [--priority VALUE]',
+              );
+            if (key === '--due') due = value;
+            else priority = value;
+          } else values.push(args[index]);
+        }
+        if (values.length !== 3)
+          refuse(
+            'usage: save CATEGORY TITLE BODY [--due VALUE] [--priority VALUE]',
+          );
         await idle();
         result = await store.create({
-          category: memoryCategory(a),
-          title: b,
-          body: c,
+          category: memoryCategory(values[0]),
+          title: values[1],
+          body: values[2],
+          due,
+          priority,
           source: 'owner:cli',
+        });
+      } else if (command === 'ingest' && args.length === 1) {
+        await idle();
+        const row = { identity: ws.identity, command: 'ingest' };
+        trail.record('owner.attempt', row);
+        result = await ingestPage(ws, args[0]);
+        trail.record('owner.result', {
+          ...row,
+          status: (result as { status: string }).status,
+          id: (result as { id: string }).id,
         });
       } else if (
         (command === 'recall' &&
@@ -439,7 +768,7 @@ export async function main(
         (command === 'whats-left' && args.length === 0)
       ) {
         if (command === 'whats-left') {
-          result = store.whatsLeft();
+          result = overview(store, clock);
         } else result = store.recall(a, b ? memoryCategory(b) : undefined);
       } else if (command === 'approve' && args.length >= 2) {
         result = approve(ws, trail, approvalAction(a), args.slice(1));
@@ -632,7 +961,7 @@ export async function main(
       try {
         await turnRuntime?.close();
       } finally {
-        lock.close();
+        lock?.close();
       }
     }
   } catch (error) {
@@ -648,5 +977,8 @@ export async function main(
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href
+)
   process.exitCode = await main();

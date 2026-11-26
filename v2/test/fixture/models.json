@@ -1,0 +1,38 @@
+{
+  "providers": {
+    "ollama": {
+      "baseUrl": "http://localhost:11434/v1",
+      "api": "openai-completions",
+      "apiKey": "ollama",
+      "compat": {
+        "supportsStore": false,
+        "supportsDeveloperRole": false,
+        "maxTokensField": "max_tokens"
+      },
+      "models": [
+        {
+          "id": "lfm3:1.7b",
+          "contextWindow": 262144,
+          "maxTokens": 2048,
+          "reasoning": true,
+          "thinkingLevelMap": { "off": "none" }
+        },
+        {
+          "id": "hf.co/NotCherry/Qwen3.5-0.8B-weight-space-programming-GGUF:Q4_K_M",
+          "contextWindow": 262144,
+          "maxTokens": 2048,
+          "reasoning": true,
+          "thinkingLevelMap": { "off": "none" }
+        },
+        { "id": "local/custom:tag" },
+        { "id": "fixture-fast" },
+        { "id": "fixture-reflection" },
+        { "id": "fixture-first" },
+        { "id": "fixture-next" },
+        { "id": "extraction" },
+        { "id": "reflection" },
+        { "id": "journal" }
+      ]
+    }
+  }
+}

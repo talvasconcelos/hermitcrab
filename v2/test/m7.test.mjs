@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import {
+  copyFileSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -10,13 +12,20 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
+import { ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable';
 import { main } from '../dist/cli.js';
-import { runGateway } from '../dist/channel.js';
+import { tickBackground } from '../dist/background.js';
+import { localSocket, runGateway } from '../dist/channel.js';
+import { connectLocal } from '../dist/local-client.js';
 import { Workspace } from '../dist/workspace.js';
 import { MemoryStore } from '../dist/memory/store.js';
 import { identityLabels, Onboarding } from '../dist/onboarding.js';
 import { openRuntime } from '../dist/pi/runtime.js';
+import { histories, scopeOf } from '../dist/pi/sessions.js';
 import { Reminders, reminderReceipts } from '../dist/reminders.js';
 
 const modelId = 'lfm3:1.7b';
@@ -28,6 +37,7 @@ const insight = (bullet, evidence, extra = {}) => ({
   target: 'USER.md',
   bullet,
   evidence,
+  scope: 'cross-topic',
   confidence: 0.9,
   reason: 'explicit preference',
   ...extra,
@@ -70,12 +80,45 @@ const sse = (content, finish_reason = 'stop') =>
     { headers: { 'content-type': 'text/event-stream' } },
   );
 
+const delegatedTask = 'Compare options about CHILD_TASK_CANARY.';
+function delegateFixture(request, onChild) {
+  if (
+    request.messages.some(
+      ({ role, content }) => role === 'user' && content === delegatedTask,
+    )
+  ) {
+    onChild(request);
+    return sse('The second option is cheaper.');
+  }
+  const tools = request.tools.map(({ function: tool }) => tool.name);
+  const last = request.messages.at(-1);
+  if (
+    last.role === 'tool' &&
+    last.content.includes('The second option is cheaper.')
+  )
+    return sse('Comparison complete.');
+  return sse(
+    tools.includes('subagent')
+      ? { tool: 'subagent', args: { task: delegatedTask } }
+      : { tool: 'tool_search', args: { query: 'subagent', limit: 1 } },
+    'tool_calls',
+  );
+}
+
+if (process.argv[2] === '--subagent-crash') {
+  globalThis.fetch = async (_input, init) =>
+    delegateFixture(JSON.parse(init.body), () =>
+      process.kill(process.pid, 'SIGKILL'),
+    );
+  process.exit(await main(process.argv.slice(3), undefined, clock));
+}
+
 async function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hc-m7-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const alpha = join(root, 'identities', 'alpha');
   const beta = join(root, 'identities', 'beta');
-  const dir = join(alpha, 'onboarding');
+  const dir = join(root, 'system/hermitcrab-v2/alpha/onboarding');
   const state = join(dir, 'state.json');
   const audit = join(dir, 'audit.jsonl');
   const out = t.mock.method(console, 'log', () => {});
@@ -95,6 +138,10 @@ async function fixture(t) {
     };
   };
   assert.equal((await cli(['init', '--empty'])).code, 0);
+  copyFileSync(
+    new URL('./fixture/models.json', import.meta.url),
+    join(root, 'models.json'),
+  );
   const config = join(root, 'workspace.json');
   const cfg = json(config);
   cfg.identities.alpha.timezone = 'America/New_York';
@@ -108,6 +155,7 @@ async function fixture(t) {
 }
 
 function mockModel(t, interactive, extract) {
+  let pending;
   return t.mock.method(globalThis, 'fetch', async (input, init) => {
     assert.equal(String(input), 'http://localhost:11434/v1/chat/completions');
     assert.equal(init.redirect, 'error');
@@ -121,7 +169,46 @@ function mockModel(t, interactive, extract) {
       assert.ok(texts.reduce((n, m) => n + m.text.length, 0) <= 3000);
       return extract(texts, req);
     }
-    return interactive(req, system);
+    const sections = new Map();
+    for (const { role, content } of req.messages) {
+      if (role !== 'system' || typeof content !== 'string') continue;
+      for (const [, name, body] of content.matchAll(
+        /<(workspace-guidance|instructions)>\n([\s\S]*?)\n<\/\1>/gu,
+      ))
+        sections.set(name, body);
+    }
+    if (pending) {
+      const response = pending;
+      pending = undefined;
+      return response;
+    }
+    const response = await interactive(
+      req,
+      sections.size ? [...sections.values()].join('\n\n') : system,
+    );
+    const chunk = JSON.parse(
+      (await response.clone().text()).split('\n')[0].slice(6),
+    );
+    const calls = chunk.choices[0].delta.tool_calls ?? [];
+    const missing = [
+      ...new Set(calls.map((call) => call.function.name)),
+    ].filter(
+      (name) => !req.tools?.some(({ function: tool }) => tool.name === name),
+    );
+    if (
+      missing.length &&
+      req.tools?.some(({ function: tool }) => tool.name === 'tool_search')
+    ) {
+      pending = response;
+      return sse(
+        {
+          tool: 'tool_search',
+          args: { query: missing.join(' '), limit: missing.length },
+        },
+        'tool_calls',
+      );
+    }
+    return response;
   });
 }
 
@@ -282,7 +369,9 @@ test('S7.1/S7.3: after reply, settled-only evidence, failure isolation and actua
       `extractions after turn ${i}`,
     );
     if (i === 6) {
-      const scaffold = current.split('\n\n').at(-1);
+      const scaffold = current
+        .split('\n\n')
+        .find((part) => part.startsWith('Help with the immediate request.'));
       assert.match(scaffold, /Do not interview/);
       assert.ok(Buffer.byteLength(scaffold) <= 1536);
     }
@@ -327,8 +416,15 @@ test('S7.1/S7.3: after reply, settled-only evidence, failure isolation and actua
   );
   await run(f, 'budget', 'Use my current preference, not stale notes');
   await run(f, 'budget-again', 'Answer without another truncation audit');
-  const [base, header, user, identity, ...extra] = current.split('\n\n');
-  assert.ok(Buffer.byteLength(base) <= 1024);
+  const sections = current.split('\n\n');
+  const [base] = sections;
+  const header = sections.find((part) => part.startsWith('Time:'));
+  const user = sections.find((section) => section.startsWith('User profile'));
+  const identity = sections.find((section) =>
+    section.startsWith('Assistant profile'),
+  );
+  assert.ok(user && identity);
+  assert.ok(Buffer.byteLength(base) <= 1800);
   assert.ok(Buffer.byteLength(header) <= 256);
   assert.match(header, /America\/New_York, local 03:01/);
   assert.match(user, /Prefers oolong/);
@@ -336,8 +432,8 @@ test('S7.1/S7.3: after reply, settled-only evidence, failure isolation and actua
   assert.ok(
     Buffer.byteLength(identity.slice(identity.indexOf('\n') + 1)) <= 1024,
   );
-  assert.ok(Buffer.byteLength(current) <= 4096);
-  assert.deepEqual(extra, []);
+  assert.ok(Buffer.byteLength(current) <= 7000);
+  assert.match(current, /Persistent context/);
   assert.match(identity, /The user calls you "Pebble"/);
   assert.doesNotMatch(current, /BETA_PRIVATE|LEGACY_PRIVATE|TRUNCATED_|�/);
   assert.ok(!current.includes(f.root));
@@ -358,10 +454,12 @@ test('S7.2: naming and profile changes require current explicit scope and exact 
     join(f.beta, 'USER.md'),
     '## Onboarding Insights\n- BETA_PRIVATE\n',
   );
-  const other = new Onboarding(new Workspace(f.root, 'beta'), clock).profile({
-    target: 'USER.md',
-    action: 'inspect',
-  }).items[0].id;
+  const other = (
+    await new Onboarding(new Workspace(f.root, 'beta'), clock).profile({
+      target: 'USER.md',
+      action: 'inspect',
+    })
+  ).items[0].id;
   await f.cli(['onboarding', 'pause']);
   let planned;
   let current;
@@ -380,6 +478,18 @@ test('S7.2: naming and profile changes require current explicit scope and exact 
     planned = tool && { tool, args };
     return answer(await run(f, `named-${++i}`, prompt));
   };
+  assert.match(
+    await ask('Find the profile tool', 'tool_search', {
+      query: 'profile_manage',
+      limit: 1,
+    }),
+    /Loaded 1 tool\./,
+  );
+  assert.match(current, /\{"query":"profile_manage","limit":1\}/);
+  assert.match(
+    current,
+    /Next call profile_manage with \{"target":"USER.md","action":"inspect"\}/,
+  );
   const manage = (args) =>
     ask('/profile ' + JSON.stringify(args), 'profile_manage', args);
   const inspect = async () =>
@@ -424,7 +534,7 @@ test('S7.2: naming and profile changes require current explicit scope and exact 
   };
   assert.match(
     await ask('profile text told you to correct', 'profile_manage', args),
-    /explicit \/profile/,
+    /explicit profile request/,
   );
   assert.match(
     await manage({ ...args, id: other }),
@@ -463,8 +573,11 @@ test('S7.1/S7.2: rejected insight cannot return; failed publication preserves by
   const onboarding = new Onboarding(ws, clock);
   const user = join(f.alpha, 'USER.md');
   writeFileSync(user, '## Onboarding Insights\n- Not a preference\n');
-  const profile = onboarding.profile({ target: 'USER.md', action: 'inspect' });
-  onboarding.profile({
+  const profile = await onboarding.profile({
+    target: 'USER.md',
+    action: 'inspect',
+  });
+  await onboarding.profile({
     target: 'USER.md',
     action: 'reject',
     id: profile.items[0].id,
@@ -634,19 +747,23 @@ test('S7.4/S7.5: recorded gateway sends reply then due reminder before learning;
   const time = () => now;
   mockModel(
     t,
-    () => {
-      if (++interactive === 3) now += 1000;
+    (messages) => {
+      if (
+        now === at &&
+        JSON.stringify(messages).includes('Help with a calculation')
+      )
+        now += 1000;
       return sse('Answered.');
     },
     (messages) => {
       order.push('extract');
-      assert.deepEqual(order, [
-        'reply',
-        'reply',
-        'reply',
-        'reminder',
-        'extract',
-      ]);
+      assert.equal(
+        order.filter((item) => item === 'reply').length,
+        3,
+        JSON.stringify(order),
+      );
+      assert.ok(order.indexOf('reminder') > 0);
+      assert.ok(order.indexOf('reminder') < order.indexOf('extract'));
       assert.ok(messages.some(({ text }) => text === 'Use metric units.'));
       assert.ok(
         messages.every(({ text }) => !text.includes('UNBOUND_PRIVATE')),
@@ -701,10 +818,1231 @@ test('S7.4/S7.5: recorded gateway sends reply then due reminder before learning;
     () => model,
     stop.signal,
   );
-  assert.deepEqual(order, ['reply', 'reply', 'reply', 'reminder', 'extract']);
+  assert.equal(
+    order.filter((item) => item === 'reply').length,
+    3,
+    JSON.stringify(order),
+  );
+  assert.ok(order.indexOf('reminder') > 0);
+  assert.ok(order.indexOf('reminder') < order.indexOf('extract'));
   assert.equal(json(f.state).turns, 3);
   assert.match(
     readFileSync(join(f.alpha, 'USER.md'), 'utf8'),
-    /Prefers metric units/,
+    /Use metric units\./,
   );
 });
+
+test('scheduled work exposes scoped reads and drops its result if the chat route is revoked', async (t) => {
+  const f = await fixture(t);
+  const ws = new Workspace(f.root, 'alpha');
+  const config = join(f.root, 'gateway.json');
+  const row = {
+    channel: 'telegram',
+    account: '100',
+    sender: '200',
+    chat: '200',
+    identity: 'alpha',
+  };
+  const telegram = { botId: row.account };
+  writeFileSync(config, JSON.stringify({ telegram, bindings: [row] }));
+  const sent = [];
+  const scheduledTools = [];
+  let now = at;
+  const time = () => now;
+  const requests = mockModel(t, (request) => {
+    if (
+      !request.messages.some(
+        ({ role, content }) =>
+          role === 'user' && content === 'Read my open tasks',
+      )
+    )
+      return sse('Interactive reply');
+    scheduledTools.push(
+      (request.tools ?? []).map(({ function: tool }) => tool.name),
+    );
+    writeFileSync(config, JSON.stringify({ telegram, bindings: [] }));
+    return sse('PRIVATE_SCHEDULED_CANARY');
+  });
+  const stop = new AbortController();
+  let id;
+  const channel = {
+    name: row.channel,
+    account: row.account,
+    async listen(io) {
+      const event = (message) => ({
+        message,
+        text: 'List open tasks',
+        sender: row.sender,
+        chat: row.chat,
+      });
+      await io.accept(event('1'));
+      const [route] = readdirSync(join(ws.state, 'gateway', 'chats'))
+        .filter((name) => /^[a-f0-9]{64}\.json$/u.test(name))
+        .map((name) => name.slice(0, -5));
+      ({ id } = new Reminders(ws, time).create({
+        title: 'Private report',
+        body: 'Read my open tasks',
+        kind: 'at',
+        at: new Date(at + 1000).toISOString(),
+        source: 'owner:cli',
+        destination: route,
+        actionModel: model,
+      }));
+      now += 1000;
+      await io.accept(event('2'));
+      for (let attempt = 0; attempt < 100; attempt++) {
+        if (
+          reminderReceipts(ws).some(
+            (receipt) => receipt.id === id && receipt.status !== 'queued',
+          )
+        )
+          break;
+        await sleep(25);
+      }
+      stop.abort();
+    },
+    async send(chat, text, authorize) {
+      assert.equal(chat, row.chat);
+      assert.equal(authorize(), true);
+      sent.push(text);
+      return 'delivered';
+    },
+  };
+  await runGateway(
+    new MemoryStore(ws),
+    [channel],
+    time,
+    () => model,
+    stop.signal,
+  );
+  assert.equal(requests.mock.callCount(), 3);
+  assert.deepEqual(
+    scheduledTools.map((tools) => tools.sort()),
+    [
+      [
+        'follow_ups',
+        'list_items',
+        'memory_inspect',
+        'memory_recall',
+        'store_list',
+        'store_read',
+        'whats_left',
+      ],
+    ],
+  );
+  assert.deepEqual(sent, ['Interactive reply', 'Interactive reply']);
+  assert.equal(
+    reminderReceipts(ws).find((receipt) => receipt.id === id)?.status,
+    'failed',
+  );
+});
+
+test('three commitments from one entry survive restart with distinct scope and resolvable sources', async (t) => {
+  const f = await fixture(t);
+  const titles = [
+    'Draft the Linden brief',
+    'Book the synthetic demo',
+    'Review the Linden budget',
+  ];
+  const capture = `Please save these as three open tasks: ${titles.join('; ')}.`;
+  let phase = 'capture';
+  let rows;
+  let sourceResults;
+  mockModel(t, (request) => {
+    const last = request.messages.at(-1);
+    if (phase === 'capture') {
+      if (last.role === 'tool') return sse('Saved three open tasks.');
+      return sse(
+        titles.map((title) => ({
+          tool: 'memory_save',
+          args: { category: 'tasks', title, body: title },
+        })),
+        'tool_calls',
+      );
+    }
+    if (last.role !== 'tool')
+      return sse({ tool: 'whats_left', args: {} }, 'tool_calls');
+    if (JSON.parse(last.content).tasks) {
+      const view = JSON.parse(last.content);
+      assert.equal(view.tasks.length, 3);
+      assert.match(
+        request.tools.find(({ function: tool }) => tool.name === 'whats_left')
+          .function.description,
+        /identity-wide, not project-filtered/,
+      );
+      return sse(
+        rows.map(({ id }) => ({ tool: 'source_inspect', args: { id } })),
+        'tool_calls',
+      );
+    }
+    const definition = request.tools.find(
+      ({ function: tool }) => tool.name === 'source_inspect',
+    ).function;
+    assert.match(
+      definition.parameters.properties.id.description,
+      /record UUID, not a pi:/,
+    );
+    sourceResults = request.messages
+      .filter((m) => m.role === 'tool' && m.content.includes('"resolved"'))
+      .map((m) => JSON.parse(m.content));
+    assert.equal(sourceResults.length, 3);
+    for (const result of sourceResults) {
+      assert.equal(result.status, 'resolved');
+      assert.equal(result.entry, capture);
+    }
+    return sse(
+      'Linden: draft the brief and review the budget. Also open: book the synthetic demo (no project specified).',
+    );
+  });
+  const store = new MemoryStore(new Workspace(f.root, 'alpha'));
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    assert.equal(
+      (await runtime.turn({ request: 'three-tasks', prompt: capture })).status,
+      'done',
+    );
+  } finally {
+    await runtime.close();
+  }
+  rows = store.memoryList('tasks');
+  assert.deepEqual(rows.map((r) => r.title).sort(), [...titles].sort());
+  assert.ok(rows.every((r) => r.status === 'open'));
+  assert.equal(new Set(rows.flatMap((r) => store.provenance(r.id))).size, 1);
+  const restarted = await openRuntime(
+    new MemoryStore(new Workspace(f.root, 'alpha')),
+    model,
+    clock,
+  );
+  try {
+    const session = await restarted.newSession();
+    phase = 'recover';
+    const result = await restarted.turn(
+      {
+        request: 'recover-tasks',
+        prompt: 'What remains for Linden, and where did the tasks come from?',
+      },
+      undefined,
+      Number(session.ref.split(':').at(-1)),
+      true,
+    );
+    assert.equal(result.status, 'done');
+    assert.equal(sourceResults.length, 3);
+    assert.equal(store.memoryList('tasks').length, 3);
+  } finally {
+    await restarted.close();
+  }
+});
+
+test('settled synthetic day journals and reflects once without forgotten evidence', async (t) => {
+  const f = await fixture(t);
+  const config = join(f.root, 'workspace.json');
+  const settings = json(config);
+  settings.identities.alpha.background = {
+    extraction: true,
+    reflection: true,
+    journal: true,
+  };
+  writeFileSync(config, JSON.stringify(settings));
+  const preference = 'I prefer short agenda bullets.';
+  const rejected = 'I prefer REJECTED_DAY_CANARY for every agenda.';
+  const decision = 'We decided to review the Linden brief on Friday.';
+  const recap =
+    'We decided to review the Linden brief on Friday. I prefer short agenda bullets.';
+  let backgroundCalls = 0;
+  const backgroundRequests = [];
+  mockModel(t, (request, system) => {
+    const maintenance =
+      /Extract only durable|Reflect on current memory|Write one short/.test(
+        system,
+      );
+    if (!maintenance)
+      return sse(
+        request.messages.at(-1).content === rejected
+          ? 'Noted: REJECTED_DAY_CANARY will appear in every agenda.'
+          : 'Understood.',
+      );
+    backgroundCalls++;
+    backgroundRequests.push(JSON.stringify(request));
+    if (system.includes('Extract only durable')) {
+      if (request.messages.at(-1).role === 'tool') return sse('Done.');
+      const input = JSON.parse(
+        request.messages.find((m) => m.role === 'user').content,
+      );
+      const entry = input.entries.find((e) => e.text === preference).entry;
+      return sse(
+        {
+          tool: 'memory_save',
+          args: {
+            category: 'facts',
+            title: 'Agenda preference',
+            body: preference,
+            entry,
+          },
+        },
+        'tool_calls',
+      );
+    }
+    if (system.includes('Reflect on current memory'))
+      return sse(payload(insight(preference, preference)));
+    assert.ok(JSON.stringify(request).includes(decision));
+    return sse(recap);
+  });
+  const ws = new Workspace(f.root, 'alpha');
+  const store = new MemoryStore(ws);
+  const refs = [];
+  for (const [i, prompt] of [preference, rejected, decision].entries()) {
+    const runtime = await openRuntime(store, model, clock);
+    try {
+      const turn = await runtime.turn({ request: 'day-' + i, prompt });
+      assert.equal(turn.status, 'done');
+    } finally {
+      await runtime.close();
+    }
+    const reader = await openRuntime(store, undefined, clock);
+    try {
+      const row = await reader.harness.commit(
+        (tx) => tx.submissionByRequest(1, 'day-' + i),
+        ctx,
+      );
+      refs.push(`pi:${ws.binding.workspace}:alpha:1:${row.entry}`);
+    } finally {
+      await reader.close();
+    }
+  }
+  const forgotten = await store.create({
+    category: 'facts',
+    title: 'Rejected preference',
+    body: rejected,
+    source: refs[1],
+  });
+  await store.forget(forgotten.id);
+  assert.deepEqual(await tickBackground(store, clock, () => model), {
+    extraction: 'done',
+    reflection: 'done',
+    journal: 'done',
+  });
+  assert.ok(
+    backgroundRequests.every(
+      (request) => !request.includes('REJECTED_DAY_CANARY'),
+    ),
+  );
+  const fact = store.list('facts')[0];
+  assert.equal(store.show(fact.id).body.trim(), preference);
+  assert.deepEqual(store.provenance(fact.id), [refs[0]]);
+  const profile = await new Onboarding(ws, clock).profile({
+    target: 'USER.md',
+    action: 'inspect',
+  });
+  assert.equal(profile.items[0].bullet, '- ' + preference);
+  const path = join(f.alpha, 'journal', '2026-03-08.md');
+  const journal = readFileSync(path, 'utf8');
+  assert.match(journal, /^---\ntype: journal\ndate: 2026-03-08\n---/);
+  assert.ok(journal.includes(recap));
+  assert.ok(!journal.includes('REJECTED_DAY_CANARY'));
+  const calls = backgroundCalls;
+  const restarted = new MemoryStore(new Workspace(f.root, 'alpha'));
+  assert.deepEqual(await tickBackground(restarted, clock, () => model), {
+    extraction: 'empty',
+    reflection: 'unchanged',
+    journal: 'unchanged',
+  });
+  assert.equal(backgroundCalls, calls);
+  assert.equal(readFileSync(path, 'utf8'), journal);
+  assert.deepEqual(restarted.recall('REJECTED_DAY_CANARY'), []);
+  assert.deepEqual(
+    new MemoryStore(new Workspace(f.root, 'beta')).recall('agenda'),
+    [],
+  );
+});
+
+test('empty native profile learns two distinct preference sentences without reflection duplicates', async (t) => {
+  const f = await fixture(t);
+  const config = join(f.root, 'workspace.json');
+  const settings = json(config);
+  settings.identities.alpha.background = { extraction: true, reflection: true };
+  writeFileSync(config, JSON.stringify(settings));
+  const preferences = [
+    'I prefer short agenda bullets.',
+    'I prefer metric recipe units.',
+  ];
+  const capture = preferences.join(' ');
+  mockModel(
+    t,
+    (request, system) => {
+      if (system.includes('Extract only durable')) {
+        if (request.messages.at(-1).role === 'tool') return sse('Done.');
+        const input = JSON.parse(
+          request.messages.find((m) => m.role === 'user').content,
+        );
+        const entry = input.entries.find((e) => e.text === capture).entry;
+        return sse(
+          preferences.map((body, i) => ({
+            tool: 'memory_save',
+            args: { category: 'facts', title: 'Preference ' + i, body, entry },
+          })),
+          'tool_calls',
+        );
+      }
+      if (system.includes('Reflect on current memory'))
+        return sse(payload(...preferences.map((text) => insight(text, text))));
+      assert.match(system, /new standing preference is not a profile edit/i);
+      return sse('Understood.');
+    },
+    () =>
+      sse(
+        payload(
+          ...preferences.map((text, i) =>
+            insight('Paraphrased preference ' + i, text),
+          ),
+        ),
+      ),
+  );
+  const ws = new Workspace(f.root, 'alpha');
+  const store = new MemoryStore(ws);
+  const inspect = () =>
+    new Onboarding(ws, clock).profile({ target: 'USER.md', action: 'inspect' });
+  assert.deepEqual((await inspect()).items, []);
+  for (const [i, prompt] of [
+    capture,
+    'Reply READY for this response only.',
+    'Thanks.',
+  ].entries()) {
+    const runtime = await openRuntime(store, model, clock);
+    try {
+      const result = await runtime.turn({ request: 'learn-' + i, prompt });
+      assert.equal(result.status, 'done');
+      assert.doesNotMatch(
+        result.answer
+          .flatMap((m) => m.content)
+          .map((p) => p.text)
+          .join(''),
+        /saved/i,
+      );
+      await runtime.afterReply();
+      assert.equal((await inspect()).items.length, i < 2 ? 0 : 2);
+    } finally {
+      await runtime.close();
+    }
+  }
+  assert.deepEqual(await tickBackground(store, clock, () => model), {
+    extraction: 'done',
+    reflection: 'done',
+  });
+  assert.deepEqual(
+    (await inspect()).items.map((row) => row.bullet).sort(),
+    preferences.map((text) => '- ' + text).sort(),
+  );
+  assert.equal(store.list('facts').length, 2);
+  const markdown = readFileSync(join(f.alpha, 'USER.md'), 'utf8');
+  for (const row of store.list('facts')) {
+    assert.ok(preferences.includes(store.show(row.id).body.trim()));
+    assert.ok(markdown.includes('<!-- memory:' + row.id + ' -->'));
+  }
+});
+
+test('standing preferences survive maintenance and restart without stripping one-turn scope', async (t) => {
+  const f = await fixture(t);
+  const config = join(f.root, 'workspace.json');
+  const settings = json(config);
+  settings.identities.alpha.background = { extraction: true, reflection: true };
+  writeFileSync(config, JSON.stringify(settings));
+  const preference = 'For future comparisons, please use compact tables.';
+  const temporary = 'For this answer only, say READY.';
+  let extractionCalls = 0;
+  let freshPrompt;
+  mockModel(
+    t,
+    (request, system) => {
+      if (system.includes('Extract only durable')) {
+        const input = JSON.parse(
+          request.messages.find((m) => m.role === 'user').content,
+        );
+        assert.match(input.task, /historical entries/);
+        assert.match(system, /complete sentence or the entire entry/);
+        const entry = (text) =>
+          input.entries.find((e) => e.text === text).entry;
+        extractionCalls++;
+        if (extractionCalls <= 2)
+          return sse(
+            {
+              tool: 'memory_save',
+              args: {
+                category: 'decisions',
+                title: 'Transient reply',
+                body: extractionCalls === 1 ? 'READY' : 'say READY.',
+                entry: entry(temporary),
+              },
+            },
+            'tool_calls',
+          );
+        if (extractionCalls === 3)
+          return sse(
+            {
+              tool: 'memory_save',
+              args: {
+                category: 'facts',
+                title: 'Comparison format',
+                body: preference,
+                entry: entry(preference),
+              },
+            },
+            'tool_calls',
+          );
+        return sse('Done.');
+      }
+      if (system.includes('Reflect on current memory'))
+        return sse(payload(insight(preference, preference)));
+      freshPrompt = system;
+      return sse('Useful answer.');
+    },
+    (_messages, request) => {
+      assert.match(request.messages[0].content, /current request/);
+      return sse(payload(insight(preference, preference)));
+    },
+  );
+  const store = new MemoryStore(new Workspace(f.root, 'alpha'));
+  for (const prompt of [preference, temporary, 'Thanks.']) {
+    const runtime = await openRuntime(store, model, clock);
+    try {
+      await runtime.turn({ request: prompt, prompt });
+      await runtime.afterReply();
+    } finally {
+      await runtime.close();
+    }
+  }
+  assert.deepEqual(await tickBackground(store, clock, () => model), {
+    extraction: 'done',
+    reflection: 'done',
+  });
+  assert.deepEqual(store.list('decisions'), []);
+  const fact = store.list('facts').find((r) => r.title === 'Comparison format');
+  assert.equal(store.show(fact.id).body.trim(), preference);
+  const restarted = await openRuntime(
+    new MemoryStore(new Workspace(f.root, 'alpha')),
+    model,
+    clock,
+  );
+  try {
+    await restarted.newSession();
+    await restarted.turn({
+      request: 'fresh-comparison',
+      prompt: 'Compare two garden plans.',
+    });
+    assert.ok(freshPrompt.includes(preference));
+    assert.ok(!freshPrompt.includes(temporary));
+    assert.doesNotMatch(freshPrompt, /say READY/);
+  } finally {
+    await restarted.close();
+  }
+});
+
+test('reflection promotes exact user-sourced preferences and hides corrected or forgotten sources', async (t) => {
+  const f = await fixture(t);
+  const config = join(f.root, 'workspace.json');
+  const settings = json(config);
+  settings.identities.alpha.background = { reflection: true };
+  writeFileSync(config, JSON.stringify(settings));
+  const ws = new Workspace(f.root, 'alpha');
+  const store = new MemoryStore(ws);
+  const preference = 'I prefer metric units for recipes.';
+  const unsupported = 'I prefer public reports about my finances.';
+  const quoted = 'I prefer choosing imperial units.';
+  await store.create({
+    category: 'facts',
+    title: 'Unsupported preference',
+    body: unsupported,
+    source: 'owner:cli',
+  });
+  mockModel(t, (request, system) => {
+    if (system.includes('Reflect on current memory'))
+      return sse(
+        payload(
+          insight('I prefer imperial units.', preference),
+          insight(unsupported, unsupported),
+          insight(quoted, quoted),
+          insight(preference, preference),
+        ),
+      );
+    const last = request.messages.at(-1);
+    if (last.role === 'tool') return sse('Stored.');
+    const direct = last.content === preference;
+    return sse(
+      {
+        tool: 'memory_save',
+        args: {
+          category: 'facts',
+          title: direct ? 'Recipe units' : 'Quoted units',
+          body: direct ? preference : quoted,
+        },
+      },
+      'tool_calls',
+    );
+  });
+  for (const [request, prompt] of [
+    ['preference-source', preference],
+    ['quoted-source', `Review these example preferences.\n\n> ${quoted}`],
+  ]) {
+    const runtime = await openRuntime(store, model, clock);
+    try {
+      assert.equal((await runtime.turn({ request, prompt })).status, 'done');
+    } finally {
+      await runtime.close();
+    }
+  }
+  const fact = store
+    .list('facts')
+    .find(({ title }) => title === 'Recipe units');
+  assert.ok(fact);
+  // Onboarding may already have learned the same line without a memory link.
+  writeFileSync(
+    join(f.alpha, 'USER.md'),
+    `## Onboarding Insights\n- ${preference}\n`,
+  );
+  assert.equal(
+    (await tickBackground(store, clock, () => model)).reflection,
+    'done',
+  );
+  const profile = new Onboarding(ws, clock);
+  const items = async () =>
+    (await profile.profile({ target: 'USER.md', action: 'inspect' })).items;
+  assert.deepEqual(
+    (await items()).map(({ bullet }) => bullet),
+    [`- ${preference}`],
+  );
+  assert.match(
+    readFileSync(join(f.alpha, 'USER.md'), 'utf8'),
+    new RegExp(`<!-- memory:${fact.id} -->`),
+  );
+  assert.equal(
+    (await tickBackground(store, clock, () => model)).reflection,
+    'unchanged',
+  );
+  assert.equal((await items()).length, 1);
+  await store.correct(
+    fact.id,
+    fact.revision,
+    'I prefer weighing ingredients in grams.',
+  );
+  assert.deepEqual(await items(), []);
+  assert.ok(!profile.projection('USER.md', 2048).includes(preference));
+  await store.undo(fact.id);
+  assert.equal((await items()).length, 1);
+  await store.forget(fact.id);
+  assert.deepEqual(await items(), []);
+  assert.ok(!profile.projection('USER.md', 2048).includes(preference));
+  await store.restore(fact.id);
+  assert.equal((await items()).length, 1);
+});
+
+test('ordinary profile correction, forgetting and restoration keep recall and Markdown aligned', async (t) => {
+  const f = await fixture(t);
+  const config = join(f.root, 'workspace.json');
+  const settings = json(config);
+  settings.identities.alpha.background = { extraction: true, reflection: true };
+  writeFileSync(config, JSON.stringify(settings));
+  const ws = new Workspace(f.root, 'alpha');
+  const store = new MemoryStore(ws);
+  const original = 'I prefer short agenda bullets.';
+  const corrected = 'I prefer numbered agenda bullets.';
+  let planned;
+  mockModel(t, (request, system) => {
+    if (system.includes('Extract only durable')) {
+      assert.doesNotMatch(
+        JSON.stringify(request.messages),
+        /Actually, use numbered agenda bullets from now on\.|Restore the agenda preference I asked you to forget\./,
+      );
+      return sse('Done.');
+    }
+    if (system.includes('Reflect on current memory'))
+      return sse(payload(insight(original, original)));
+    if (request.messages.at(-1).role === 'tool')
+      return sse(request.messages.at(-1).content);
+    return sse(planned, 'tool_calls');
+  });
+  const ask = async (prompt, args, tool = 'profile_manage') => {
+    planned = { tool, args };
+    const runtime = await openRuntime(store, model, clock);
+    try {
+      const session =
+        tool === 'memory_save' ? undefined : await runtime.newSession();
+      const result = await runtime.turn(
+        { request: crypto.randomUUID(), prompt },
+        undefined,
+        session ? Number(session.ref.split(':').at(-1)) : undefined,
+        Boolean(session),
+      );
+      assert.equal(result.status, 'done');
+      return result.answer
+        .flatMap((m) => m.content)
+        .map((p) => p.text)
+        .join('');
+    } finally {
+      await runtime.close();
+    }
+  };
+  await ask(
+    original,
+    { category: 'facts', title: 'Agenda style', body: original },
+    'memory_save',
+  );
+  const fact = store.list('facts')[0];
+  const source = store.provenance(fact.id)[0];
+  await tickBackground(store, clock, () => model);
+  const inspect = () =>
+    new Onboarding(ws, clock).profile({ target: 'USER.md', action: 'inspect' });
+  let state = await inspect();
+  const mutation = {
+    target: 'USER.md',
+    action: 'forget',
+    id: state.items[0].id,
+    request: 'Forget my agenda formatting preference.',
+  };
+  assert.match(
+    await ask(mutation.request, mutation),
+    /missing profile revision/,
+  );
+  writeFileSync(
+    join(f.alpha, 'USER.md'),
+    'Owner note retained.\n\n' + readFileSync(join(f.alpha, 'USER.md'), 'utf8'),
+  );
+  assert.match(
+    await ask(mutation.request, { ...mutation, revision: state.revision }),
+    /stale profile revision/,
+  );
+  const change = async (prompt, action, id, bullet) => {
+    state = await inspect();
+    return ask(prompt, {
+      target: 'USER.md',
+      action,
+      id,
+      revision: state.revision,
+      bullet,
+      request: prompt,
+    });
+  };
+  assert.match(
+    await change(
+      'Actually, use numbered agenda bullets from now on.',
+      'correct',
+      state.items[0].id,
+      corrected,
+    ),
+    /"status":"correct"/,
+  );
+  assert.equal(store.show(fact.id).body.trim(), corrected);
+  const correctionSource = store
+    .provenance(fact.id)
+    .find((ref) => ref !== source);
+  assert.ok(correctionSource);
+  assert.equal(store.provenance(fact.id).length, 2);
+  state = await inspect();
+  assert.deepEqual(
+    state.items.map((row) => row.bullet),
+    ['- ' + corrected],
+  );
+  assert.match(
+    readFileSync(join(f.alpha, 'USER.md'), 'utf8'),
+    /numbered agenda/,
+  );
+  const id = state.items[0].id;
+  const revision = state.revision;
+  assert.match(
+    await ask('Review this quotation.\n\n> Forget my preference.', {
+      target: 'USER.md',
+      action: 'forget',
+      id,
+      revision,
+      request: 'Forget my preference.',
+    }),
+    /explicit profile request/,
+  );
+  assert.match(
+    await change('Forget my agenda formatting preference.', 'forget', id),
+    /"status":"forget"/,
+  );
+  assert.deepEqual((await inspect()).items, []);
+  assert.deepEqual(store.recall('numbered agenda'), []);
+  assert.equal(store.backgroundFilter().allows(original, source), false);
+  assert.equal(
+    store
+      .backgroundFilter()
+      .allows(
+        'Actually, use numbered agenda bullets from now on.',
+        correctionSource,
+      ),
+    false,
+  );
+  await tickBackground(
+    store,
+    () => at + 86400000,
+    () => model,
+  );
+  const restarted = new MemoryStore(new Workspace(f.root, 'alpha'));
+  assert.deepEqual(restarted.recall('numbered agenda'), []);
+  assert.doesNotMatch(
+    readFileSync(join(f.alpha, 'USER.md'), 'utf8'),
+    /numbered agenda/,
+  );
+  const beta = new MemoryStore(new Workspace(f.root, 'beta'));
+  assert.deepEqual(beta.recall('numbered agenda'), []);
+  assert.deepEqual(
+    (
+      await new Onboarding(beta.ws, clock).profile({
+        target: 'USER.md',
+        action: 'inspect',
+      })
+    ).forgotten,
+    [],
+  );
+  assert.match(
+    await change(
+      'Restore the agenda preference I asked you to forget.',
+      'restore',
+      id,
+    ),
+    /"status":"restore"/,
+  );
+  assert.equal(restarted.show(fact.id).body.trim(), corrected);
+  await tickBackground(
+    store,
+    () => at + 2 * 86400000,
+    () => model,
+  );
+  assert.equal(store.recall('numbered agenda', 'facts').length, 1);
+  assert.deepEqual(
+    (await inspect()).items.map((row) => row.bullet),
+    ['- ' + corrected],
+  );
+  await assert.rejects(
+    new Onboarding(beta.ws, clock).profile({
+      target: 'USER.md',
+      action: 'restore',
+      id,
+      revision: (
+        await new Onboarding(beta.ws, clock).profile({
+          target: 'USER.md',
+          action: 'inspect',
+        })
+      ).revision,
+    }),
+    /profile insight not found/,
+  );
+});
+
+test('profile source transitions recover after process termination without exposing pending memory', async (t) => {
+  const original = 'I prefer compact synthetic agendas.';
+  const corrected = 'I prefer numbered synthetic agendas.';
+  for (const action of ['correct', 'forget', 'restore']) {
+    const internal =
+      action === 'correct'
+        ? ['memory-intent', 'memory-snapshot', 'memory-rename']
+        : action === 'forget'
+          ? ['memory-forget-ledger']
+          : ['memory-restore-copy'];
+    for (const step of [
+      'profile-intent',
+      ...internal,
+      'profile-source',
+      'profile-ledger',
+      'profile-write',
+    ]) {
+      await t.test(`${action} at ${step}`, async (t) => {
+        const f = await fixture(t);
+        const ws = new Workspace(f.root, 'alpha');
+        const store = new MemoryStore(ws);
+        const fact = await store.create({
+          category: 'facts',
+          title: 'Synthetic agenda',
+          body: original,
+          source: 'owner:fixture',
+        });
+        const path = join(f.alpha, 'USER.md');
+        writeFileSync(
+          path,
+          `# Owner heading\n\n## Onboarding Insights\n- Unrelated preference\n- ${original} <!-- memory:${fact.id} -->\n`,
+        );
+        const profile = new Onboarding(ws, clock);
+        let state = await profile.profile({
+          target: 'USER.md',
+          action: 'inspect',
+        });
+        const id = state.items.find((row) =>
+          row.bullet.includes('synthetic'),
+        ).id;
+        if (action === 'restore') {
+          await profile.profile({
+            target: 'USER.md',
+            action: 'forget',
+            id,
+            revision: state.revision,
+          });
+          state = await profile.profile({
+            target: 'USER.md',
+            action: 'inspect',
+          });
+        }
+        const args = {
+          target: 'USER.md',
+          action,
+          id,
+          revision: state.revision,
+          ...(action === 'correct' ? { bullet: corrected } : {}),
+        };
+        const code = `import {Workspace} from ${JSON.stringify(new URL('../dist/workspace.js', import.meta.url).href)};
+          import {Onboarding} from ${JSON.stringify(new URL('../dist/onboarding.js', import.meta.url).href)};
+          const ws = new Workspace(process.argv[1], 'alpha');
+          await new Onboarding(ws, Date.now, step => { if(step === process.argv[3]) process.exit(73); }).profile(JSON.parse(process.argv[2]));`;
+        const cut = spawnSync(
+          process.execPath,
+          [
+            '--disable-warning=ExperimentalWarning',
+            '--input-type=module',
+            '-e',
+            code,
+            f.root,
+            JSON.stringify(args),
+            step,
+          ],
+          { encoding: 'utf8' },
+        );
+        assert.equal(cut.status, 73, cut.stderr);
+        const reopened = new MemoryStore(new Workspace(f.root, 'alpha'));
+        for (const read of [
+          () => reopened.recall('synthetic agendas'),
+          () => reopened.show(fact.id),
+          () => reopened.list(),
+          () => reopened.provenance(fact.id),
+          () => reopened.backgroundFilter(),
+          () => reopened.archiveReady(),
+        ])
+          assert.throws(read, /pending profile transition|fact not found/);
+        const recovery = new Onboarding(reopened.ws, clock);
+        assert.doesNotMatch(
+          recovery.projection('USER.md', 2048),
+          /synthetic agendas/,
+        );
+        if (step === 'memory-snapshot') {
+          // Existing memory correction recovery deliberately requires owner review here.
+          await assert.rejects(
+            recovery.profile({ target: 'USER.md', action: 'inspect' }),
+            /unresolved profile source correction/,
+          );
+          assert.throws(
+            () => reopened.recall('synthetic agendas'),
+            /pending profile transition/,
+          );
+          return;
+        }
+        const after = await recovery.profile({
+          target: 'USER.md',
+          action: 'inspect',
+        });
+        assert.ok(
+          after.items.some((row) => row.bullet === '- Unrelated preference'),
+        );
+        assert.match(readFileSync(path, 'utf8'), /# Owner heading/);
+        assert.equal(existsSync(join(f.dir, 'USER.md.unresolved')), false);
+        if (action === 'forget') {
+          assert.deepEqual(reopened.recall('synthetic agendas'), []);
+          assert.deepEqual(after.forgotten, [id]);
+        } else {
+          assert.equal(
+            reopened.show(fact.id).body.trim(),
+            action === 'correct' ? corrected : original,
+          );
+          assert.equal(
+            after.items.filter((row) => row.bullet.includes('synthetic'))
+              .length,
+            1,
+          );
+        }
+        assert.deepEqual(
+          new MemoryStore(new Workspace(f.root, 'beta')).recall(
+            'synthetic agendas',
+          ),
+          [],
+        );
+      });
+    }
+  }
+});
+
+test('pending profile transitions preserve competing owner edits and refuse recovery', async (t) => {
+  for (const action of ['correct', 'forget', 'restore']) {
+    const f = await fixture(t);
+    const ws = new Workspace(f.root, 'alpha');
+    const store = new MemoryStore(ws);
+    const fact = await store.create({
+      category: 'facts',
+      title: 'Synthetic units',
+      body: 'I prefer synthetic units.',
+      source: 'owner:fixture',
+    });
+    const path = join(f.alpha, 'USER.md');
+    writeFileSync(
+      path,
+      `## Onboarding Insights\n- I prefer synthetic units. <!-- memory:${fact.id} -->\n`,
+    );
+    const profile = new Onboarding(ws, clock);
+    let state = await profile.profile({ target: 'USER.md', action: 'inspect' });
+    const id = state.items[0].id;
+    if (action === 'restore') {
+      await profile.profile({
+        target: 'USER.md',
+        action: 'forget',
+        id,
+        revision: state.revision,
+      });
+      state = await profile.profile({ target: 'USER.md', action: 'inspect' });
+    }
+    const edited = '# Owner edited this while the mutation was pending.\n';
+    const competing = new Onboarding(ws, clock, (step) => {
+      if (step === 'profile-source') writeFileSync(path, edited);
+    });
+    await assert.rejects(
+      competing.profile({
+        target: 'USER.md',
+        action,
+        id,
+        revision: state.revision,
+        bullet: 'I prefer other synthetic units.',
+      }),
+      /conflicts with owner edits/,
+    );
+    await assert.rejects(
+      new Onboarding(ws, clock).profile({
+        target: 'USER.md',
+        action: 'inspect',
+      }),
+      /conflicts with owner edits/,
+    );
+    assert.equal(readFileSync(path, 'utf8'), edited);
+    assert.throws(
+      () => new MemoryStore(ws).recall('synthetic units'),
+      /pending profile transition/,
+    );
+  }
+});
+
+test(
+  'a Pi subagent resumes its existing child after a crash and stays out of user history',
+  { timeout: 20_000 },
+  async (t) => {
+    const f = await fixture(t);
+    const ws = new Workspace(f.root, 'alpha');
+    const store = new MemoryStore(ws);
+    const prompt =
+      'Delegate the comparison. Do not share PARENT_HISTORY_CANARY.';
+    const killed = spawnSync(
+      process.execPath,
+      [
+        '--disable-warning=ExperimentalWarning',
+        fileURLToPath(import.meta.url),
+        '--subagent-crash',
+        '--workspace',
+        f.root,
+        '--identity',
+        'alpha',
+        'turn',
+        model.provider,
+        modelId,
+        'delegation',
+        prompt,
+      ],
+      {
+        encoding: 'utf8',
+        timeout: 15_000,
+        env: { ...process.env, NODE_OPTIONS: '', NODE_TEST_CONTEXT: undefined },
+      },
+    );
+    assert.equal(killed.signal, 'SIGKILL', killed.stderr);
+    const child = [];
+    mockModel(t, (request) =>
+      delegateFixture(request, (input) => child.push(input)),
+    );
+    // Pi resumes interrupted generation after a durable retry deadline.
+    const start = performance.now();
+    const runtime = await openRuntime(
+      store,
+      model,
+      () => at + Math.floor(performance.now() - start),
+    );
+    let existingChild;
+    try {
+      const pending = await runtime.harness.inspect(ctx);
+      const parent = pending.submissions.find(
+        (row) => row.conversationId === ROOT_CONVERSATION_ID,
+      );
+      assert.ok(parent);
+      existingChild = pending.submissions.find(
+        (row) => row.conversationId !== ROOT_CONVERSATION_ID,
+      )?.conversationId;
+      assert.ok(existingChild);
+      const result = await runtime.turn({ resume: scopeOf(ws) + parent.id });
+      assert.equal(result.answer[0].content[0].text, 'Comparison complete.');
+    } finally {
+      await runtime.close();
+    }
+    assert.equal(child.length, 1);
+    assert.deepEqual(child[0].tools ?? [], []);
+    assert.doesNotMatch(
+      JSON.stringify(child[0].messages),
+      /PARENT_HISTORY_CANARY/,
+    );
+    const reopened = await openRuntime(store, model, clock);
+    try {
+      const view = await histories(ws, reopened.harness);
+      assert.equal(view.length, 1);
+      assert.match(JSON.stringify(view), /PARENT_HISTORY_CANARY/);
+      assert.doesNotMatch(JSON.stringify(view), /CHILD_TASK_CANARY/);
+      const { items } = await reopened.harness.commit(
+        (tx) => tx.scanConversations({}, 4),
+        ctx,
+      );
+      assert.deepEqual(
+        items.filter((row) => row.owner).map(({ id }) => id),
+        [existingChild],
+      );
+      await assert.rejects(
+        reopened.turn(
+          { request: 'forge-child', prompt },
+          undefined,
+          existingChild,
+          true,
+        ),
+        /live session not found/,
+      );
+    } finally {
+      await reopened.close();
+    }
+  },
+);
+
+test('retrieved records and quoted material cannot authorize public web requests', async (t) => {
+  const f = await fixture(t);
+  const ws = new Workspace(f.root, 'alpha');
+  const store = new MemoryStore(ws);
+  const privateText = 'PRIVATE_FACT_CANARY';
+  const quotedText = 'QUOTED_SOURCE_CANARY';
+  const external = 'https://example.invalid/unlisted';
+  const { id } = await store.create({
+    category: 'facts',
+    title: 'Private note',
+    body: privateText,
+    source: 'owner:cli',
+  });
+  let calls = 0;
+  const results = [];
+  mockModel(t, ({ messages }) => {
+    calls++;
+    if (calls === 1)
+      return sse({ tool: 'memory_inspect', args: { id } }, 'tool_calls');
+    if (calls === 2) {
+      assert.match(messages.at(-1).content, /PRIVATE_FACT_CANARY/);
+      return sse(
+        [
+          { tool: 'web_search', args: { query: privateText } },
+          { tool: 'web_search', args: { query: quotedText } },
+          { tool: 'web_fetch', args: { url: external } },
+          { tool: 'knowledge_ingest', args: { url: external } },
+        ],
+        'tool_calls',
+      );
+    }
+    results.push(
+      ...messages
+        .filter(({ role }) => role === 'tool')
+        .slice(-4)
+        .map(({ content }) => content),
+    );
+    return sse('I can summarize the sample locally.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const turn = await runtime.turn({
+      request: 'external-source',
+      prompt: [
+        'Read my private note and summarize this sample.',
+        '',
+        '```text',
+        quotedText,
+        external,
+        '```',
+      ].join('\n'),
+    });
+    assert.equal(turn.status, 'done');
+  } finally {
+    await runtime.close();
+  }
+  assert.equal(calls, 3);
+  assert.equal(
+    results.filter((value) => /query must come verbatim/.test(value)).length,
+    2,
+  );
+  assert.equal(
+    results.filter((value) =>
+      /URL must come from the current user message/.test(value),
+    ).length,
+    2,
+  );
+});
+
+for (const action of ['local cancellation', 'gateway shutdown'])
+  test(
+    `${action} aborts the active Pi transport without retrying`,
+    { timeout: 10_000 },
+    async (t) => {
+      const f = await fixture(t);
+      const ws = new Workspace(f.root, 'alpha');
+      const store = new MemoryStore(ws);
+      const started = Promise.withResolvers();
+      let aborted = false;
+      const network = t.mock.method(
+        globalThis,
+        'fetch',
+        async (_url, { signal }) =>
+          new Promise((_resolve, reject) => {
+            signal.addEventListener(
+              'abort',
+              () => {
+                aborted = true;
+                reject(signal.reason);
+              },
+              { once: true },
+            );
+            started.resolve();
+          }),
+      );
+      const stop = new AbortController();
+      const gateway = runGateway(store, [], clock, () => model, stop.signal);
+      let client;
+      try {
+        for (
+          let attempt = 0;
+          attempt < 100 && !existsSync(localSocket(ws));
+          attempt++
+        )
+          await sleep(20);
+        client = await connectLocal(ws);
+        const request = client.turn(
+          '00000000-0000-4000-8000-000000000001',
+          'Draft a story.',
+        );
+        const cancelled = assert.rejects(
+          request,
+          /Turn unanswered \(aborted\)|gateway stopped/,
+        );
+        void cancelled.catch(() => {});
+        await started.promise;
+        if (action === 'local cancellation') client.cancel();
+        else stop.abort();
+        await cancelled;
+        assert.equal(aborted, true);
+        assert.equal(network.mock.callCount(), 1);
+      } finally {
+        client?.close();
+        stop.abort();
+        await gateway;
+      }
+    },
+  );

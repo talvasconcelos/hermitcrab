@@ -17,6 +17,7 @@ import { createModels } from '@earendil-works/pi-ai/models';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { Harness, createRegistry, UserEntry } from '@earendil-works/pi-durable';
 import { BackgroundUnavailable, tickBackground } from '../dist/background.js';
+import { FileCredentialStore } from '../dist/auth.js';
 import { runGateway } from '../dist/channel.js';
 import { Reminders, reminderReceipts } from '../dist/reminders.js';
 import { MemoryStore } from '../dist/memory/store.js';
@@ -53,7 +54,7 @@ function batch(store, refs, index) {
   };
 }
 function ledger(store, rows) {
-  const dir = join(store.ws.system, 'extraction', 'alpha');
+  const dir = join(store.ws.state, 'extraction');
   mkdirSync(dir, { recursive: true });
   for (const row of rows)
     writeFileSync(
@@ -128,7 +129,7 @@ test('more than 8192 consumed submissions progress across bounded restartable sc
       ['draining', 'empty', 'done'].includes(result.extraction),
       JSON.stringify(result),
     );
-    const scan = join(store.ws.system, 'extraction', 'alpha', 'scan.json');
+    const scan = join(store.ws.state, 'extraction', 'scan.json');
     if (tick === 0) assert.equal(result.extraction, 'draining');
     if (tick > 8)
       assert.ok(
@@ -141,7 +142,7 @@ test('more than 8192 consumed submissions progress across bounded restartable sc
     }
   }
   assert.ok(sawFresh, `did not reach submission ${fresh.submission}`);
-  const dir = join(store.ws.system, 'extraction', 'alpha');
+  const dir = join(store.ws.state, 'extraction');
   const completed = readdirSync(dir)
     .filter((name) => /^[a-f0-9]{64}\.json$/.test(name))
     .map((name) => JSON.parse(readFileSync(join(dir, name))));
@@ -194,13 +195,7 @@ test('interrupted legacy migration converges and a full pre-upgrade copy restore
   );
   assert.equal(
     readFileSync(
-      join(
-        restored.ws.system,
-        'extraction',
-        'alpha',
-        'consumed',
-        sha(ref) + '.json',
-      ),
+      join(restored.ws.state, 'extraction', 'consumed', sha(ref) + '.json'),
       'utf8',
     ),
     marker,
@@ -320,6 +315,50 @@ for (const failure of [
   });
 }
 
+test('gateway stop aborts a background provider request without persisting or replaying it', async (t) => {
+  const store = fixture(t);
+  const seed = await openRuntime(store, scriptedRef, clock);
+  try {
+    await seed.turn({
+      request: 'slow-background-input',
+      prompt: 'I prefer short synthetic agendas.',
+    });
+  } finally {
+    await seed.close();
+  }
+  const before = store.list('facts');
+  const stop = new AbortController();
+  t.after(() => stop.abort());
+  let calls = 0;
+  let transportAborted = false;
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    calls++;
+    return new Promise((_resolve, reject) => {
+      const timeout = setTimeout(
+        () => reject(new Error('shutdown signal did not reach the provider')),
+        2000,
+      );
+      init.signal.addEventListener(
+        'abort',
+        () => {
+          clearTimeout(timeout);
+          transportAborted = true;
+          reject(init.signal.reason);
+        },
+        { once: true },
+      );
+      stop.abort();
+    });
+  });
+  const local = () => ({ provider: 'ollama', modelId: 'lfm3:1.7b' });
+  await runGateway(store, [], clock, local, stop.signal);
+  assert.equal(transportAborted, true);
+  assert.equal(calls, 1);
+  assert.deepEqual(store.list('facts'), before);
+  assert.equal((await tickBackground(store, clock, local)).extraction, 'empty');
+  assert.equal(calls, 1);
+});
+
 test('background authorization and corrupted replay state fail closed', async (t) => {
   const store = fixture(t);
   const runtime = await openRuntime(store, scriptedRef, clock);
@@ -343,5 +382,141 @@ test('background authorization and corrupted replay state fail closed', async (t
   assert.equal(
     readdirSync(dir).filter((name) => /^[a-f0-9]{64}\.json$/.test(name)).length,
     0,
+  );
+});
+
+test('named memory jobs use their exact models after restart and never fall back from local to hosted', async (t) => {
+  const store = fixture(t);
+  const seed = await openRuntime(store, scriptedRef, clock);
+  await seed.turn({
+    request: 'roles-input',
+    prompt: 'I prefer concise synthetic agendas.',
+  });
+  await seed.close();
+  await store.create({
+    category: 'facts',
+    title: 'Agenda preference',
+    body: 'I prefer concise synthetic agendas.',
+    source: 'owner:fixture',
+  });
+  const path = join(store.ws.root, 'workspace.json');
+  const config = JSON.parse(readFileSync(path, 'utf8'));
+  const hosted = { provider: 'openrouter', modelId: 'openai/gpt-4.1-mini' };
+  config.models = {
+    extract: { provider: 'ollama', modelId: 'lfm3:1.7b' },
+    reflect: { provider: 'ollama', modelId: 'reflection-fixture' },
+    journal: hosted,
+  };
+  config.identities.alpha.hosted = {
+    enabled: true,
+    models: ['openrouter/openai/gpt-4.1-mini'],
+  };
+  config.identities.alpha.background = {
+    extraction: 'extract',
+    reflection: 'reflect',
+    journal: 'journal',
+  };
+  writeFileSync(path, JSON.stringify(config));
+  const localPath = join(store.ws.root, 'models.json');
+  const local = JSON.parse(readFileSync(localPath, 'utf8'));
+  local.providers.ollama.models.push({ id: 'reflection-fixture' });
+  writeFileSync(localPath, JSON.stringify(local));
+  await new FileCredentialStore(store.ws).modify('openrouter', async () => ({
+    type: 'api_key',
+    key: 'synthetic-only',
+  }));
+  const requests = [];
+  let failLocal = false;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const body = JSON.parse(init.body);
+    requests.push({ host: new URL(url).hostname, model: body.model });
+    if (failLocal)
+      return Response.json(
+        {
+          error: {
+            message: 'synthetic local failure',
+            type: 'invalid_request_error',
+          },
+        },
+        { status: 400 },
+      );
+    if (body.model === 'lfm3:1.7b') {
+      // Changing settings after admission must not reroute this batch.
+      config.identities.alpha.background.extraction = 'reflect';
+      writeFileSync(path, JSON.stringify(config));
+    }
+    const chunk = {
+      id: 'roles',
+      object: 'chat.completion.chunk',
+      model: body.model,
+      choices: [
+        {
+          index: 0,
+          delta: {
+            role: 'assistant',
+            content:
+              body.model === 'reflection-fixture'
+                ? '{"skip":true,"insights":[]}'
+                : 'Synthetic summary.',
+          },
+          finish_reason: 'stop',
+        },
+      ],
+    };
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  });
+  const restarted = new MemoryStore(new Workspace(store.ws.root, 'alpha'));
+  assert.deepEqual(await tickBackground(restarted, clock, () => hosted), {
+    extraction: 'done',
+    reflection: 'done',
+    journal: 'done',
+  });
+  assert.deepEqual(
+    requests.map(({ model }) => model),
+    ['lfm3:1.7b', 'reflection-fixture', 'openai/gpt-4.1-mini'],
+  );
+  assert.equal(requests[2].host, 'openrouter.ai');
+  assert.ok(requests.slice(0, 2).every(({ host }) => host === 'localhost'));
+  for (const [kind, model] of [
+    ['extraction', config.models.extract],
+    ['reflection', config.models.reflect],
+    ['journal', hosted],
+  ]) {
+    const dir = join(store.ws.state, kind);
+    const rows = readdirSync(dir).filter((name) =>
+      /^[a-f0-9]{64}\.json$/.test(name),
+    );
+    assert.ok(
+      rows.some(
+        (name) =>
+          JSON.stringify(
+            JSON.parse(readFileSync(join(dir, name), 'utf8')).model,
+          ) === JSON.stringify(model),
+      ),
+    );
+  }
+  const more = await openRuntime(restarted, scriptedRef, clock);
+  await more.turn({
+    request: 'failed-local-input',
+    prompt: 'A second synthetic memory input.',
+  });
+  await more.close();
+  config.identities.alpha.background = { extraction: 'extract' };
+  writeFileSync(path, JSON.stringify(config));
+  requests.length = 0;
+  failLocal = true;
+  const failed = await tickBackground(
+    new MemoryStore(new Workspace(store.ws.root, 'alpha')),
+    clock,
+    () => hosted,
+  );
+  assert.equal(failed.extraction, 'unanswered');
+  assert.ok(requests.length > 0);
+  assert.ok(
+    requests.every(
+      ({ host, model }) => host === 'localhost' && model === 'lfm3:1.7b',
+    ),
   );
 });

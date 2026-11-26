@@ -75,6 +75,13 @@ const notePath = (root, identity) =>
 
 test('chat resolves the admitted source entry after restart and archive import', (t) => {
   const root = fixture(t);
+  run(root, 'alpha', [
+    'turn',
+    'scripted',
+    'fixture',
+    'archive-marker',
+    'Archive transcript marker: LINDEN-ARCHIVE.',
+  ]);
   const capture = chat(root, 'alpha', 'memory_save', {
     category: 'facts',
     title: 'Desk color',
@@ -117,6 +124,68 @@ test('chat resolves the admitted source entry after restart and archive import',
   assert.deepEqual(
     resolved(chat(target, 'alpha', 'source_inspect', { id: saved.id }).text),
     { ...first, live: false },
+  );
+  const imported = resolved(
+    chat(target, 'alpha', 'session_search', { query: 'LINDEN-ARCHIVE' }).text,
+  );
+  assert.equal(imported.length, 1);
+  assert.equal(imported[0].live, false);
+  assert.equal(
+    imported[0].excerpts[0].text,
+    'Archive transcript marker: LINDEN-ARCHIVE.',
+  );
+});
+
+test('session_search gives bounded local transcript excerpts and honors reset and forget', (t) => {
+  const root = fixture(t);
+  const turn = (identity, request, input) =>
+    run(root, identity, ['turn', 'scripted', 'fixture', request, input]);
+  turn('alpha', 'before-reset', 'capsule PRE_RESET');
+  const [{ ref }] = run(root, 'alpha', ['session', 'list']);
+  run(root, 'alpha', ['session', 'reset', ref]);
+  turn('alpha', 'after-reset', 'capsule RECENT');
+  turn('beta', 'foreign', 'capsule FOREIGN_CANARY');
+  const saved = resolved(
+    chat(root, 'alpha', 'memory_save', {
+      category: 'facts',
+      title: 'A discarded capsule',
+      body: 'capsule SUPPRESSED_CANARY',
+    }).text,
+  );
+  run(root, 'alpha', ['forget', saved.id]);
+
+  const recent = JSON.stringify(
+    resolved(chat(root, 'alpha', 'session_search', { recent: true }).text),
+  );
+  assert.match(recent, /capsule RECENT/);
+  assert.doesNotMatch(
+    recent,
+    /PRE_RESET|SUPPRESSED_CANARY|FOREIGN_CANARY|session_search/,
+  );
+  const result = resolved(
+    chat(root, 'alpha', 'session_search', {
+      query: 'capsule PRE_RESET',
+      max_results: 1,
+    }).text,
+  );
+  assert.equal(result.length, 1);
+  assert.deepEqual(
+    result[0].excerpts.map(({ text }) => text),
+    ['capsule PRE_RESET'],
+  );
+  for (const query of [
+    'SELF_MATCH_ONLY',
+    'SUPPRESSED_CANARY',
+    'FOREIGN_CANARY',
+  ])
+    assert.deepEqual(
+      resolved(chat(root, 'alpha', 'session_search', { query }).text),
+      [],
+    );
+  assert.match(
+    chat(root, 'alpha', 'session_search', { recent: true, max_results: 0 })
+      .text,
+    /invalid session search result limit/,
   );
 });
 

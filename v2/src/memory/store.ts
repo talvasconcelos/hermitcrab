@@ -9,6 +9,8 @@ import {
   key,
   record,
   scan,
+  scheduleFields,
+  scheduleOf,
   sources,
   statusOf,
   withSource,
@@ -90,6 +92,7 @@ export class MemoryStore {
   constructor(
     readonly ws: Workspace,
     private readonly boundary?: Boundary,
+    private readonly profileOperation?: { target: string; checksum: string },
   ) {}
 
   private memory(create = false) {
@@ -103,17 +106,48 @@ export class MemoryStore {
     return create ? folder(path, true) : path;
   }
   private versions(id: string, create = false) {
-    const root = join(this.memory(create), 'versions');
+    const memory = join(this.ws.state, 'memory');
+    if (!create && !stat(memory)) return undefined;
+    const root = join(folder(memory, create), 'versions');
     if (!create && !stat(root)) return undefined;
     const path = join(folder(root, create), id);
     return !create && !stat(path) ? undefined : folder(path, create);
   }
   private ledger(): Tombstone[] {
-    return decodeLedger(bytes(join(this.memory(), 'forgotten.md')));
+    for (const target of ['USER.md', 'IDENTITY.md']) {
+      const pending = bytes(
+        join(this.ws.state, 'onboarding', `${target}.unresolved`),
+      );
+      if (
+        pending &&
+        (this.profileOperation?.target !== target ||
+          this.profileOperation.checksum !== sha(pending))
+      )
+        refuse(
+          'pending profile transition; inspect the profile to recover or resolve the conflict',
+        );
+    }
+    return decodeLedger(bytes(join(this.ws.state, 'memory', 'forgotten.md')));
+  }
+  // Recovery reads only the identity-bound source, including a suppressed archive.
+  profileSource(id: string) {
+    if (!uuid.test(id)) refuse('invalid fact ID');
+    const row = this.ledger().find((item) => item.id === id);
+    const active = this.scan().get(id);
+    const saved = bytes(join(this.ws.state, 'memory', 'forgotten', `${id}.md`));
+    const raw = active?.raw ?? saved;
+    if (
+      !raw ||
+      record(raw).id !== id ||
+      (row && record(raw).revision !== row.revision) ||
+      (saved && !saved.equals(raw))
+    )
+      refuse('unresolved profile source');
+    return { raw, suppressed: Boolean(row), revision: sha(raw) };
   }
   private saveLedger(rows: Tombstone[]) {
     publish(
-      join(folder(this.memory(), true), 'forgotten.md'),
+      join(folder(join(this.ws.state, 'memory'), true), 'forgotten.md'),
       `${ledgerHeader}${JSON.stringify(rows, null, 2)}${ledgerFooter}`,
     );
   }
@@ -126,6 +160,7 @@ export class MemoryStore {
     this.saveLedger(rows);
   }
   archiveReady() {
+    this.ledger();
     const dir = join(this.ws.state, 'corrections');
     if (stat(dir))
       for (const name of readdirSync(folder(dir))) {
@@ -155,7 +190,7 @@ export class MemoryStore {
   backgroundFilter() {
     const rows = this.ledger();
     const forgotten = rows.map((row) => {
-      const dir = folder(join(this.memory(), 'forgotten'));
+      const dir = folder(join(this.ws.state, 'memory', 'forgotten'));
       const raw = bytes(join(dir, `${row.id}.md`));
       if (!raw || sha(raw) !== row.revision)
         refuse('unresolved suppression state; finish forget or restore first');
@@ -217,6 +252,7 @@ export class MemoryStore {
         revision: fact.revision,
         category: fact.category,
         status: statusOf(fact, fact.category),
+        ...scheduleOf(fact),
       }));
   }
   show(id: string) {
@@ -230,6 +266,7 @@ export class MemoryStore {
       frontmatter,
       body,
       status: statusOf(fact, category),
+      ...scheduleOf(fact),
     };
   }
 
@@ -242,37 +279,51 @@ export class MemoryStore {
   // Query-based recall: a bounded deterministic scan of the identity's own records.
   // No index exists to rebuild, and forgotten content is filtered by the same rules
   // as every other read.
-  recall(query: string, category?: Category, limit = 10) {
+  recall(
+    query: string,
+    category?: Category,
+    limit = 10,
+    context?: { previous?: string },
+  ) {
     if (!query.trim() || query.length > 500) refuse('invalid recall query');
     if (category && !categories.includes(category))
       refuse('invalid memory category');
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)
       refuse('invalid recall limit');
-    const terms = [
-      ...new Set(
-        query
-          .normalize('NFKC')
-          .toLowerCase()
-          .match(/[\p{L}\p{N}]+/gu) ?? [],
-      ),
-    ];
+    const words = (text: string) =>
+      key(text).match(context ? /[\p{L}\p{M}\p{N}]+/gu : /[\p{L}\p{N}]+/gu) ??
+      [];
+    const terms = [...new Set(words(query))];
     if (!terms.length) refuse('invalid recall query');
+    const previous = [...new Set(words(context?.previous ?? ''))];
     const { ids, fingerprints } = this.suppression();
     const scored: { score: number; fact: Fact }[] = [];
+    const fallback: typeof scored = [];
     for (const fact of this.scan().values()) {
       if (category && fact.category !== category) continue;
       if (ids.has(fact.id) || fingerprints.has(fingerprint(fact.body)))
         continue;
       const title = key(fact.title);
       const body = fact.body.normalize('NFKC').toLowerCase();
-      let score = 0;
-      for (const term of terms) {
-        if (title.includes(term)) score += 3;
-        if (body.includes(term)) score += 1;
-      }
+      const titleWords = context ? new Set(words(title)) : undefined;
+      const bodyWords = context ? new Set(words(body)) : undefined;
+      const rank = (queryTerms: string[]) => {
+        let score = 0;
+        for (const term of queryTerms) {
+          if (titleWords?.has(term) ?? title.includes(term)) score += 3;
+          if (bodyWords?.has(term) ?? body.includes(term)) score += 1;
+        }
+        // A lone body word in a sentence is weak evidence for injecting a record.
+        return context && queryTerms.length > 1 && score === 1 ? 0 : score;
+      };
+      const score = rank(terms);
       if (score) scored.push({ score, fact });
+      else if (!scored.length && previous.length) {
+        const prior = rank(previous);
+        if (prior) fallback.push({ score: prior, fact });
+      }
     }
-    return scored
+    return (scored.length ? scored : fallback)
       .sort(
         (a, b) =>
           b.score - a.score ||
@@ -287,6 +338,7 @@ export class MemoryStore {
         title: fact.title,
         revision: fact.revision,
         status: statusOf(fact, fact.category),
+        ...scheduleOf(fact),
         excerpt: fact.body.replace(/\s+/gu, ' ').trim().slice(0, 160),
       }));
   }
@@ -310,6 +362,7 @@ export class MemoryStore {
         title: fact.title,
         revision: fact.revision,
         status: statusOf(fact, fact.category),
+        ...scheduleOf(fact),
       }));
   }
 
@@ -333,6 +386,8 @@ export class MemoryStore {
       title: string;
       body: string;
       source: string;
+      due?: string;
+      priority?: string;
     },
     taskId?: string,
   ) {
@@ -349,6 +404,12 @@ export class MemoryStore {
     )
       refuse('invalid fact provenance');
     const category = input.category;
+    const { due, priority } = scheduleFields(input.due, input.priority);
+    if (
+      (due !== undefined || priority !== undefined) &&
+      !['tasks', 'goals'].includes(category)
+    )
+      refuse('due dates and priority apply to tasks and goals');
     const dir = this.dir(category, true);
     if (this.ledger().some((row) => row.fingerprint === fingerprint(body)))
       refuse(
@@ -373,6 +434,7 @@ export class MemoryStore {
           id: found.id,
           category: found.category,
           revision: found.revision,
+          ...scheduleOf(found),
         };
       const outcome = await this.replace(
         found.id,
@@ -387,6 +449,7 @@ export class MemoryStore {
         category: found.category,
         revision: outcome.revision,
         version: outcome.version,
+        ...scheduleOf(found),
       };
     }
     if (matches.length)
@@ -402,7 +465,14 @@ export class MemoryStore {
     const path = allocate(dir, title);
     const id = randomUUID();
     const raw = compose(
-      { id, title, type: category, provenance: [input.source] },
+      {
+        id,
+        title,
+        type: category,
+        provenance: [input.source],
+        ...(due !== undefined ? { due } : {}),
+        ...(priority !== undefined ? { priority } : {}),
+      },
       body,
     );
     publish(path, raw, true);
@@ -412,6 +482,8 @@ export class MemoryStore {
       category,
       name: basename(path),
       revision: sha(raw),
+      ...(due !== undefined ? { due } : {}),
+      ...(priority !== undefined ? { priority } : {}),
     };
   }
 
@@ -614,15 +686,29 @@ export class MemoryStore {
     await this.boundary?.('intent');
     return this.reconcile(path, data, true);
   }
-  correct(id: string, revision: string, body: string, taskId?: string) {
+  correct(
+    id: string,
+    revision: string,
+    body: string,
+    taskId?: string,
+    source?: string,
+  ) {
     if (!body.trim() || body.length > 32_768 || body.includes('\0'))
       refuse('invalid correction body');
+    if (
+      source !== undefined &&
+      (!source.trim() || source.length > 500 || /[\u0000\r\n]/u.test(source))
+    )
+      refuse('invalid fact provenance');
     return this.replace(
       id,
       revision,
       taskId ? `pi:${taskId}` : `owner:${randomUUID()}`,
-      sha(JSON.stringify([id, revision, body])),
-      (fact) => Buffer.from(fact.header + body),
+      sha(JSON.stringify([id, revision, body, ...(source ? [source] : [])])),
+      (fact) =>
+        source
+          ? withSource(Buffer.from(fact.header + body), source)
+          : Buffer.from(fact.header + body),
     );
   }
   undo(id: string, version?: number) {
@@ -681,7 +767,7 @@ export class MemoryStore {
       await this.boundary?.('forget-ledger');
     }
     const archive = join(
-      folder(join(this.memory(), 'forgotten'), true),
+      folder(join(this.ws.state, 'memory', 'forgotten'), true),
       `${id}.md`,
     );
     const saved = bytes(archive);
@@ -709,7 +795,7 @@ export class MemoryStore {
     const remaining = rows.filter((item) => item.id !== id);
     if (remaining.some((item) => item.fingerprint === row.fingerprint))
       refuse('fact remains suppressed by another ledger row');
-    const dir = folder(join(this.memory(), 'forgotten'), true);
+    const dir = folder(join(this.ws.state, 'memory', 'forgotten'), true);
     const archive = join(dir, `${id}.md`);
     const saved = bytes(archive);
     const target = join(this.dir(row.category), row.name);

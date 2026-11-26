@@ -5,6 +5,7 @@ import { Audit } from './audit.js';
 import { allow } from './policy.js';
 import {
   bytes,
+  digest,
   folder,
   object,
   publish,
@@ -14,7 +15,7 @@ import {
   Workspace,
 } from './workspace.js';
 
-export const approvalActions = ['purge', 'import'] as const;
+export const approvalActions = ['purge', 'import', 'shell-effect'] as const;
 export type ApprovalAction = (typeof approvalActions)[number];
 
 export const approvalAction = (value: string): ApprovalAction => {
@@ -41,6 +42,18 @@ export function approve(
   approvalAction(action);
   if (!args.length || args.length > 4 || args.some((item) => item.length > 500))
     refuse('invalid approval arguments');
+  if (
+    action === 'shell-effect' &&
+    (args.length !== 4 ||
+      !args[1] ||
+      !digest.test(args[2]) ||
+      !(args[0] === 'delete'
+        ? args[3] === '-'
+        : args[0] === 'replace' && digest.test(args[3])))
+  )
+    refuse(
+      'expected shell-effect replace PATH OLD_HASH NEW_HASH or delete PATH OLD_HASH -',
+    );
   const value = {
     version: 1,
     id: randomUUID(),
