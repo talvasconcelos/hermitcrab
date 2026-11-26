@@ -7,6 +7,8 @@
 
 HermitCrab is usable, local-first, and already good for real daily workflows, with identity-scoped memory, modern Nostr routing, clearer operator diagnostics, and stronger permission/audit surfaces.
 
+This guide covers the released Python application. The TypeScript port on Pi Durable is in development and will replace it after acceptance.
+
 ### What is HermitCrab, really?
 
 HermitCrab is a **personal AI agent** you run on your own machine.  
