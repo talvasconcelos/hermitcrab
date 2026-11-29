@@ -91,7 +91,13 @@ export async function connectLocal(ws: Workspace): Promise<LocalConnection> {
   let buffer = '';
   const deliver = (event: Event) => {
     if (event.type === 'reminder') {
-      reminder?.(event);
+      if (reminder) {
+        reminder(event);
+        if (!socket.destroyed && typeof event.id === 'string')
+          socket.write(
+            JSON.stringify({ type: 'reminder-ack', id: event.id }) + '\n',
+          );
+      }
       return;
     }
     if (!pending) return;
@@ -180,6 +186,7 @@ export async function connectLocal(ws: Workspace): Promise<LocalConnection> {
     },
     onReminder: (listener) => {
       reminder = listener;
+      socket.write(JSON.stringify({ type: 'reminder-subscribe' }) + '\n');
     },
     cancel: () => {
       socket.write(JSON.stringify({ type: 'cancel' }) + '\n');
