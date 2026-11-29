@@ -76,7 +76,7 @@ Talk
   init [--empty]                  create a workspace and owner identity
   chat [SESSION_REF] [--model NAME]
                                   terminal chat through the local gateway
-  session list|show REF|search TEXT|new [MODEL | PROVIDER MODEL]|reset REF|export REF
+  session list|show REF|search TEXT|new [MODEL | PROVIDER MODEL]|reset REF|export REF|failure SUBMISSION_REF
   turn PROVIDER MODEL REQUEST PROMPT
   resume PROVIDER MODEL SUBMISSION
 
@@ -149,7 +149,7 @@ const commandHelp = new Map(
     status:
       'status [ID VALUE]\n  Show runtime diagnostics, or update the lifecycle status of a record.',
     session:
-      'session list | show REF | search TEXT | export REF | reset REF | new [NAME | PROVIDER MODEL]\n  session turn REF PROVIDER MODEL REQUEST_ID PROMPT | resume REF PROVIDER MODEL SUBMISSION_ID',
+      'session list | show REF | search TEXT | export REF | reset REF | new [NAME | PROVIDER MODEL]\n  session failure SUBMISSION_REF   Redacted model failure; available after restart.\n  session turn REF PROVIDER MODEL REQUEST_ID PROMPT | resume REF PROVIDER MODEL SUBMISSION_ID',
     turn: 'turn PROVIDER MODEL REQUEST_ID PROMPT',
     resume: 'resume PROVIDER MODEL SUBMISSION_ID',
     history: 'history\n  Show entries in the root conversation.',
@@ -225,7 +225,9 @@ export function isReadOnly(command: string, args: string[]) {
   if (command === 'profile') return (args[0] ?? 'show') === 'show';
   if (command === 'onboarding') return args[0] === 'status';
   if (command === 'session')
-    return ['list', 'show', 'search', 'export'].includes(args[0] ?? '');
+    return ['list', 'show', 'search', 'export', 'failure'].includes(
+      args[0] ?? '',
+    );
   if (command === 'reminder')
     return ['list', 'show', 'receipts'].includes(args[0] ?? '');
   if (command === 'store') return ['list', 'show'].includes(args[1] ?? '');
@@ -648,7 +650,7 @@ export async function main(
       } else if (command === 'session') {
         if (!(
           (a === 'list' && args.length === 1) ||
-          (['show', 'search', 'export', 'reset'].includes(a) &&
+          (['show', 'search', 'export', 'reset', 'failure'].includes(a) &&
             args.length === 2 &&
             b) ||
           (a === 'new' &&
@@ -657,7 +659,7 @@ export async function main(
               (args.length === 3 && b && c)))
         )) {
           refuse(
-            'usage: session list|show REF|search TEXT|export REF|reset REF|new [MODEL | PROVIDER MODEL]',
+            'usage: session list|show REF|search TEXT|export REF|reset REF|new [MODEL | PROVIDER MODEL]|failure SUBMISSION_REF',
           );
         }
         const selected =
@@ -676,7 +678,8 @@ export async function main(
             a === 'list' ||
             a === 'show' ||
             a === 'search' ||
-            a === 'export'
+            a === 'export' ||
+            a === 'failure'
           )
             result = await sessionView(ws, runtime.harness, a, b);
         } finally {

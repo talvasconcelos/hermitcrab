@@ -1145,6 +1145,186 @@ test(
   },
 );
 
+test('a model failure has a private bounded submission report after gateway restart', async (t) => {
+  const root = workspace(t);
+  const marker = 'FAKE_CREDENTIAL_MARKER';
+  const foreignText = 'OTHER_IDENTITY_FAILURE_CANARY';
+  assert.equal(run(root, ['users', 'add', 'beta']).status, 0);
+  const foreign = run(
+    root,
+    ['turn', 'scripted', 'fixture', 'beta-private', foreignText],
+    { identity: 'beta', env: { HOME: root } },
+  );
+  assert.equal(foreign.status, 0, foreign.stderr);
+  const foreignSubmission = JSON.parse(foreign.stdout).submission;
+  let requests = 0;
+  let failing = true;
+  const server = createHttpServer(async (request, response) => {
+    requests++;
+    assert.equal(request.headers.authorization, `Bearer ${marker}`);
+    for await (const chunk of request) void chunk;
+    if (failing) {
+      response
+        .writeHead(400, { 'content-type': 'application/json' })
+        .end(
+          JSON.stringify({ error: { message: `${marker} ${foreignText}` } }),
+        );
+    } else {
+      response.setHeader('content-type', 'text/event-stream');
+      response.end(
+        `data: ${JSON.stringify({
+          id: 'recovered',
+          object: 'chat.completion.chunk',
+          created: 0,
+          model: 'failure-fixture',
+          choices: [
+            {
+              index: 0,
+              delta: { role: 'assistant', content: 'Recovered.' },
+              finish_reason: 'stop',
+            },
+          ],
+        })}\n\ndata: [DONE]\n\n`,
+      );
+    }
+  });
+  t.after(() => server.close());
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const path = join(root, 'workspace.json');
+  const config = JSON.parse(readFileSync(path, 'utf8'));
+  config.identities.alpha.model = {
+    provider: 'desk-models',
+    modelId: 'failure-fixture',
+  };
+  writeFileSync(path, JSON.stringify(config));
+  writeFileSync(
+    join(root, 'models.json'),
+    JSON.stringify({
+      providers: {
+        'desk-models': {
+          api: 'openai-completions',
+          apiKey: marker,
+          baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
+          models: [
+            { id: 'failure-fixture', contextWindow: 8192, maxTokens: 1024 },
+          ],
+        },
+      },
+    }),
+  );
+  const ws = new Workspace(root, 'alpha');
+  let running = await gateway(t, root);
+  const client = await connectLocal(ws);
+  const correlation = '16161616-1616-4616-8616-161616161616';
+  let submission;
+  let seen;
+  try {
+    await client.turn(
+      correlation,
+      'One synthetic failed turn.',
+      {},
+      (event) => {
+        if (event.type === 'submission') submission = event.ref;
+      },
+    );
+    assert.fail('expected a model failure');
+  } catch (error) {
+    seen = error.message;
+  } finally {
+    client.close();
+  }
+  assert.equal(
+    seen,
+    `Turn unanswered (model_error). For a private report, run: hc session failure ${submission}`,
+  );
+  assert.ok(submission);
+  assert.equal(requests, 1);
+  const inspect = (ref = submission, identity = 'alpha') =>
+    run(root, ['session', 'failure', ref], { identity, env: { HOME: root } });
+  const before = inspect();
+  assert.equal(before.status, 0, before.stderr);
+  assert.doesNotMatch(
+    seen + before.stdout + before.stderr,
+    /FAKE_CREDENTIAL_MARKER|OTHER_IDENTITY_FAILURE_CANARY/,
+  );
+  const report = JSON.parse(before.stdout);
+  assert.equal(report.submission, submission);
+  assert.equal(report.correlation, correlation);
+  assert.equal(report.model, 'desk-models/failure-fixture');
+  assert.equal(report.outcome, 'unanswered (model_error)');
+  assert.match(
+    report.message,
+    /no answer was completed.*Tool effects.*Check the model connection and provider sign-in/,
+  );
+  // Cross-identity and cross-origin references fail before content is returned.
+  for (const result of [
+    inspect(foreignSubmission),
+    inspect(submission, 'beta'),
+    inspect(
+      submission.replace(
+        ws.binding.workspace,
+        '00000000-0000-4000-8000-000000000000',
+      ),
+    ),
+  ]) {
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.doesNotMatch(
+      result.stderr,
+      /FAKE_CREDENTIAL_MARKER|OTHER_IDENTITY_FAILURE_CANARY/,
+    );
+  }
+  const exited = once(running.child, 'exit');
+  assert.equal(run(root, ['gateway', 'stop']).status, 0);
+  await exited;
+  running = await gateway(t, root);
+  const after = inspect();
+  assert.equal(after.status, 0, after.stderr);
+  assert.equal(after.stdout, before.stdout);
+  // Reading reports neither admits a new turn nor copies a transcript to disk.
+  const reader = await openRuntime(new MemoryStore(ws));
+  let entries;
+  try {
+    const id = Number(report.session.split(':').at(-1));
+    const conv = await reader.harness.conversation(id, ctx);
+    const stored = await conv.commit(
+      (tx) => tx.submissionByRequest(id, correlation),
+      ctx,
+    );
+    assert.equal(stored.id, Number(submission.split(':').at(-1)));
+    assert.match(stored.detail, /FAKE_CREDENTIAL_MARKER/);
+    entries = (await conv.entries({}, 100, undefined, ctx)).items;
+    assert.equal(entries.filter((e) => e.kind === 'pi.user').length, 1);
+    assert.equal(entries.filter((e) => e.kind === 'pi.assistant').length, 1);
+    assert.equal(existsSync(join(ws.state, 'history.json')), false);
+  } finally {
+    await reader.close();
+  }
+  assert.equal(requests, 1);
+  failing = false;
+  const next = await connectLocal(ws);
+  try {
+    assert.equal(
+      (
+        await next.turn('16161616-1616-4616-8616-161616161617', 'Next turn.', {
+          ref: report.session,
+        })
+      ).text,
+      'Recovered.',
+    );
+  } finally {
+    next.close();
+  }
+  assert.equal(
+    inspect().stdout,
+    before.stdout,
+    'later work must not replace the attributable failure',
+  );
+  assert.equal(requests, 2);
+  t.diagnostic(`Owner saw: ${seen}\nReport: ${after.stdout.trim()}`);
+});
+
 test('a real pseudo-terminal pastes multiple lines as one message', async (t) => {
   const root = workspace(t);
   await gateway(t, root);

@@ -967,7 +967,7 @@ export async function runGateway(
           if (result.reason === 'aborted') timer?.abort();
           reply({
             type: 'error',
-            message: `Turn unanswered (${result.reason ?? 'unknown'}).`,
+            message: `Turn unanswered (${result.reason ?? 'unknown'}).${result.reason === 'model_error' ? ` For a private report, run: hc session failure ${result.submission}` : ''}`,
             submission: result.submission,
           });
           return;
@@ -1126,7 +1126,7 @@ export async function runGateway(
         if (result.reason === 'aborted') timer?.abort();
         reply({
           type: 'error',
-          message: `Turn unanswered (${result.reason ?? 'unknown'}).`,
+          message: `Turn unanswered (${result.reason ?? 'unknown'}).${result.reason === 'model_error' ? ` For a private report, run: hc session failure ${result.submission}` : ''}`,
           submission: result.submission,
         });
         return;
