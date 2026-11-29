@@ -1,7 +1,7 @@
 """Drive the interactive chat under a real pseudo-terminal.
 
-Usage: python3 pty.py NODE CLI WORKSPACE IDENTITY PASTE
-Prints the captured terminal output; exits 0 only if the client exits cleanly.
+Usage: python3 pty.py NODE CLI WORKSPACE IDENTITY PASTE [cancel]
+Prints the captured terminal output.
 """
 import os
 import pty
@@ -20,6 +20,38 @@ def main() -> int:
             node,
             [node, cli, "--workspace", workspace, "--identity", identity, "chat"],
         )
+    if sys.argv[6:] == ['cancel']:
+        def wait_for(marker: str) -> None:
+            seen = bytearray()
+            deadline = time.monotonic() + 6
+            while marker.encode() not in seen and time.monotonic() < deadline:
+                if select.select([fd], [], [], 0.2)[0]:
+                    chunk = os.read(fd, 65536)
+                    seen.extend(chunk)
+                    sys.stdout.buffer.write(chunk)
+            if marker.encode() not in seen:
+                raise RuntimeError(f"Missing terminal marker: {marker}")
+
+        wait_for('/help')
+        os.write(fd, paste.encode() + b'\r')
+        wait_for('Working')
+        os.write(fd, b'queued terminal follow-up\r')
+        wait_for('queued')
+        os.write(fd, b'/help\r')
+        wait_for('Commands:')
+        if not sys.stdin.readline():
+            raise RuntimeError('Provider did not reach the cancellation barrier')
+        os.write(fd, b'\x1b')
+        time.sleep(0.15)
+        os.write(fd, b'\x1b\x03\x03')
+        wait_for('Stopped')
+        os.write(fd, b'\x03after terminal stop\r')
+        wait_for('Next turn works.')
+        os.write(fd, b'/exit\r')
+        wait_for('\x1b[?1049l')
+        _, status = os.waitpid(pid, 0)
+        return os.waitstatus_to_exitcode(status)
+
     time.sleep(1.5)
     os.write(fd, b"\x1b[200~" + paste.encode() + b"\x1b[201~")
     time.sleep(0.4)

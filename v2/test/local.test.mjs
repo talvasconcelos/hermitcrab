@@ -762,8 +762,18 @@ test('a resumed turn reports the same cut-off answer', async (t) => {
   const root = workspace(t);
   const ws = new Workspace(root, 'alpha');
   const model = { provider: 'scripted', modelId: 'fixture' };
+  assert.equal(run(root, ['users', 'add', 'beta']).status, 0);
+  const foreign = run(
+    root,
+    ['session', 'new', 'scripted', 'fixture', '--json'],
+    { identity: 'beta' },
+  );
+  assert.equal(foreign.status, 0, foreign.stderr);
+  const foreignRef = JSON.parse(foreign.stdout).ref;
   const lock = lockWorkspace(root);
   let ref;
+  let otherRef;
+  const otherModel = { provider: 'desk-models', modelId: 'checkpoint-only' };
   try {
     const storage = await openNodeSqliteStorage(ws.database, {
       prefix: prefixFor(ws.identity),
@@ -778,6 +788,11 @@ test('a resumed turn reports the same cut-off answer', async (t) => {
         { ownership: { kind: 'ownerless' }, agent: { model, maxTurns: 6 } },
         ctx,
       );
+      const other = await harness.createConversation(
+        { ownership: { kind: 'ownerless' }, agent: { model: otherModel } },
+        ctx,
+      );
+      otherRef = scopeOf(ws) + other.id;
       // Admit a turn without driving it, the way a stopped gateway leaves one.
       await conv.submit(
         {
@@ -798,7 +813,7 @@ test('a resumed turn reports the same cut-off answer', async (t) => {
   mkdirSync(join(ws.state, 'gateway'), { recursive: true });
   writeFileSync(
     join(ws.state, 'gateway', 'local-session.json'),
-    JSON.stringify({ ref, model }) + '\n',
+    JSON.stringify({ ref: otherRef, model: otherModel }) + '\n',
   );
   const stop = new AbortController();
   const running = runGateway(
@@ -822,19 +837,313 @@ test('a resumed turn reports the same cut-off answer', async (t) => {
     await sleep(20);
   const connection = await connectLocal(ws);
   t.after(() => connection.close());
-  const resumed = await connection.command('resume', []);
+  // Another terminal may have created a different current session. This one
+  // deliberately resumes its own explicit reference instead of the checkpoint.
+  const current = (await connection.command('status', [])).value;
+  assert.equal(current.session, otherRef);
+  assert.deepEqual(current.model, otherModel);
+  await assert.rejects(
+    connection.command('status', [foreignRef]),
+    /live session not found/,
+  );
+  await assert.rejects(
+    connection.command('resume', [foreignRef]),
+    /live session not found/,
+  );
+  const before = (await connection.command('status', [ref])).value;
+  assert.equal(before.state, 'interrupted');
+  assert.deepEqual(before.model, model);
+  assert.equal(before.tokens, undefined);
+  const progress = [];
+  const resumed = await connection.command('resume', [ref], (event) => {
+    if (event.type === 'conversation') progress.push(event.value);
+  });
+  assert.equal(resumed.session, ref);
+  assert.equal(progress[0].state, 'working');
+  assert.ok(
+    progress.every(
+      ({ model: actual }) =>
+        actual.provider === model.provider && actual.modelId === model.modelId,
+    ),
+  );
   assert.match(resumed.text, /A fixture answer that ran out of room/);
   assert.match(resumed.text, /This answer is incomplete/);
+  const after = (await connection.command('status', [ref])).value;
+  assert.deepEqual(after.model, model);
+  assert.equal(after.state, 'incomplete');
+  assert.ok(after.tokens > 0);
+  assert.equal(progress.at(-1).tokens, after.tokens);
+  assert.equal(progress.at(-1).state, 'incomplete');
   // The resumed submission settles once; a second resume finds nothing pending.
   assert.equal(
-    (await connection.command('resume', [])).text,
+    (await connection.command('resume', [ref])).text,
     'No interrupted turn to resume.',
   );
   assert.deepEqual(
-    sessions(root).map((row) => row.entries),
-    [2],
+    sessions(root)
+      .map(({ entries }) => entries)
+      .sort(),
+    [0, 2],
   );
 });
+
+test(
+  'local cancellation withdraws queued work and settles running or disconnected work durably',
+  { timeout: 20_000 },
+  async (t) => {
+    const root = workspace(t);
+    const model = { provider: 'desk-models', modelId: 'cancel-fixture' };
+    const configPath = join(root, 'workspace.json');
+    const config = JSON.parse(readFileSync(configPath, 'utf8'));
+    config.identities.alpha.model = model;
+    writeFileSync(configPath, JSON.stringify(config));
+    writeFileSync(
+      join(root, 'models.json'),
+      JSON.stringify({
+        providers: {
+          [model.provider]: {
+            api: 'openai-completions',
+            apiKey: 'local',
+            baseUrl: 'http://127.0.0.1:1234/v1',
+            models: [
+              { id: model.modelId, contextWindow: 8192, maxTokens: 1024 },
+            ],
+          },
+        },
+      }),
+    );
+    const ws = new Workspace(root, 'alpha');
+    const store = new MemoryStore(ws);
+    const providerCalls = [];
+    const held = new Map(
+      ['cancel running', 'disconnect running', 'cancel terminal'].map(
+        (prompt) => [prompt, Promise.withResolvers()],
+      ),
+    );
+    const transportAborts = [];
+    const release = Promise.withResolvers();
+    const reminder = (title) => ({
+      title,
+      body: 'Synthetic effect',
+      kind: 'at',
+      at: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+      assert.equal(String(url), 'http://127.0.0.1:1234/v1/chat/completions');
+      const { messages, tools } = JSON.parse(init.body);
+      const prompt = messages.findLast(({ role }) => role === 'user').content;
+      const names = tools?.map(({ function: tool }) => tool.name) ?? [];
+      providerCalls.push(prompt);
+      let call;
+      if (held.has(prompt)) {
+        if (!names.includes('reminder_create')) {
+          call = ['tool_search', { query: 'reminder_create', limit: 1 }];
+        } else if (
+          !messages.some(({ tool_calls }) =>
+            tool_calls?.some(
+              ({ function: tool }) => tool.name === 'reminder_create',
+            ),
+          )
+        ) {
+          call = ['reminder_create', reminder(`Committed: ${prompt}`)];
+        } else {
+          held.get(prompt).resolve();
+          await Promise.race([
+            release.promise,
+            new Promise((resolve) =>
+              init.signal.addEventListener(
+                'abort',
+                () => {
+                  transportAborts.push(prompt);
+                  resolve();
+                },
+                { once: true },
+              ),
+            ),
+          ]);
+          // A late provider result would write a second record if driven as a tool.
+          call = ['reminder_create', reminder(`Late: ${prompt}`)];
+        }
+      }
+      const delta = call
+        ? {
+            tool_calls: [
+              {
+                index: 0,
+                id: `call_${providerCalls.length}`,
+                type: 'function',
+                function: { name: call[0], arguments: JSON.stringify(call[1]) },
+              },
+            ],
+          }
+        : { content: 'Next turn works.' };
+      const chunk = {
+        id: `cancel-${providerCalls.length}`,
+        object: 'chat.completion.chunk',
+        created: 0,
+        model: model.modelId,
+        choices: [
+          {
+            index: 0,
+            delta: { role: 'assistant', ...delta },
+            finish_reason: call ? 'tool_calls' : 'stop',
+          },
+        ],
+      };
+      return new Response(
+        `data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`,
+        { headers: { 'content-type': 'text/event-stream' } },
+      );
+    });
+    const stop = new AbortController();
+    const running = runGateway(store, [], Date.now, () => model, stop.signal);
+    void running.catch(() => {});
+    t.after(async () => {
+      release.resolve();
+      stop.abort();
+      await running;
+    });
+    for (let i = 0; i < 100 && !existsSync(localSocket(ws)); i++)
+      await sleep(20);
+    const client = await connectLocal(ws);
+    const other = await connectLocal(ws);
+    const dead = await connectLocal(ws);
+    t.after(() => {
+      client.close();
+      other.close();
+      dead.close();
+    });
+    const id = (n) => `aaaa0000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+    const create = () => other.command('new', []);
+    const { session: ref } = await create();
+    const limit = (promise) =>
+      Promise.race([
+        promise,
+        sleep(2_500, undefined, { ref: false }).then(() =>
+          assert.fail('gateway did not settle promptly'),
+        ),
+      ]);
+    const progress = [];
+    const first = client.turn(id(1), 'cancel running', { ref }, (event) => {
+      if (event.type === 'conversation') progress.push(event.value.state);
+    });
+    void first.catch(() => {});
+    await limit(held.get('cancel running').promise);
+    const queued = other.turn(id(2), 'cancel queued', { ref });
+    void queued.catch(() => {});
+    other.cancel();
+    other.cancel();
+    const dropped = dead.turn(id(3), 'disconnect queued', { ref });
+    const droppedCheck = assert.rejects(dropped, /gateway stopped/);
+    // Drain the client write to the gateway before closing the socket.
+    await sleep(40);
+    dead.close();
+    await droppedCheck;
+    assert.deepEqual(transportAborts, []); // Other connections cannot stop the running socket's turn.
+    client.cancel();
+    client.cancel();
+    await assert.rejects(limit(first), /Turn unanswered \(aborted\)/);
+    assert.equal(progress[0], 'working');
+    assert.equal(progress.at(-1), 'stopped');
+    const notSent = await limit(queued);
+    assert.equal(notSent.outcome, 'cancelled-before-admission');
+    assert.match(notSent.text, /before it started/);
+    const stopped = (await other.command('status', [ref])).value;
+    assert.equal(stopped.state, 'stopped');
+    assert.deepEqual(stopped.model, model);
+    assert.equal(
+      (await client.turn(id(4), 'after cancel', { ref })).text,
+      'Next turn works.',
+    );
+
+    // A different conversation starts with deferred tools again.
+    const { session: secondRef } = await create();
+    const disconnected = client.turn(id(5), 'disconnect running', {
+      ref: secondRef,
+    });
+    const disconnectedCheck = assert.rejects(disconnected, /gateway stopped/);
+    await limit(held.get('disconnect running').promise);
+    client.close();
+    await disconnectedCheck;
+    assert.equal(
+      (await limit(other.turn(id(6), 'after disconnect', { ref: secondRef })))
+        .text,
+      'Next turn works.',
+    );
+    await t.test(
+      'repeated terminal interrupts clear a queued follow-up without exiting',
+      async (t) => {
+        if (spawnSync('python3', ['--version']).error?.code === 'ENOENT') {
+          t.skip('python3 is not available for the pseudo-terminal test');
+          held.delete('cancel terminal');
+          return;
+        }
+        const child = spawn(
+          'python3',
+          [
+            pty,
+            process.execPath,
+            cli,
+            root,
+            'alpha',
+            'cancel terminal',
+            'cancel',
+          ],
+          { env },
+        );
+        const done = once(child, 'close');
+        let output = '';
+        child.stdout.on('data', (chunk) => (output += chunk));
+        child.stderr.on('data', (chunk) => (output += chunk));
+        try {
+          await limit(held.get('cancel terminal').promise);
+          child.stdin.end('go\n');
+          assert.deepEqual(await done, [0, null], output.slice(-4000));
+        } finally {
+          child.kill();
+        }
+        assert.equal(
+          providerCalls.filter((prompt) => prompt === 'after terminal stop')
+            .length,
+          1,
+        );
+      },
+    );
+    release.resolve();
+    assert.deepEqual(transportAborts, [...held.keys()]);
+    for (const prompt of held.keys())
+      assert.equal(providerCalls.filter((call) => call === prompt).length, 3);
+    assert.ok(!providerCalls.some((prompt) => prompt.includes('queued')));
+    assert.deepEqual(
+      JSON.parse(run(root, ['reminder', 'list', '--json']).stdout)
+        .map(({ title }) => title)
+        .sort(),
+      [...held.keys()].map((prompt) => `Committed: ${prompt}`).sort(),
+    );
+    const reader = await openRuntime(store);
+    try {
+      for (const [refValue, stopped, next] of [
+        [ref, 1, 4],
+        [secondRef, 5, 6],
+      ]) {
+        const conversation = Number(refValue.slice(scopeOf(ws).length));
+        const lookup = (n) =>
+          reader.harness.commit(
+            (tx) => tx.submissionByRequest(conversation, id(n)),
+            ctx,
+          );
+        assert.equal((await lookup(stopped)).status, 'unanswered');
+        assert.equal((await lookup(stopped)).reason, 'aborted');
+        assert.equal((await lookup(next)).status, 'done');
+        assert.equal(await lookup(2), undefined);
+        assert.equal(await lookup(3), undefined);
+      }
+      assert.deepEqual((await reader.harness.inspect(ctx)).tasks, []);
+    } finally {
+      await reader.close();
+    }
+  },
+);
 
 test('a real pseudo-terminal pastes multiple lines as one message', async (t) => {
   const root = workspace(t);
@@ -861,10 +1170,12 @@ test('a real pseudo-terminal pastes multiple lines as one message', async (t) =>
   const exitOutput = result.stdout.slice(
     result.stdout.lastIndexOf('\x1b[?1049l'),
   );
-  assert.doesNotMatch(exitOutput, /Working…|Waiting for gateway…|\/exit/);
+  assert.doesNotMatch(exitOutput, /Esc to stop|Esc to cancel|\/exit/);
   assert.match(result.stdout, /Model: fixture · scripted/);
-  assert.match(result.stdout, /Ask me something…/);
-  assert.match(result.stdout, /Enter to send · Alt\+Enter for a new line/);
+  assert.doesNotMatch(result.stdout, /What would you like to work on\?/);
+  assert.match(result.stdout, /Ready · Enter to send · Alt\+Enter adds a line/);
+  assert.match(result.stdout, /[1-9][0-9,]* tokens used/);
+  assert.match(result.stdout, /Assistant/);
   assert.match(result.stdout, /\x1b\[48;/u);
   const plain = result.stdout.replace(/\x1b\[[0-9;?]*[a-zA-Z]/gu, '');
   assert.match(plain, /No fixture action requested/);

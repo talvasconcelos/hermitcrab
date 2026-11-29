@@ -21,13 +21,14 @@ import {
   initTheme,
 } from '@earendil-works/pi-coding-agent';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
+import type { LocalConversationStatus } from './channel.js';
 import type { LocalConnection, LocalOptions } from './local-client.js';
 import { refuse } from './workspace.js';
 
 const help = [
   'Commands: /new [MODEL], /model MODEL, /resume, /name NAME [| STYLE],',
   '/profile show [TARGET] | correct TARGET ID REVISION BULLET | reject|forget|restore TARGET ID REVISION,',
-  '/status, /exit. Enter sends; Shift+Enter, Alt+Enter or a trailing backslash adds a line.',
+  '/status, /exit. Enter sends. Alt+Enter, Ctrl+J or a trailing backslash before Enter adds a line.',
 ].join(' ');
 const clean = (text: string) =>
   text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu, '');
@@ -60,7 +61,6 @@ export async function pipedChat(
 }
 
 export interface TerminalOptions extends LocalOptions {
-  modelLabel?: string;
   historyFile?: string;
 }
 
@@ -103,16 +103,29 @@ export async function interactiveChat(
   const tui = new TuiAltScreen(new ProcessTerminal());
   const history = new Container();
   const status = new Container();
+  const statusText = new Text('', 1, 0);
+  const modelStatus = new Text('', 1, 0);
   const editor = new Editor(tui, theme, { paddingX: 1 });
   let target: LocalOptions = { ref: options.ref, model: options.model };
   let loader: Loader | undefined;
   let closed = false;
   let busy = false;
-  let submitted = false;
   let cancelling = false;
   const queued: string[] = [];
   const add = (line: string) => history.addChild(new Text(clean(line), 0, 0));
-  const addReply = (text: string, messages?: AssistantMessage[]) => {
+  const addReply = (event: Record<string, unknown>) => {
+    const text = String(event.text ?? 'No reply.');
+    if (
+      event.type !== 'reply' ||
+      event.outcome === 'cancelled-before-admission'
+    ) {
+      if (event.outcome === 'cancelled-before-admission')
+        statusText.setText('Not sent · Enter to send a message');
+      add(text);
+      return;
+    }
+    history.addChild(new Text(markdownTheme.heading('Assistant'), 1, 0));
+    const messages = event.messages as AssistantMessage[] | undefined;
     const answers = messages?.filter(
       (message) =>
         message.role === 'assistant' &&
@@ -138,43 +151,50 @@ export async function interactiveChat(
         );
     } else history.addChild(new Markdown(clean(text), 1, 1, markdownTheme));
   };
-  const modelStatus = new Text(
-    clean(
-      options.modelLabel
-        ? options.modelLabel.replace(/^([^/]+)\/(.+)$/u, 'Model: $2 · $1')
-        : (options.model ?? 'Resumed conversation'),
-    ),
-    0,
-    0,
-  );
-  history.addChild(
-    new Markdown(
-      '**HermitCrab**\n\nWhat would you like to work on?',
-      1,
-      1,
-      markdownTheme,
-    ),
-  );
+  const stateLines: Record<LocalConversationStatus['state'], string> = {
+    ready: 'Ready · Enter to send · Alt+Enter adds a line · /help',
+    working: 'Working · Esc to stop',
+    interrupted: 'Interrupted · /resume to finish the pending turn',
+    stopped: 'Stopped · Enter to send a new message · /help',
+    incomplete: 'Answer incomplete · Ask me to continue · /help',
+    failed: 'Turn failed · Check /status or start a new message',
+  };
+  let modelLine = '';
+  const applyStatus = (value: LocalConversationStatus) => {
+    const { model, tokens, state } = value;
+    modelLine = clean(
+      `${model ? `Model: ${model.modelId} · ${model.provider}` : 'Model unavailable'}  |  ${tokens === undefined ? 'Usage not reported yet' : `${tokens.toLocaleString('en-US')} tokens used`}`,
+    );
+    modelStatus.setText(getSelectListTheme().description(modelLine));
+    statusText.setText(stateLines[state]);
+    if (state === 'working' && !cancelling)
+      loader?.setMessage(stateLines.working);
+    tui.requestRender();
+  };
+  const onEvent = (event: Record<string, unknown>) => {
+    if (event.type === 'conversation')
+      applyStatus(event.value as LocalConversationStatus);
+    if (event.type === 'notice') add(String(event.text ?? ''));
+  };
+  const refreshStatus = async () => {
+    const event = await conn.command('status', target.ref ? [target.ref] : []);
+    applyStatus(event.value as LocalConversationStatus);
+  };
+  status.addChild(statusText);
   const transcript = new ScrollView(history, { primary: true, follow: 'end' });
   tui.setLayoutRoot(
     new VStack([
-      { component: transcript, basis: 0, grow: 1, shrink: 1, minSize: 1 },
-      { component: status, shrink: 1, minSize: 0 },
-      { component: modelStatus, shrink: 1, minSize: 1 },
-      { component: editor, shrink: 1, minSize: 3 },
       {
-        component: new Text(
-          getSelectListTheme().description(
-            'Ask me something…  Enter to send · Alt+Enter for a new line · /help',
-          ),
-          1,
-          0,
-        ),
-        shrink: 1,
+        component: new Text(markdownTheme.heading('HermitCrab'), 1, 0),
         minSize: 1,
       },
+      { component: transcript, basis: 0, grow: 1, shrink: 1, minSize: 1 },
+      { component: status, shrink: 1, minSize: 1 },
+      { component: editor, shrink: 1, minSize: 3 },
+      { component: modelStatus, shrink: 1, minSize: 1 },
     ]),
   );
+  await refreshStatus();
   tui.setFocus(editor);
   tui.start();
   for (const line of loadHistory(options.historyFile)) {
@@ -194,7 +214,7 @@ export async function interactiveChat(
     process.exitCode = 0;
     finished();
   };
-  const setBusy = (value: boolean, message = 'Waiting for gateway…') => {
+  const setBusy = (value: boolean, message = 'Queued · Esc to cancel') => {
     busy = value;
     if (closed) return;
     if (value) {
@@ -205,23 +225,26 @@ export async function interactiveChat(
           getSelectListTheme().description,
           message,
         );
+        status.removeChild(statusText);
         status.addChild(loader);
         loader.start();
       } else loader.setMessage(message);
     } else if (loader) {
       loader.stop();
       status.removeChild(loader);
+      status.addChild(statusText);
       loader = undefined;
     }
     tui.setFocus(editor);
     tui.requestRender();
   };
   const cancel = () => {
-    if (!busy || cancelling) return;
-    cancelling = true;
+    if (!busy) return;
     queued.length = 0;
-    if (submitted) conn.cancel();
-    loader?.setMessage(submitted ? 'Cancelling…' : 'Waiting to cancel…');
+    if (cancelling) return;
+    cancelling = true;
+    conn.cancel();
+    loader?.setMessage('Cancelling…');
     tui.requestRender();
   };
   tui.addInputListener((data) => {
@@ -231,16 +254,21 @@ export async function interactiveChat(
         return { consume: true };
       }
       if (matchesKey(data, 'ctrl+c')) {
-        finish();
+        // Held or repeated Ctrl-C must not exit just after the stop settles.
+        if (!cancelling) finish();
         return { consume: true };
       }
     }
     return undefined;
   });
   const run = async (text: string) => {
-    submitted = false;
     cancelling = false;
-    setBusy(true);
+    setBusy(
+      true,
+      text.startsWith('/') && text !== '/resume'
+        ? 'Waiting for gateway…'
+        : undefined,
+    );
     try {
       if (text.startsWith('/')) {
         const [name, ...values] = text.slice(1).split(/\s+/u);
@@ -261,9 +289,7 @@ export async function interactiveChat(
           target = {
             ref: typeof event.session === 'string' ? event.session : undefined,
           };
-          modelStatus.setText(
-            clean(String(event.text ?? 'Started a new conversation.')),
-          );
+          await refreshStatus();
           add(String(event.text ?? 'Started a new conversation.'));
           return;
         }
@@ -291,19 +317,17 @@ export async function interactiveChat(
           return;
         }
         if (name === 'status') {
-          const event = await conn.command('status', []);
-          add(JSON.stringify(event.value ?? event, null, 2));
+          await refreshStatus();
+          add(modelLine);
           return;
         }
         if (name === 'resume') {
-          const event = await conn.command('resume', []);
-          add(
-            String(
-              event.text ??
-                event.session ??
-                'Interrupted turn resumed; inspect the session for details.',
-            ),
+          const event = await conn.command(
+            'resume',
+            target.ref ? [target.ref] : [],
+            onEvent,
           );
+          addReply(event);
           return;
         }
         add(`Unknown command /${name}. ${help}`);
@@ -311,22 +335,19 @@ export async function interactiveChat(
       }
       history.addChild(new UserMessageComponent(clean(text), markdownTheme));
       saveHistory(options.historyFile, text);
-      const reply = await conn.turn(randomUUID(), text, target, (event) => {
-        if (event.type === 'submission') {
-          submitted = true;
-          loader?.setMessage(cancelling ? 'Cancelling…' : 'Working…');
-          if (cancelling) conn.cancel();
-        }
-        if (event.type === 'notice') add(String(event.text ?? ''));
-      });
-      addReply(
-        String(reply.text ?? 'No reply.'),
-        reply.messages as AssistantMessage[] | undefined,
-      );
+      addReply(await conn.turn(randomUUID(), text, target, onEvent));
     } catch (error) {
-      add(
-        `Error: ${error instanceof Error ? error.message : 'local request failed'}`,
-      );
+      const message =
+        error instanceof Error ? error.message : 'local request failed';
+      if (message === 'Turn unanswered (aborted).') {
+        statusText.setText(stateLines.stopped);
+        add('Stopped. Actions already completed were kept.');
+      } else {
+        statusText.setText(
+          'Could not finish · Check the message above · /help',
+        );
+        add(`Error: ${message}`);
+      }
     } finally {
       setBusy(false);
       const next = queued.shift();
@@ -347,7 +368,8 @@ export async function interactiveChat(
     }
     if (busy) {
       queued.push(text);
-      add('Message queued. Esc cancels the turn and clears queued messages.');
+      add('Message queued. Esc clears queued messages and stops the turn.');
+      tui.requestRender();
       return;
     }
     void run(text);

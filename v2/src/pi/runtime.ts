@@ -1913,9 +1913,13 @@ export async function openRuntime(
   };
   const turn = async (
     input: { request: string; prompt: string } | { resume: string },
-    admitted?: (token: string) => void,
+    admitted?: (
+      token: string,
+      conversation: Conversation,
+    ) => void | Promise<void>,
     id = ROOT_CONVERSATION_ID,
     explicit = false,
+    cancel?: AbortSignal,
   ) => {
     afterReply = undefined;
     if (!selected) refuse('missing model selection');
@@ -2087,6 +2091,9 @@ export async function openRuntime(
             });
         }, ctx);
     }
+    // A new input can be dropped until admission starts. Once admitted, only
+    // Durable can settle it, even if the client has already disconnected.
+    if (!previous) cancel?.throwIfAborted();
     const submission = previous
       ? await active.submission(previous.id, ctx)
       : 'request' in input
@@ -2102,7 +2109,8 @@ export async function openRuntime(
         : undefined;
     if (!submission) refuse('submission not found for identity');
     sourceSubmission = submission;
-    admitted?.(scope + submission.id);
+    const observing = admitted?.(scope + submission.id, conv);
+    if (observing) await observing;
     const current = await submission.status(ctx);
     let settled: Awaited<ReturnType<typeof submission.wait>>;
     if (current.status === 'done' || current.status === 'unanswered') {
@@ -2115,13 +2123,15 @@ export async function openRuntime(
         void stopping.catch(() => {});
       };
       signal?.addEventListener('abort', abortTurn, { once: true });
+      cancel?.addEventListener('abort', abortTurn, { once: true });
       try {
-        if (signal?.aborted) abortTurn();
+        if (signal?.aborted || cancel?.aborted) abortTurn();
         else active.resume();
         settled = await submission.wait(ctx);
         await stopping;
       } finally {
         signal?.removeEventListener('abort', abortTurn);
+        cancel?.removeEventListener('abort', abortTurn);
       }
     }
     const answer =
@@ -2321,12 +2331,6 @@ export async function openRuntime(
       usage: await active.usage(ctx),
     };
   };
-  const abortConversation = async (id: Conversation['id']) => {
-    if (maintenance || !writer || bound !== id)
-      refuse('no matching active conversation');
-    store.ws.authorize();
-    await (await writer.conversation(id, ctx))?.abort(ctx);
-  };
   const abortChannelRequest = async (
     id: Conversation['id'],
     request: string,
@@ -2367,7 +2371,6 @@ export async function openRuntime(
       await run?.(priority);
     },
     abortChannelRequest,
-    abortConversation,
     newSession,
     reset,
     jobSession,

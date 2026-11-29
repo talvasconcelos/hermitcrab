@@ -190,12 +190,7 @@ async function chat(
   await ensureGateway(ws);
   const connection = await connectLocal(ws);
   try {
-    let modelLabel: string | undefined;
     if (!options.ref) {
-      const selected = options.model
-        ? namedModel(ws, options.model)
-        : configuredModel(ws);
-      modelLabel = `${selected.provider}/${selected.modelId}`;
       const created = await connection.command(
         'new',
         options.model ? [options.model] : [],
@@ -207,7 +202,6 @@ async function chat(
     return process.stdin.isTTY
       ? await interactiveChat(connection, {
           ...options,
-          modelLabel,
           historyFile: join(ws.state, 'history', 'chat'),
         })
       : await pipedChat(connection, options);

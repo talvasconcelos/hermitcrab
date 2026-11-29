@@ -15,6 +15,22 @@ import { join, dirname } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import type { Message } from '@earendil-works/pi-ai';
+import {
+  AssistantEntry,
+  InboxDoc,
+  LiveDoc,
+  ResetEntry,
+  type AgentState,
+  type Conversation,
+  type ConversationView,
+  type ConversationWatch,
+  type InboxState,
+  type LiveState,
+  type ModelRef,
+  type UsageState,
+  AgentDoc,
+  UsageDoc,
+} from '@earendil-works/pi-durable';
 import { Audit } from './audit.js';
 import { approve } from './approvals.js';
 import { BackgroundUnavailable, tickBackground } from './background.js';
@@ -57,6 +73,13 @@ export interface ChannelIO {
   warn(text: string): void;
 }
 export type Delivery = 'delivered' | 'failed' | 'uncertain';
+export interface LocalConversationStatus {
+  model?: ModelRef;
+  tokens?: number;
+  waitingFor?: 'subagent';
+  state:
+    'ready' | 'working' | 'interrupted' | 'stopped' | 'incomplete' | 'failed';
+}
 export interface Channel {
   name: 'telegram' | 'nostr';
   account: string;
@@ -323,12 +346,6 @@ export async function runGateway(
     }
   }
   const localClients = new Set<Socket>();
-  let activeLocal:
-    | {
-        socket: Socket;
-        cancel(): Promise<void>;
-      }
-    | undefined;
   const localOutbox = join(state, 'local-outbox.jsonl');
   const sendLocal = (value: unknown) => {
     let sent = 0;
@@ -740,11 +757,79 @@ export async function runGateway(
     ref: string,
     model: { provider: string; modelId: string },
   ) => checkpoint(sessionPath, { ref, model });
+  const localState = (
+    view: ConversationView,
+    driving = false,
+  ): LocalConversationStatus => {
+    const agent = view.docs[AgentDoc.definition.kind] as AgentState | undefined;
+    const live = view.docs[LiveDoc.definition.kind] as LiveState | undefined;
+    const inbox = view.docs[InboxDoc.definition.kind] as InboxState | undefined;
+    const usage = view.docs[UsageDoc.definition.kind] as UsageState | undefined;
+    const buckets = Object.values(usage?.models ?? {});
+    const last = view.entries.findLast(
+      (entry) => AssistantEntry.is(entry) || ResetEntry.is(entry),
+    );
+    const incomplete =
+      last &&
+      AssistantEntry.is(last) &&
+      last.model?.some(
+        (message) =>
+          message.role === 'assistant' && message.stopReason === 'length',
+      );
+    return {
+      model: agent?.model,
+      waitingFor: live?.tools?.some(
+        ({ name, status }) =>
+          name === 'subagent' &&
+          (status === 'sleeping' || status === 'waiting'),
+      )
+        ? 'subagent'
+        : undefined,
+      tokens: buckets.length
+        ? buckets.reduce((sum, row) => sum + row.totalTokens, 0)
+        : undefined,
+      state:
+        live?.run || inbox?.items.some(({ mode }) => mode !== 'write')
+          ? driving
+            ? 'working'
+            : 'interrupted'
+          : live?.runFailure?.reason === 'aborted'
+            ? 'stopped'
+            : live?.runFailure
+              ? 'failed'
+              : incomplete
+                ? 'incomplete'
+                : 'ready',
+    };
+  };
+  const watchLocal = async (
+    conversation: Conversation,
+    reply?: (value: Record<string, unknown>) => void,
+  ) => {
+    localAccess.authorize();
+    const watch = await conversation.watch(ctx, { min: 4 });
+    if (reply) {
+      let previous: string | undefined;
+      const publish = (view: ConversationView) => {
+        localAccess.authorize();
+        const value = localState(view, true);
+        const key = JSON.stringify(value);
+        if (key === previous) return;
+        previous = key;
+        reply({ type: 'conversation', value });
+      };
+      publish(watch.value);
+      watch.start(async (call) => {
+        if (call.kind === 'value') publish(call.value);
+      });
+    }
+    return watch;
+  };
   const localCommand = async (
     kind: string,
     values: string[],
-    reply: (value: unknown) => void,
-    socketForResume?: Socket,
+    reply: (value: Record<string, unknown>) => void,
+    cancel?: AbortSignal,
   ) => {
     ws.authorize();
     if (kind === 'approve-shell') {
@@ -828,15 +913,19 @@ export async function runGateway(
       return;
     }
     if (kind === 'resume') {
-      const saved = readSession();
-      if (!saved) refuse('no interrupted session to resume');
-      const conversation = liveRef(ws, saved.ref);
+      const ref = values[0] ?? readSession()?.ref;
+      if (!ref) refuse('no interrupted session to resume');
+      const conversation = liveRef(ws, ref);
       const reader = await openRuntime(store, undefined, clock);
       let pending;
       let selected;
       try {
         const conv = await reader.harness?.conversation(conversation, ctx);
-        if (!conv) refuse('live session not found');
+        if (
+          !conv ||
+          (await conv.commit((tx) => tx.conversation(conversation), ctx))?.owner
+        )
+          refuse('live session not found');
         selected = (await conv.agent(ctx)).model;
         if (!selected) refuse('conversation is missing its model');
         pending = (await reader.harness?.inspect(ctx))?.submissions.find(
@@ -860,51 +949,80 @@ export async function runGateway(
         undefined,
         localAccess,
       );
+      let watch: ConversationWatch | undefined;
       try {
-        const result = await turn.turn(
-          { resume: scopeOf(ws) + pending.id },
-          (ref) => {
-            activeLocal = {
-              socket: socketForResume!,
-              cancel: () => turn.abortConversation(conversation),
-            };
-            reply({ type: 'submission', ref });
-          },
-          conversation,
-          true,
-        );
+        const result = await turn
+          .turn(
+            { resume: scopeOf(ws) + pending.id },
+            async (submission, conv) => {
+              reply({ type: 'submission', ref: submission });
+              if (!stop.aborted) watch = await watchLocal(conv, reply);
+            },
+            conversation,
+            true,
+            cancel,
+          )
+          .finally(() => watch?.stop());
+        if (result.status === 'unanswered') {
+          if (result.reason === 'aborted') timer?.abort();
+          reply({
+            type: 'error',
+            message: `Turn unanswered (${result.reason ?? 'unknown'}).`,
+            submission: result.submission,
+          });
+          return;
+        }
         const answer = replyText(result.answer);
         reply({
           type: 'reply',
           text: answer || 'No text reply; inspect the session history.',
-          session: scopeOf(ws) + conversation,
+          messages: result.answer,
+          session: ref,
         });
         await turn.afterReply();
       } finally {
-        activeLocal = undefined;
         await turn.close();
       }
       return;
     }
     if (kind === 'status') {
-      const saved = readSession();
+      const ref = values[0] ?? readSession()?.ref;
+      let value: LocalConversationStatus = { state: 'ready' };
+      if (ref) {
+        const id = liveRef(ws, ref);
+        const reader = await openRuntime(store, undefined, clock);
+        try {
+          const conv = await reader.harness?.conversation(id, ctx);
+          if (
+            !conv ||
+            (await conv.commit((tx) => tx.conversation(id), ctx))?.owner
+          )
+            refuse('live session not found');
+          const watch = await watchLocal(conv);
+          try {
+            value = localState(watch.value);
+          } finally {
+            await watch.stop();
+          }
+        } finally {
+          await reader.close();
+        }
+      } else value.model = modelDefault();
+      localAccess.authorize();
       reply({
         type: 'status',
-        value: {
-          session: saved?.ref ?? null,
-          model: saved?.model ?? modelDefault(),
-          socket: localPath,
-        },
+        value: { ...value, session: ref ?? null, socket: localPath },
       });
       return;
     }
     refuse('unknown local command');
   };
   const localRequest = async (
-    socket: Socket,
     request: unknown,
-    reply: (value: unknown) => void,
+    reply: (value: Record<string, unknown>) => void,
+    cancel?: AbortSignal,
   ) => {
+    cancel?.throwIfAborted();
     if (!object(request) || typeof request.type !== 'string')
       refuse('invalid local request');
     if (request.type === 'command') {
@@ -916,7 +1034,7 @@ export async function runGateway(
             return value;
           })
         : [];
-      await localCommand(request.kind, values, reply, socket);
+      await localCommand(request.kind, values, reply, cancel);
       return;
     }
     if (request.type !== 'turn') refuse('invalid local request');
@@ -964,6 +1082,7 @@ export async function runGateway(
         );
       selected = wanted;
     }
+    cancel?.throwIfAborted();
     if (!conversation) {
       const active = await openRuntime(
         store,
@@ -989,27 +1108,26 @@ export async function runGateway(
       undefined,
       localAccess,
     );
-    const activeConversation = conversation;
+    let watch: ConversationWatch | undefined;
     try {
-      let submission: string | undefined;
-      const result = await turn.turn(
-        { request: request.request, prompt: request.text },
-        (ref) => {
-          submission = ref;
-          activeLocal = {
-            socket,
-            cancel: () => turn.abortConversation(activeConversation),
-          };
-          reply({ type: 'submission', ref });
-        },
-        conversation,
-        true,
-      );
+      const result = await turn
+        .turn(
+          { request: request.request, prompt: request.text },
+          async (ref, conv) => {
+            reply({ type: 'submission', ref });
+            if (!stop.aborted) watch = await watchLocal(conv, reply);
+          },
+          conversation,
+          true,
+          cancel,
+        )
+        .finally(() => watch?.stop());
       if (result.status === 'unanswered') {
+        if (result.reason === 'aborted') timer?.abort();
         reply({
           type: 'error',
           message: `Turn unanswered (${result.reason ?? 'unknown'}).`,
-          submission,
+          submission: result.submission,
         });
         return;
       }
@@ -1034,7 +1152,6 @@ export async function runGateway(
       });
       timer?.abort();
     } finally {
-      activeLocal = undefined;
       await turn.close();
     }
   };
@@ -1043,6 +1160,7 @@ export async function runGateway(
       localClients.add(socket);
       socket.setEncoding('utf8');
       socket.setTimeout(0);
+      let pendingTurn: AbortController | undefined;
       let buffer = '';
       socket.on('data', (chunk: string) => {
         buffer += chunk;
@@ -1068,7 +1186,21 @@ export async function runGateway(
             );
             continue;
           }
-          const reply = (value: unknown) => {
+          if (object(request) && request.type === 'cancel') {
+            pendingTurn?.abort();
+            continue;
+          }
+          const cancellable =
+            object(request) &&
+            (request.type === 'turn' ||
+              (request.type === 'command' && request.kind === 'resume'));
+          const turn = cancellable ? new AbortController() : undefined;
+          const reply = (value: Record<string, unknown>) => {
+            if (
+              turn === pendingTurn &&
+              ['reply', 'notice', 'error'].includes(String(value.type))
+            )
+              pendingTurn = undefined;
             if (socket.destroyed) return;
             try {
               socket.write(JSON.stringify(value) + '\n');
@@ -1076,35 +1208,37 @@ export async function runGateway(
               /* The terminal closed; the turn still settles durably. */
             }
           };
-          if (object(request) && request.type === 'cancel') {
-            void (async () => {
-              if (!activeLocal || activeLocal.socket !== socket) {
-                reply({ type: 'notice', text: 'Nothing to cancel.' });
+          if (turn) {
+            if (pendingTurn) {
+              reply({
+                type: 'error',
+                message: 'another local request is still running',
+              });
+              continue;
+            }
+            pendingTurn = turn;
+          }
+          const dispatch =
+            object(request) &&
+            request.type === 'command' &&
+            request.kind === 'status'
+              ? async (job: () => Promise<void>) => {
+                  if (!stop.aborted) await job();
+                }
+              : schedule;
+          // Status only opens a reader. Mutations and model jobs stay serialized.
+          void dispatch(async () => {
+            try {
+              await localRequest(request, reply, turn?.signal);
+            } catch (error) {
+              if (turn?.signal.aborted && error === turn.signal.reason) {
+                reply({
+                  type: 'reply',
+                  outcome: 'cancelled-before-admission',
+                  text: 'Cancelled before it started.',
+                });
                 return;
               }
-              const target = activeLocal;
-              try {
-                await target.cancel();
-                reply({
-                  type: 'notice',
-                  text: 'Cancelling the active turn. No partial action is retried.',
-                });
-              } catch (error) {
-                reply({
-                  type: 'error',
-                  message:
-                    error instanceof Refusal
-                      ? error.message
-                      : 'cancellation failed',
-                });
-              }
-            })();
-            continue;
-          }
-          void schedule(async () => {
-            try {
-              await localRequest(socket, request, reply);
-            } catch (error) {
               reply({
                 type: 'error',
                 message:
@@ -1121,8 +1255,12 @@ export async function runGateway(
           });
         }
       });
-      socket.on('close', () => localClients.delete(socket));
-      socket.on('error', () => localClients.delete(socket));
+      const disconnect = () => {
+        pendingTurn?.abort();
+        localClients.delete(socket);
+      };
+      socket.on('close', disconnect);
+      socket.on('error', disconnect);
       flushLocal(socket);
     });
     const start = new Promise<void>((resolve, reject) => {
