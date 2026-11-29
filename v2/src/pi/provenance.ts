@@ -16,3 +16,12 @@ export function directUserText(message: string) {
     })
     .join('\n');
 }
+
+// This checks provenance and quotation structure, not the language or intent.
+export function userRequest(message: string, request: unknown) {
+  const direct = directUserText(message).trim();
+  const quoted =
+    /^\p{Quotation_Mark}[\s\S]*\p{Quotation_Mark}$/u.test(direct) ||
+    (direct.startsWith('`') && direct.endsWith('`'));
+  return direct && !quoted && request === direct ? direct : undefined;
+}

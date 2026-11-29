@@ -1,0 +1,15 @@
+{
+  "pages": [
+    {
+      "url": "https://arklabs.xyz/insights/native-assets-on-bitcoin-introducing-arkade-assets",
+      "title": "ArkLabs: introducing Arkade Assets",
+      "text": "Stored source notes from the inspected smoke-test article: Arkade Assets adds issued digital assets to Arkade's Bitcoin transaction architecture. The article describes two validation modes. Within Arkade, the signer checks asset operations before cosigning, and VTXOs contain asset state without requiring an external asset indexer. On Bitcoin, asset metadata uses OP_RETURN and an indexer checks state transitions, ignoring invalid operations. The article's broad no-indexer language must retain this offchain/onchain qualification. A link to a product page does not establish that page's contents."
+    },
+    {
+      "url": "https://arkade-os.github.io/ts-sdk/",
+      "title": "Arkade TypeScript SDK: unilateral exit and renewal",
+      "text": "Source notes inspected on 2026-11-27: a Bitcoin VTXO is an offchain virtual output, distinct from an issued asset it may carry. A unilateral BTC exit broadcasts the required transaction chain, waits for confirmations and applicable relative timelocks, then sweeps the resulting output. It requires transaction data and fees, and must respect batch expiry. The documented presigned UnilateralExit helper handles BTC only and excludes asset-bearing VTXOs; this restriction concerns that helper, not every possible asset exit. Do not describe exit as an immediate direct spend of a separately owned onchain UTXO or treat all VTXOs as issued tokens."
+    }
+  ],
+  "unfetched": "https://arkadeos.com/assets"
+}

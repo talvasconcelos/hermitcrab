@@ -437,7 +437,7 @@ test('fresh gateway chat discovers one task tool and retains it on restart', asy
   assert.equal(requests.length, 1);
   assert.deepEqual(
     requests[0].tools.map(({ function: tool }) => tool.name),
-    ['tool_search'],
+    ['assistant_name', 'tool_search'],
   );
   assert.ok(
     JSON.stringify(requests[0].messages).includes(
@@ -456,7 +456,7 @@ test('fresh gateway chat discovers one task tool and retains it on restart', asy
   assert.equal(requests.length, 4);
   assert.deepEqual(
     requests[2].tools.map(({ function: tool }) => tool.name).sort(),
-    ['memory_save', 'tool_search'],
+    ['assistant_name', 'memory_save', 'tool_search'],
   );
   assert.equal(store.list('tasks').length, 1);
   mode = 'resume';
@@ -466,7 +466,7 @@ test('fresh gateway chat discovers one task tool and retains it on restart', asy
       .at(-1)
       .tools.map(({ function: tool }) => tool.name)
       .sort(),
-    ['memory_save', 'tool_search'],
+    ['assistant_name', 'memory_save', 'tool_search'],
   );
   assert.equal(store.list('tasks').length, 1);
 });
@@ -492,6 +492,19 @@ test('Pi discovery loads scoped people and scratchpad tools across restarts', as
     assert.equal(init.redirect, 'error');
     const payload = JSON.parse(init.body);
     const offered = payload.tools.map((tool) => tool.function.name);
+    const reminderTool = payload.tools.find(
+      (tool) => tool.function.name === 'reminder_create',
+    );
+    if (reminderTool) {
+      assert.match(
+        reminderTool.function.description,
+        /ordinary reminder.*omit exactBody/,
+      );
+      assert.match(
+        reminderTool.function.description,
+        /fix the invalid field before retrying/,
+      );
+    }
     toolsAtStart ??= offered;
     const last = payload.messages.at(-1);
     let delta;
@@ -675,6 +688,34 @@ test('Pi discovery loads scoped people and scratchpad tools across restarts', as
     at: when,
     exactBody: true,
   };
+  const beforeReminders = json(root, ['reminder', 'list']);
+  assert.match(
+    await ask(
+      alpha,
+      'reminder_create',
+      { ...reminder, kind: '"at"', exactBody: false },
+      'Remind me to stretch.',
+    ),
+    /at|enum/,
+  );
+  assert.deepEqual(json(root, ['reminder', 'list']), beforeReminders);
+  const ordinary = JSON.parse(
+    await ask(
+      alpha,
+      'reminder_create',
+      {
+        title: 'Stretch',
+        body: 'Take a stretch break.',
+        kind: 'at',
+        at: when,
+      },
+      'Remind me to stretch.',
+    ),
+  );
+  assert.equal(
+    json(root, ['reminder', 'show', ordinary.id]).body,
+    'Take a stretch break.',
+  );
   assert.match(
     await ask(
       alpha,

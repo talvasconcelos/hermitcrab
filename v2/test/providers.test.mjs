@@ -148,7 +148,7 @@ test('OpenRouter uses a bounded native reply budget and keeps reported cache acc
   const root = fixture(t);
   const ws = new Workspace(root, 'alpha');
   const provider = 'openrouter';
-  const modelId = 'dots-studio/dots-3-note-preview:free';
+  const modelId = 'openai/gpt-4.1-mini';
   json(root, ['config', 'set', 'hosted', `${provider}/${modelId}`]);
   const old = process.env.OPENROUTER_API_KEY;
   process.env.OPENROUTER_API_KEY = 'synthetic-not-a-real-credential';

@@ -859,7 +859,7 @@ test(
       requests.push(request);
       assert.deepEqual(
         request.tools.map((tool) => tool.function.name),
-        ['tool_search'],
+        ['assistant_name', 'tool_search'],
       );
       const chunk = {
         id: 'fixture',
