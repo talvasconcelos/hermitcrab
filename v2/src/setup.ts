@@ -32,6 +32,14 @@ import {
   refuse,
 } from './workspace.js';
 
+// Shared defaults from Faro's src/services/nostrRelay.js.
+export const defaultNostrRelays = [
+  'wss://relay.damus.io',
+  'wss://nos.lol',
+  'wss://relay.primal.net',
+  'wss://relay.nostr.com',
+];
+
 async function discoverLocal(baseUrl: string) {
   const url = new URL(baseUrl);
   url.pathname = url.pathname.replace(/\/$/u, '') + '/models';
@@ -508,12 +516,25 @@ export async function setup(
           const relay = relayURL(
             await ask('Trusted NIP-17 inbox relay (wss://...)'),
           );
+          const defaults = await ask(
+            'Also use Faro public relay defaults (relay.damus.io, nos.lol, relay.primal.net, relay.nostr.com)? (yes/no)',
+            'yes',
+          );
+          if (!['yes', 'no'].includes(defaults)) refuse('answer yes or no');
           const row = { identity: ws.identity, command: 'setup.nostr' };
           options.trail.record('owner.attempt', row);
           nostrPubkey = provisionNostrKey(ws);
           if (sender === nostrPubkey)
             refuse('use your own public key, not the assistant key');
-          config.nostr = { pubkey: nostrPubkey, relays: [relay] };
+          config.nostr = {
+            pubkey: nostrPubkey,
+            relays: [
+              ...new Set([
+                relay,
+                ...(defaults === 'yes' ? defaultNostrRelays.map(relayURL) : []),
+              ]),
+            ],
+          };
           config.bindings.push({
             channel: 'nostr',
             account: nostrPubkey,

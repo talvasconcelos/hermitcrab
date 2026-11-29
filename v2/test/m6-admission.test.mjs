@@ -307,6 +307,24 @@ test('gateway replaces an uncheckpointed chat mapping for an obsolete model', as
   assert.notEqual(JSON.parse(readFileSync(path)), obsolete.ref);
 });
 
+test('gateway model requests give relevant help without inference or a session mutation', async (t) => {
+  const { ws } = workspace(t);
+  for (const [index, text] of ['/model', '/model local-small'].entries()) {
+    const sent = await host(ws, [
+      { ...event, message: String(80 + index), text },
+    ]);
+    assert.equal(sent.length, 1);
+    assert.match(sent[0][1], /local terminal.*\/model MODEL_NAME/);
+    assert.match(sent[0][1], /hc model list/);
+    assert.match(sent[0][1], /not changed/);
+  }
+  assert.deepEqual(
+    await host(ws, [{ ...event, sender: '321', text: '/model' }]),
+    [],
+  );
+  assert.deepEqual(readdirSync(join(ws.state, 'gateway', 'chats')), []);
+});
+
 test('Nostr counts unique normalized relay URLs and keeps strict binding validation', (t) => {
   const { ws } = workspace(t);
   const account = 'a'.repeat(64);

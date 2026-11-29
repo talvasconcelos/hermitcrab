@@ -343,6 +343,7 @@ test('Nostr setup provisions an external owner-only key and preserves the DM acc
       'yes',
       npubEncode(sender),
       relay,
+      'no',
       '',
     ].join('\n'),
   });
@@ -405,9 +406,50 @@ test('Nostr setup provisions an external owner-only key and preserves the DM acc
     const status = run(root, ['channels', 'status'], options);
     assert.match(status.stdout, new RegExp(account));
     assert.ok(!status.stdout.includes(secret));
+    const npub = run(root, ['channels', 'npub'], {
+      env: { HOME: home, HERMITCRAB_NOSTR_KEY_FILE: wrongKey },
+    });
+    assert.equal(npub.status, 0, npub.stderr);
+    assert.equal(npub.stdout, npubEncode(account) + '\n');
+    assert.ok(!npub.stdout.includes(secret));
     const stopped = run(root, ['gateway', 'stop'], options);
     assert.equal(stopped.status, 0, stopped.stderr);
   }
+});
+
+test('Nostr setup combines Faro defaults with the user relay without changing bindings', (t) => {
+  const root = workspace(t);
+  const home = mkdtempSync(join(tmpdir(), 'hc-relay-defaults-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const sender = 'b'.repeat(64);
+  const result = run(root, ['setup', '--nostr', '--json'], {
+    env: { HOME: home, HERMITCRAB_NOSTR_KEY_FILE: undefined },
+    input: [sender, 'wss://personal.invalid/', 'yes', ''].join('\n'),
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const config = JSON.parse(readFileSync(join(root, 'gateway.json'), 'utf8'));
+  assert.deepEqual(config.nostr.relays, [
+    'wss://personal.invalid/',
+    'wss://relay.damus.io/',
+    'wss://nos.lol/',
+    'wss://relay.primal.net/',
+    'wss://relay.nostr.com/',
+  ]);
+  assert.deepEqual(config.bindings, [
+    {
+      channel: 'nostr',
+      account: config.nostr.pubkey,
+      sender,
+      chat: sender,
+      identity: 'alpha',
+    },
+  ]);
+  assert.equal(
+    existsSync(
+      localSocket({ state: join(root, 'system', 'hermitcrab-v2', 'alpha') }),
+    ),
+    false,
+  );
 });
 
 test('guided Telegram setup keeps explicit ownership, private credentials and delivery across restart', async (t) => {

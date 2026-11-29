@@ -569,7 +569,9 @@ export async function runGateway(
       if (!text)
         return 'Please send text; this gateway does not download attachments.';
       if (text === '/start' || text === '/help')
-        return 'Send a text message to chat. Use /new to start a fresh conversation without deleting previous history.';
+        return 'Send a text message to chat. Use /new to start a fresh conversation without deleting previous history. Use /model for model-selection help.';
+      if (/^\/model(?:\s|$)/u.test(text))
+        return 'Model selection is available in the local terminal: use hc model list, then /model MODEL_NAME in hc chat for a new terminal conversation. This gateway conversation has not changed models. To choose the gateway default, use hc settings locally, then /new here. Existing conversations keep their model.';
       const runtime = await openRuntime(store, undefined, clock);
       let session: string | undefined;
       let key = p.route;
