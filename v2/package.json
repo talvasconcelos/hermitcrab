@@ -8,8 +8,10 @@
   },
   "files": [
     "dist/",
-    "deploy/hermitcrab-v2.service"
+    "deploy/hermitcrab-v2.service",
+    "install.sh"
   ],
+  "bundleDependencies": true,
   "engines": {
     "node": ">=22.19.0"
   },
