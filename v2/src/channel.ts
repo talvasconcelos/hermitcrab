@@ -3,10 +3,12 @@ import {
   appendFileSync,
   chmodSync,
   closeSync,
+  constants,
   existsSync,
   fsyncSync,
   openSync,
   readdirSync,
+  readSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -347,49 +349,86 @@ export async function runGateway(
   }
   const localClients = new Set<Socket>();
   const localOutbox = join(state, 'local-outbox.jsonl');
-  const sendLocal = (value: unknown) => {
-    let sent = 0;
-    for (const socket of localClients) {
-      if (socket.destroyed) continue;
+  const localCursor = join(state, 'local-outbox.cursor');
+  const savedCursor = json(localCursor);
+  if (
+    savedCursor !== undefined &&
+    (typeof savedCursor !== 'number' ||
+      !Number.isSafeInteger(savedCursor) ||
+      savedCursor < 0)
+  )
+    refuse('invalid local outbox cursor');
+  let acknowledged = (savedCursor as number | undefined) ?? 0;
+  const localSubscribers = new Map<
+    Socket,
+    { end: number; id: string } | undefined
+  >();
+  // Only a recipient acknowledgement moves the durable cursor. One bounded row
+  // per subscriber also bounds socket buffers, regardless of the backlog size.
+  const flushLocal = (socket: Socket) => {
+    if (
+      socket.destroyed ||
+      !localSubscribers.has(socket) ||
+      localSubscribers.get(socket) !== undefined
+    )
+      return;
+    try {
+      localAccess.authorize();
+      if (!stat(localOutbox)) return;
+      const fd = openSync(
+        localOutbox,
+        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      );
       try {
-        socket.write(JSON.stringify(value) + '\n');
-        sent += 1;
-      } catch {
-        /* A closing terminal must not fail a scheduled delivery. */
+        const raw = Buffer.alloc(64 * 1024);
+        const count = readSync(fd, raw, 0, raw.length, acknowledged);
+        if (!count) return;
+        const newline = raw.subarray(0, count).indexOf(10);
+        if (newline === -1) refuse('invalid local outbox row');
+        const row: unknown = JSON.parse(raw.subarray(0, newline).toString());
+        if (!object(row) || row.type !== 'reminder')
+          refuse('invalid local outbox row');
+        const end = acknowledged + newline + 1;
+        const id =
+          typeof row.id === 'string'
+            ? row.id
+            : `${end}:${sha(raw.subarray(0, newline + 1))}`;
+        localSubscribers.set(socket, { end, id });
+        socket.write(JSON.stringify({ ...row, id }) + '\n');
+      } finally {
+        closeSync(fd);
       }
+    } catch {
+      // Leave the cursor unchanged, including on authorization or read failure.
+      warn('local reminder delivery unavailable; pending messages retained');
+      socket.destroy();
     }
-    return sent;
   };
-  // A due reminder for the terminal is durable even when no terminal is
-  // connected: it is queued after fsync and replayed on the next connect.
+  // Queue even for a connected terminal: writing a socket is not receipt.
   const queueLocal = (title: string, body: string) => {
     const row = {
       type: 'reminder',
+      id: randomUUID(),
       at: new Date(clock()).toISOString(),
       title,
       body,
     };
-    if (sendLocal(row)) return 'delivered' as const;
+    if (!stat(localOutbox)) {
+      // Reset before creating a new queue, never before removing the old one.
+      checkpoint(localCursor, 0);
+      acknowledged = 0;
+    }
     appendFileSync(localOutbox, JSON.stringify(row) + '\n', { mode: 0o600 });
-    const fd = openSync(localOutbox, 'r');
-    try {
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
+    for (const path of [localOutbox, state]) {
+      const fd = openSync(path, 'r');
+      try {
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
     }
+    for (const socket of localSubscribers.keys()) flushLocal(socket);
     return 'delivered' as const;
-  };
-  const flushLocal = (socket: Socket) => {
-    if (!stat(localOutbox)) return;
-    const raw = boundedBytes(localOutbox, 1024 * 1024);
-    if (!raw) return;
-    try {
-      for (const line of raw.toString().split('\n'))
-        if (line.trim()) socket.write(line + '\n');
-      unlinkSync(localOutbox);
-    } catch {
-      /* Keep the outbox for the next connect. */
-    }
   };
   const dueReminders = () =>
     tickReminders(
@@ -1188,6 +1227,38 @@ export async function runGateway(
             );
             continue;
           }
+          if (
+            object(request) &&
+            ['reminder-subscribe', 'reminder-ack'].includes(
+              String(request.type),
+            )
+          ) {
+            try {
+              localAccess.authorize();
+              if (request.type === 'reminder-subscribe') {
+                if (!localSubscribers.has(socket))
+                  localSubscribers.set(socket, undefined);
+              } else {
+                const pending = localSubscribers.get(socket);
+                if (!pending || request.id !== pending.id) continue;
+                if (pending.end > acknowledged) {
+                  checkpoint(localCursor, pending.end);
+                  acknowledged = pending.end;
+                }
+                localSubscribers.set(socket, undefined);
+                if (stat(localOutbox)?.size === acknowledged) {
+                  // The durable cursor makes a crash before/after unlink safe.
+                  unlinkSync(localOutbox);
+                  for (const client of localSubscribers.keys())
+                    localSubscribers.set(client, undefined);
+                }
+              }
+              flushLocal(socket);
+            } catch {
+              socket.destroy();
+            }
+            continue;
+          }
           if (object(request) && request.type === 'cancel') {
             pendingTurn?.abort();
             continue;
@@ -1260,10 +1331,10 @@ export async function runGateway(
       const disconnect = () => {
         pendingTurn?.abort();
         localClients.delete(socket);
+        localSubscribers.delete(socket);
       };
       socket.on('close', disconnect);
       socket.on('error', disconnect);
-      flushLocal(socket);
     });
     const start = new Promise<void>((resolve, reject) => {
       server.once('error', reject);

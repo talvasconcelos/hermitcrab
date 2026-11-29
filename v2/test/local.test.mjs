@@ -12,7 +12,7 @@ import {
 } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { createServer } from 'node:net';
+import { createConnection, createServer } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -1658,6 +1658,211 @@ test('a due reminder is durable while no terminal is connected', async (t) => {
   assert.ok(reminder, 'queued local reminder was not replayed');
   assert.equal(reminder.title, 'Offline reminder');
   assert.match(String(reminder.body), /after reconnect/);
+});
+
+test('offline reminders survive readiness and unacknowledged disconnects until real chat receives them', async (t) => {
+  const root = workspace(t);
+  const ws = new Workspace(root, 'alpha');
+  const outbox = join(ws.state, 'gateway', 'local-outbox.jsonl');
+  let running = await gateway(t, root);
+  const scheduling = await connectLocal(ws);
+  const at = new Date(Date.now() + 3000).toISOString();
+  for (const [i, title, body] of [
+    [1, 'OFFLINE_ONE', 'First pending reminder.'],
+    [2, 'OFFLINE_TWO', 'Second pending reminder.'],
+  ]) {
+    await scheduling.turn(
+      `77777777-7777-4777-8777-${String(i).padStart(12, '0')}`,
+      JSON.stringify({
+        call: {
+          name: 'reminder_create',
+          arguments: { title, body, kind: 'at', at },
+        },
+      }),
+    );
+  }
+  scheduling.close();
+  assert.equal(run(root, ['gateway', 'stop']).status, 0);
+  await once(running.child, 'exit');
+  await sleep(3200);
+  running = await gateway(t, root);
+  let queued = '';
+  const dueDeadline = Date.now() + 8000;
+  while (Date.now() < dueDeadline) {
+    if (existsSync(outbox)) queued = readFileSync(outbox, 'utf8');
+    if (queued.trim().split('\n').length === 2) break;
+    await sleep(25);
+  }
+  assert.equal(queued.trim().split('\n').length, 2);
+  const health = run(root, ['gateway', 'start']);
+  assert.equal(health.status, 0, health.stderr);
+  await sleep(100);
+  assert.equal(readFileSync(outbox, 'utf8'), queued);
+
+  const first = await connectLocal(ws);
+  await first.command('new', []); // Plain chat creates its session before subscribing.
+  const unacknowledged = await new Promise((resolve) => {
+    first.onReminder((event) => {
+      first.close(); // Close from the handler before the client can acknowledge.
+      resolve(event);
+    });
+  });
+  assert.equal(unacknowledged.title, 'OFFLINE_ONE');
+  assert.equal(run(root, ['gateway', 'stop']).status, 0);
+  await once(running.child, 'exit');
+  running = await gateway(t, root);
+  assert.equal(run(root, ['gateway', 'start']).status, 0);
+
+  const result = spawnSync(
+    'python3',
+    [pty, process.execPath, cli, root, 'alpha', '/status'],
+    { encoding: 'utf8', timeout: 30_000, env },
+  );
+  assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+  const plain = result.stdout.replace(/\x1b\[[0-9;?]*[a-zA-Z]/gu, '');
+  assert.match(plain, /OFFLINE_ONE/);
+  assert.match(plain, /First pending reminder/);
+  assert.match(plain, /OFFLINE_TWO/);
+  assert.match(plain, /Second pending reminder/);
+
+  assert.equal(run(root, ['gateway', 'stop']).status, 0);
+  await once(running.child, 'exit');
+  await gateway(t, root);
+  const last = await connectLocal(ws);
+  t.after(() => last.close());
+  const repeats = [];
+  last.onReminder((event) => repeats.push(event));
+  await last.command('status', []);
+  await sleep(100);
+  assert.deepEqual(repeats, []);
+});
+
+test('local reminder delivery drains more than one MiB one acknowledged row at a time', async (t) => {
+  const root = workspace(t);
+  const ws = new Workspace(root, 'alpha');
+  const outbox = join(ws.state, 'gateway', 'local-outbox.jsonl');
+  mkdirSync(join(ws.state, 'gateway'), { recursive: true });
+  const rows = Array.from({ length: 300 }, (_, i) => ({
+    type: 'reminder',
+    title: `Backlog ${i}`,
+    body: 'x'.repeat(3998) + '🌱',
+  }));
+  const queued = rows.map((row) => JSON.stringify(row) + '\n').join('');
+  assert.ok(Buffer.byteLength(queued) > 1024 * 1024);
+  writeFileSync(outbox, queued, { mode: 0o600 });
+  const running = await gateway(t, root);
+  const stalled = createConnection(localSocket(ws));
+  t.after(() => stalled.destroy());
+  stalled.setEncoding('utf8');
+  let unacknowledged = '';
+  stalled.on('data', (chunk) => (unacknowledged += chunk));
+  await once(stalled, 'connect');
+  stalled.write(JSON.stringify({ type: 'reminder-subscribe' }) + '\n');
+  const firstDeadline = Date.now() + 5000;
+  while (!unacknowledged.includes('\n') && Date.now() < firstDeadline)
+    await sleep(25);
+  assert.equal(unacknowledged.trim().split('\n').length, 1);
+  assert.equal(JSON.parse(unacknowledged).title, rows[0].title);
+  stalled.write(
+    JSON.stringify({ type: 'reminder-ack', id: 'not-sent' }) + '\n',
+  );
+  await sleep(100);
+  assert.equal(unacknowledged.trim().split('\n').length, 1);
+  stalled.destroy();
+  const connection = await connectLocal(ws);
+  t.after(() => connection.close());
+  await connection.command('new', []);
+  const received = [];
+  connection.onReminder((event) => received.push(event));
+  const deadline = Date.now() + 20_000;
+  while (received.length < rows.length && Date.now() < deadline)
+    await sleep(25);
+  assert.equal(received.length, rows.length, running.stderr());
+  assert.deepEqual(
+    received.map(({ type, title, body }) => ({ type, title, body })),
+    rows,
+  );
+  assert.equal(new Set(received.map(({ id }) => id)).size, rows.length);
+  await connection.command('status', []); // Barrier after the final acknowledgement.
+  assert.equal(
+    JSON.parse(
+      readFileSync(join(ws.state, 'gateway', 'local-outbox.cursor'), 'utf8'),
+    ),
+    Buffer.byteLength(queued),
+  );
+  assert.equal(running.child.exitCode, null);
+  assert.equal(existsSync(outbox), false);
+  // A new live delivery starts a fresh queue; the previous byte cursor must not
+  // skip it.
+  await connection.turn(
+    '66666666-6666-4666-8666-666666666666',
+    JSON.stringify({
+      call: {
+        name: 'reminder_create',
+        arguments: {
+          title: 'After backlog',
+          body: 'A new live reminder.',
+          kind: 'at',
+          at: new Date(Date.now() + 1500).toISOString(),
+        },
+      },
+    }),
+  );
+  const nextDeadline = Date.now() + 10_000;
+  while (received.length === rows.length && Date.now() < nextDeadline)
+    await sleep(25);
+  assert.equal(received.length, rows.length + 1);
+  assert.equal(received.at(-1).title, 'After backlog');
+  await connection.command('status', []);
+  assert.equal(existsSync(outbox), false);
+});
+
+test('local reminders recheck owner identity on subscription and acknowledgement', async (t) => {
+  const root = workspace(t);
+  assert.equal(run(root, ['users', 'add', 'beta']).status, 0);
+  const ws = new Workspace(root, 'alpha');
+  mkdirSync(join(ws.state, 'gateway'), { recursive: true });
+  writeFileSync(
+    join(ws.state, 'gateway', 'local-outbox.jsonl'),
+    JSON.stringify({
+      type: 'reminder',
+      title: 'ALPHA_ONLY',
+      body: 'Private.',
+    }) + '\n',
+  );
+  await gateway(t, root);
+  await assert.rejects(connectLocal(new Workspace(root, 'beta')));
+  const configPath = join(root, 'workspace.json');
+  const config = JSON.parse(readFileSync(configPath, 'utf8'));
+  const first = await connectLocal(ws);
+  const closed = new Promise((resolve) => {
+    first.onReminder((event) => {
+      assert.equal(event.title, 'ALPHA_ONLY');
+      config.identities.alpha.active = false;
+      writeFileSync(configPath, JSON.stringify(config));
+      resolve();
+    });
+  });
+  await closed;
+  await sleep(100); // The revoked acknowledgement must not advance the cursor.
+  first.close();
+  assert.equal(
+    existsSync(join(ws.state, 'gateway', 'local-outbox.cursor')),
+    false,
+  );
+  const denied = await connectLocal(ws);
+  t.after(() => denied.close());
+  const leaked = [];
+  denied.onReminder((event) => leaked.push(event));
+  await sleep(100);
+  assert.deepEqual(leaked, []);
+  config.identities.alpha.active = true;
+  writeFileSync(configPath, JSON.stringify(config));
+  const restored = await connectLocal(ws);
+  t.after(() => restored.close());
+  const reminder = await new Promise((resolve) => restored.onReminder(resolve));
+  assert.equal(reminder.title, 'ALPHA_ONLY');
+  await restored.command('status', []);
 });
 
 test('requested scheduled work reads fresh scoped state after restart and runs once', async (t) => {
