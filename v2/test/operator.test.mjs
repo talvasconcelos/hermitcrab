@@ -14,8 +14,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { decode } from 'nostr-tools/nip19';
 import { operator } from '../dist/operator.js';
-import { Workspace } from '../dist/workspace.js';
+import { lockWorkspace, Workspace } from '../dist/workspace.js';
 
 const source = fileURLToPath(new URL('./fixture', import.meta.url));
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
@@ -96,6 +97,67 @@ test('audit includes rotated history in order and denies non-owner access', (t) 
   });
 });
 
+test('channels npub is owner-scoped, copyable and needs no secret key or writer lease', (t) => {
+  const root = fixture(t);
+  const keyPath = join(root, 'missing-assistant.key');
+  const options = {
+    env: { HOME: root, HERMITCRAB_NOSTR_KEY_FILE: keyPath },
+  };
+  refused(root, ['channels', 'npub'], /Nostr is not configured/, options);
+  const configPath = join(root, 'gateway.json');
+  writeFileSync(
+    configPath,
+    JSON.stringify({
+      telegram: { botId: '100' },
+      bindings: [
+        {
+          channel: 'telegram',
+          account: '100',
+          sender: '200',
+          chat: '200',
+          identity: 'alpha',
+        },
+      ],
+    }),
+  );
+  refused(root, ['channels', 'npub'], /Nostr is not configured/, options);
+  const account = 'a'.repeat(64);
+  const sender = 'b'.repeat(64);
+  const configText = JSON.stringify({
+    nostr: { pubkey: account, relays: ['wss://127.0.0.1:1/'] },
+    bindings: [
+      { channel: 'nostr', account, sender, chat: sender, identity: 'alpha' },
+    ],
+  });
+  writeFileSync(configPath, configText);
+  const lock = lockWorkspace(root);
+  try {
+    const result = ok(root, ['channels', 'npub'], options);
+    assert.match(result.stdout, /^npub1[a-z0-9]+\n$/);
+    const npub = result.stdout.trim();
+    assert.deepEqual(decode(npub), { type: 'npub', data: account });
+    assert.deepEqual(json(root, ['channels', 'npub'], options), { npub });
+    refused(
+      root,
+      ['channels', 'npub', 'extra'],
+      /usage: channels npub/,
+      options,
+    );
+    const denied = refused(
+      root,
+      ['channels', 'npub'],
+      /gateway requires the configured workspace owner/,
+      { ...options, identity: 'beta' },
+    );
+    assert.equal(denied.stdout, '');
+    assert.ok(!denied.stderr.includes(npub));
+  } finally {
+    lock.close();
+  }
+  assert.equal(existsSync(keyPath), false);
+  assert.equal(readFileSync(configPath, 'utf8'), configText);
+});
+
 test('help works without a workspace and lists operator commands', () => {
   const result = spawnSync(
     process.execPath,
@@ -115,6 +177,10 @@ test('command help works with or without workspace flags and before workspace ac
     [['config', 'set', 'hosted', '-h'], /set hosted PROVIDER\/MODEL\|off/],
     [['chat', '--help'], /Start a fresh chat with the default model/],
     [['help', 'setup'], /setup \[--nostr\]/],
+    [
+      ['channels', 'npub', '--help'],
+      /Print only the configured assistant npub/,
+    ],
   ]) {
     const result = run(join(root, 'missing'), args);
     assert.equal(result.status, 0, result.stderr);

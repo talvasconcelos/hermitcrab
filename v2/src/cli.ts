@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable';
+import { npubEncode } from 'nostr-tools/nip19';
 import { MemoryStore, memoryCategory, type Boundary } from './memory/store.js';
 import { initOnboarding, Onboarding } from './onboarding.js';
 import { allow } from './policy.js';
@@ -100,7 +101,7 @@ Operate
         set-default NAME|--clear|test NAME
   provider list|models PROVIDER|login PROVIDER [--oauth|--api-key]|logout PROVIDER
   config show | config set KEY VALUE
-  channels status                 audit list [--limit N]
+  channels status|npub            audit list [--limit N]
   users list|status SLUG|add SLUG|suspend SLUG|resume SLUG|archive SLUG|restore SLUG|model SLUG NAME|hosted SLUG MODEL|off
   profile show [TARGET]|name NAME [STYLE]|correct TARGET ID REVISION BULLET|reject|forget|restore
   onboarding status|pause|resume|complete|reset
@@ -145,7 +146,9 @@ const commandHelp = new Map(
       'gateway [start|status|stop|receipts]\n  Run in the foreground with no arguments, or use start to detach.',
     serve: 'serve\n  Run the gateway in the foreground.',
     channels:
-      'channels status\n  Show local and remote channel configuration and delivery counts.',
+      'channels status | npub\n  Show channel configuration and delivery counts, or print the configured assistant npub for your Nostr client.',
+    'channels npub':
+      'channels npub\n  Print only the configured assistant npub. Use --json for {"npub":"npub1..."}. No secret key or relay connection is needed. Run setup --nostr first.',
     status:
       'status [ID VALUE]\n  Show runtime diagnostics, or update the lifecycle status of a record.',
     session:
@@ -560,6 +563,14 @@ export async function main(
         args[0] === 'receipts'
       ) {
         console.log(JSON.stringify(channelReceipts(ws)));
+        return 0;
+      }
+      if (command === 'channels' && args[0] === 'npub') {
+        if (args.length !== 1) refuse('usage: channels npub');
+        const account = gatewayConfig(ws, true).nostr?.pubkey;
+        if (!account) refuse('Nostr is not configured; run hc setup --nostr');
+        const npub = npubEncode(account);
+        console.log(json ? JSON.stringify({ npub }) : npub);
         return 0;
       }
       const idle = async () => {

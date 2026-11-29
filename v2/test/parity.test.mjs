@@ -19,6 +19,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { localSocket, runGateway } from '../dist/channel.js';
 import { connectLocal } from '../dist/local-client.js';
 import { ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable';
+import { npubEncode } from 'nostr-tools/nip19';
 import { MemoryStore } from '../dist/memory/store.js';
 import { instructions } from '../dist/pi/guidance.js';
 import { openRuntime } from '../dist/pi/runtime.js';
@@ -253,6 +254,69 @@ test('the prompt carries bounded relevant memory and the behavioral baseline', (
   assert.match(queried, /Project Cape/);
   assert.match(queried, /Relevant knowledge/);
   assert.match(queried, /Cape funder/);
+});
+
+test('owner chat receives the configured gateway npub without exposing it to another identity', async (t) => {
+  const root = fixture(t);
+  const ws = new Workspace(root, 'alpha');
+  const before = instructions(ws);
+  assert.ok(!before.fixed.includes('Nostr DM address'));
+  const account = 'a'.repeat(64);
+  const sender = 'b'.repeat(64);
+  const npub = npubEncode(account);
+  const configPath = join(root, 'gateway.json');
+  writeFileSync(
+    configPath,
+    JSON.stringify({
+      nostr: { pubkey: account, relays: ['wss://127.0.0.1:1/'] },
+      bindings: [
+        { channel: 'nostr', account, sender, chat: sender, identity: 'alpha' },
+      ],
+    }),
+  );
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    requests.push(JSON.parse(init.body));
+    return new Response(
+      `data: ${JSON.stringify({
+        id: 'npub-context',
+        object: 'chat.completion.chunk',
+        model: 'lfm3:1.7b',
+        choices: [
+          {
+            index: 0,
+            delta: { role: 'assistant', content: 'Recorded reply.' },
+            finish_reason: 'stop',
+          },
+        ],
+      })}\n\ndata: [DONE]\n\n`,
+      { headers: { 'content-type': 'text/event-stream' } },
+    );
+  });
+  for (const identity of ['alpha', 'beta']) {
+    const runtime = await openRuntime(
+      new MemoryStore(new Workspace(root, identity)),
+      { provider: 'ollama', modelId: 'lfm3:1.7b' },
+    );
+    try {
+      const result = await runtime.turn({
+        request: 'npub-context',
+        prompt: 'What is your Nostr address?',
+      });
+      assert.equal(result.status, 'done');
+    } finally {
+      await runtime.close();
+    }
+  }
+  assert.equal(requests.length, 2);
+  assert.ok(JSON.stringify(requests[0].messages).includes(npub));
+  assert.ok(!JSON.stringify(requests[1].messages).includes(npub));
+  const guide = instructions(ws).fixed;
+  assert.ok(guide.includes(`Nostr DM address (gateway account): ${npub}`));
+  assert.ok(!guide.includes(sender));
+  assert.ok(!guide.includes('wss://127.0.0.1:1/'));
+  rmSync(configPath);
+  assert.ok(!instructions(ws).fixed.includes('Nostr DM address'));
 });
 
 test('automatic recall follows the latest user turn within the active session and respects suppression', async (t) => {

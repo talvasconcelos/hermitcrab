@@ -1,4 +1,6 @@
 import { join } from 'node:path';
+import { npubEncode } from 'nostr-tools/nip19';
+import { gatewayConfig } from '../channel.js';
 import {
   boundedBytes,
   folder,
@@ -67,6 +69,13 @@ export function instructions(
     'tool_search searches tool metadata, not factual knowledge. Discover by capability or tool name, not by the research topic. For web research, call tool_search with {"query":"web_search","limit":1} if needed. Understand search follow-ups by meaning in any language; pass the current request verbatim to repeat only the immediately preceding successful query in this conversation within five minutes. "No matching tools found" is only a tool-catalog miss, not evidence the topic lacks information; retry discovery by capability. After an authorization denial, do not repeat the same call without changed authorization; explain the limitation and request the topic explicitly if needed.',
     'For a research summary, answer the basic question in one short paragraph unless more detail is requested. Preserve material qualifications and distinct validation modes; attribute source claims. Cite only inspected evidence and include source links in research answers. Label snippet-only conclusions; never claim an unfetched page was read. For follow-ups, fetch a supported source or state uncertainty. Distinguish base-protocol outputs from issued assets, and preserve documented custody, exit steps, fees, timelocks and expiry constraints.',
   ];
+  if (ws.identity === ws.owner()) {
+    const account = gatewayConfig(ws, true).nostr?.pubkey;
+    if (account)
+      fixed.push(
+        `Your configured Nostr DM address (gateway account): ${npubEncode(account)}. The gateway routes authorized DMs at this address to this workspace's owner. This configuration does not establish that the gateway is online or that a message was delivered.`,
+      );
+  }
   const turn = [clipLines(header, 256, true)];
   const tier = onboarding.tier(conversation);
   const scaffold =
