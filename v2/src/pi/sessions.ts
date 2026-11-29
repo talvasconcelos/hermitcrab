@@ -8,6 +8,7 @@ import {
   type Cursor,
   type Harness,
   type Page,
+  type SubmissionId,
 } from '@earendil-works/pi-durable';
 import { join } from 'node:path';
 import {
@@ -209,9 +210,70 @@ export async function histories(ws: Workspace, harness?: Harness) {
 export async function sessionView(
   ws: Workspace,
   harness: Harness | undefined,
-  action: 'list' | 'search' | 'show' | 'export',
+  action: 'list' | 'search' | 'show' | 'export' | 'failure',
   arg?: string,
 ) {
+  if (action === 'failure') {
+    ws.authorize();
+    // A submission reference uses the same scoped numeric ID format as a session.
+    const id = liveRef(ws, arg!) as unknown as SubmissionId;
+    const handle = await harness?.submission(id, ctx);
+    const submission = await handle?.status(ctx);
+    if (
+      !submission ||
+      submission.type !== 'input' ||
+      submission.status !== 'unanswered' ||
+      submission.reason !== 'model_error' ||
+      submission.entry === undefined
+    )
+      refuse('no recorded model failure for submission');
+    const conv = await harness!.conversation(submission.conversationId, ctx);
+    const record = await conv?.commit(
+      (tx) => tx.conversation(submission.conversationId),
+      ctx,
+    );
+    if (!conv || !record || record.owner || record.parent)
+      refuse('submission not found');
+    // One bounded read, not a transcript copy. Never project error text, arguments,
+    // results, detail, or opaque trace carriers, which may contain credentials.
+    const page = await conv.entries(
+      { order: 'ascending', minEntryId: submission.entry },
+      100,
+      undefined,
+      ctx,
+    );
+    let model: string | undefined;
+    for (const entry of page.items) {
+      if (
+        (UserEntry.is(entry) && entry.id !== submission.entry) ||
+        ResetEntry.is(entry)
+      )
+        break;
+      const message = entry.model?.[0];
+      if (
+        AssistantEntry.is(entry) &&
+        message?.role === 'assistant' &&
+        message.stopReason === 'error'
+      ) {
+        const label = `${message.provider}/${message.model}`;
+        if (label.length <= 256 && /^[a-zA-Z0-9._:/-]+$/.test(label))
+          model = label;
+      }
+    }
+    ws.authorize();
+    return {
+      submission: scopeOf(ws) + submission.id,
+      session: scopeOf(ws) + submission.conversationId,
+      // Local requests already supply UUID correlation IDs. Arbitrary request IDs
+      // are not safe diagnostic text and are deliberately omitted.
+      correlation: uuid.test(submission.requestId ?? '')
+        ? submission.requestId
+        : undefined,
+      outcome: 'unanswered (model_error)',
+      model,
+      message: `Model ${model ?? '(unavailable in the bounded view)'} failed; no answer was completed. Tool effects, if any, remain recorded. Check the model connection and provider sign-in before starting a new turn.`,
+    };
+  }
   if (action === 'search' && (!arg?.trim() || arg.length > maxSearchQuery))
     refuse('invalid session search query');
   const rows = await histories(ws, harness);
