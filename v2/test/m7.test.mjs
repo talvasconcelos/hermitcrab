@@ -2058,6 +2058,166 @@ test(
   },
 );
 
+for (const outcome of [
+  'complete',
+  'cancel',
+  'revoked route',
+  'revoked identity',
+])
+  test(
+    `parked delegation keeps status responsive and handles ${outcome}`,
+    { timeout: 15_000 },
+    async (t) => {
+      const f = await fixture(t);
+      const ws = new Workspace(f.root, 'alpha');
+      const store = new MemoryStore(ws);
+      const started = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      const parked = Promise.withResolvers();
+      let children = 0;
+      let calls = 0;
+      let aborted = false;
+      t.mock.method(globalThis, 'fetch', async (_url, { body, signal }) => {
+        calls++;
+        const request = JSON.parse(body);
+        if (
+          request.messages.some(
+            ({ role, content }) => role === 'user' && content === delegatedTask,
+          )
+        ) {
+          children++;
+          started.resolve();
+          await new Promise((resolve, reject) => {
+            const abort = () => {
+              aborted = true;
+              reject(signal.reason);
+            };
+            signal.addEventListener('abort', abort, { once: true });
+            release.promise.then(() => {
+              signal.removeEventListener('abort', abort);
+              resolve();
+            });
+          });
+          return sse('The second option is cheaper.');
+        }
+        return delegateFixture(request, () => {});
+      });
+      const stop = new AbortController();
+      const serving = runGateway(store, [], clock, () => model, stop.signal);
+      let client;
+      let reader;
+      let request;
+      try {
+        for (let i = 0; i < 100 && !existsSync(localSocket(ws)); i++)
+          await sleep(20);
+        client = await connectLocal(ws);
+        reader = await connectLocal(ws);
+        request = client.turn(
+          '00000000-0000-4000-8000-000000000001',
+          'Delegate the comparison.',
+          {},
+          (event) => {
+            if (
+              event.type === 'conversation' &&
+              event.value.waitingFor === 'subagent'
+            )
+              parked.resolve();
+          },
+        );
+        // Attach before exercising revocation/cancellation so rejections are observed.
+        const result = request.then(
+          (value) => ({ value }),
+          (error) => ({ error }),
+        );
+        await started.promise;
+        await parked.promise;
+        const before = calls;
+        const start = performance.now();
+        const status = await reader.command('status', []);
+        t.diagnostic(
+          `status latency ${Math.round(performance.now() - start)}ms; model calls while status ${calls - before}`,
+        );
+        assert.equal(status.value.waitingFor, 'subagent');
+        assert.equal(calls, before);
+        assert.equal(children, 1);
+        if (outcome === 'cancel') client.cancel();
+        else {
+          if (outcome === 'revoked route') {
+            // The local owner's binding is rechecked on the notification wake.
+            const path = join(f.root, 'workspace.json');
+            const cfg = json(path);
+            cfg.owner = 'beta';
+            writeFileSync(path, JSON.stringify(cfg));
+          } else if (outcome === 'revoked identity') {
+            const path = join(f.root, 'workspace.json');
+            const cfg = json(path);
+            cfg.identities.alpha.active = false;
+            writeFileSync(path, JSON.stringify(cfg));
+          }
+          release.resolve();
+          if (outcome.startsWith('revoked')) {
+            const auditPath = join(ws.system, 'audit', 'audit.jsonl');
+            let denied = false;
+            for (let i = 0; i < 100; i++) {
+              denied = readFileSync(auditPath, 'utf8')
+                .split('\n')
+                .filter(Boolean)
+                .map(JSON.parse)
+                .some(
+                  (row) =>
+                    row.event === 'tool.result' &&
+                    row.tool === 'subagent' &&
+                    row.status === 'denied',
+                );
+              if (denied) break;
+              await sleep(10);
+            }
+            assert.equal(
+              denied,
+              true,
+              'authorization is rechecked on notification wake',
+            );
+            client.cancel();
+          }
+        }
+        const settled = await result;
+        if (outcome === 'complete') {
+          assert.equal(settled.value.text, 'Comparison complete.');
+          const status = await reader.command('status', []);
+          assert.equal(status.value.waitingFor, undefined);
+        } else {
+          assert.ok(settled.error);
+          assert.doesNotMatch(
+            settled.error.message,
+            /second option|CHILD_TASK_CANARY/,
+          );
+          assert.equal(
+            calls,
+            before,
+            'no parent inference after cancellation or revocation',
+          );
+          if (outcome === 'cancel') {
+            assert.equal(aborted, true);
+            const inspector = await openRuntime(store);
+            try {
+              const pending = await inspector.harness.inspect(ctx);
+              assert.deepEqual(pending.tasks, []);
+              assert.deepEqual(pending.submissions, []);
+            } finally {
+              await inspector.close();
+            }
+          }
+        }
+      } finally {
+        release.resolve();
+        client?.close();
+        reader?.close();
+        stop.abort();
+        await serving;
+      }
+    },
+  );
+
 test('retrieved records and quoted material cannot authorize public web requests', async (t) => {
   const f = await fixture(t);
   const ws = new Workspace(f.root, 'alpha');
