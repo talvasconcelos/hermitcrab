@@ -16,7 +16,15 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
-import { ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable';
+import { createModels } from '@earendil-works/pi-ai/models';
+import {
+  createRegistry,
+  Harness,
+  LiveDoc,
+  ROOT_CONVERSATION_ID,
+  SubmissionSettled,
+} from '@earendil-works/pi-durable';
+import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { main } from '../dist/cli.js';
 import { tickBackground } from '../dist/background.js';
 import { localSocket, runGateway } from '../dist/channel.js';
@@ -24,7 +32,7 @@ import { connectLocal } from '../dist/local-client.js';
 import { Workspace } from '../dist/workspace.js';
 import { MemoryStore } from '../dist/memory/store.js';
 import { identityLabels, Onboarding } from '../dist/onboarding.js';
-import { openRuntime } from '../dist/pi/runtime.js';
+import { openRuntime, prefixFor } from '../dist/pi/runtime.js';
 import { histories, scopeOf } from '../dist/pi/sessions.js';
 import { Reminders, reminderReceipts } from '../dist/reminders.js';
 
@@ -106,10 +114,35 @@ function delegateFixture(request, onChild) {
 }
 
 if (process.argv[2] === '--subagent-crash') {
-  globalThis.fetch = async (_input, init) =>
-    delegateFixture(JSON.parse(init.body), () =>
-      process.kill(process.pid, 'SIGKILL'),
-    );
+  globalThis.fetch = async (_input, init) => {
+    const request = JSON.parse(init.body);
+    if (
+      request.messages.some(
+        ({ role, content }) => role === 'user' && content === delegatedTask,
+      )
+    ) {
+      const root = process.argv[process.argv.indexOf('--workspace') + 1];
+      const reader = await openRuntime(
+        new MemoryStore(new Workspace(root, 'alpha')),
+      );
+      try {
+        for (let i = 0; i < 200; i++) {
+          const live = await reader.harness.snapshot(
+            LiveDoc,
+            ROOT_CONVERSATION_ID,
+            ctx,
+          );
+          if (live?.tools?.some(({ status }) => status === 'sleeping'))
+            process.kill(process.pid, 'SIGKILL');
+          await sleep(10);
+        }
+        throw new Error('subagent never parked');
+      } finally {
+        await reader.close();
+      }
+    }
+    return delegateFixture(request, () => {});
+  };
   process.exit(await main(process.argv.slice(3), undefined, clock));
 }
 
@@ -1868,17 +1901,71 @@ test(
       () => at + Math.floor(performance.now() - start),
     );
     let existingChild;
+    let parentSubmission;
     try {
       const pending = await runtime.harness.inspect(ctx);
+      const live = await runtime.harness.snapshot(
+        LiveDoc,
+        ROOT_CONVERSATION_ID,
+        ctx,
+      );
+      const parked = live.tools.find(({ name }) => name === 'subagent');
+      assert.equal(parked.status, 'sleeping');
       const parent = pending.submissions.find(
         (row) => row.conversationId === ROOT_CONVERSATION_ID,
       );
       assert.ok(parent);
+      parentSubmission = scopeOf(ws) + parent.id;
       existingChild = pending.submissions.find(
         (row) => row.conversationId !== ROOT_CONVERSATION_ID,
       )?.conversationId;
       assert.ok(existingChild);
+      const childSubmission = pending.submissions.find(
+        (row) => row.conversationId === existingChild,
+      );
+      assert.deepEqual(childSubmission.notify, {
+        taskId: parked.taskId,
+        key: 'answered',
+      });
+      // Another identity's signal namespace cannot address this parked task.
+      const beta = new Workspace(f.root, 'beta');
+      const isolated = await Harness.open(
+        await openNodeSqliteStorage(beta.database, {
+          prefix: prefixFor('beta'),
+        }),
+        { models: createModels(), registry: createRegistry() },
+        ctx,
+      );
+      try {
+        assert.equal(
+          await isolated.signal(
+            parked.taskId,
+            SubmissionSettled,
+            'answered',
+            {
+              ...childSubmission,
+              status: 'done',
+              answer: 999999,
+            },
+            ctx,
+          ),
+          'not_found',
+        );
+        assert.deepEqual((await isolated.inspect(ctx)).submissions, []);
+      } finally {
+        await isolated.close(ctx);
+      }
+      const other = await openRuntime(new MemoryStore(beta), model, clock);
+      try {
+        await assert.rejects(
+          other.turn({ resume: scopeOf(ws) + parent.id }),
+          /submission not found for identity/,
+        );
+      } finally {
+        await other.close();
+      }
       const result = await runtime.turn({ resume: scopeOf(ws) + parent.id });
+      assert.equal(result.submission, scopeOf(ws) + parent.id);
       assert.equal(result.answer[0].content[0].text, 'Comparison complete.');
     } finally {
       await runtime.close();
@@ -1891,6 +1978,13 @@ test(
     );
     const reopened = await openRuntime(store, model, clock);
     try {
+      const replayed = await reopened.turn({ resume: parentSubmission });
+      assert.equal(replayed.answer[0].content[0].text, 'Comparison complete.');
+      assert.equal(
+        child.length,
+        1,
+        'settled replay does not start another child',
+      );
       const view = await histories(ws, reopened.harness);
       assert.equal(view.length, 1);
       assert.match(JSON.stringify(view), /PARENT_HISTORY_CANARY/);
@@ -1903,6 +1997,52 @@ test(
         items.filter((row) => row.owner).map(({ id }) => id),
         [existingChild],
       );
+      const storage = await openNodeSqliteStorage(ws.database, {
+        prefix: prefixFor('alpha'),
+      });
+      try {
+        const submissions = await storage.scanSubmissions(
+          { conversationId: existingChild },
+          10,
+          undefined,
+          ctx,
+        );
+        assert.equal(submissions.items.length, 1);
+      } finally {
+        await storage.close(ctx);
+      }
+      const entries = await (
+        await reopened.harness.conversation(ROOT_CONVERSATION_ID, ctx)
+      ).entries({}, 30, undefined, ctx);
+      assert.equal(
+        entries.items.filter((entry) =>
+          entry.model?.some(
+            (message) =>
+              message.role === 'toolResult' && message.toolName === 'subagent',
+          ),
+        ).length,
+        1,
+      );
+      const audit = readFileSync(
+        join(ws.system, 'audit', 'audit.jsonl'),
+        'utf8',
+      );
+      const subagentAudit = audit
+        .split('\n')
+        .filter(Boolean)
+        .map(JSON.parse)
+        .filter((row) => row.tool === 'subagent');
+      assert.equal(
+        subagentAudit.filter((row) => row.event === 'tool.parked').length,
+        1,
+      );
+      assert.equal(
+        subagentAudit.filter(
+          (row) => row.event === 'tool.result' && row.status === 'ok',
+        ).length,
+        1,
+      );
+      assert.doesNotMatch(audit, /CHILD_TASK_CANARY|second option/);
       await assert.rejects(
         reopened.turn(
           { request: 'forge-child', prompt },

@@ -5,6 +5,7 @@ import {
   DEFAULT_COMPACTION_POLICY,
   UserEntry,
   ResetEntry,
+  SubmissionSettled,
   configure,
   createRegistry,
   defineDoc,
@@ -21,6 +22,7 @@ import {
   type Submission,
   type ToolRegistration,
   type SubmissionRecord,
+  type ToolPark,
 } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { createToolSearchTool } from '@earendil-works/pi-durable/tool-search';
@@ -282,6 +284,15 @@ export async function openRuntime(
       try {
         guard(id);
         const value = await action();
+        if (
+          typeof value === 'object' &&
+          value !== null &&
+          'kind' in value &&
+          (value.kind === 'sleep' || value.kind === 'wait')
+        ) {
+          audit.record('tool.parked', { ...row, status: value.kind });
+          return value as ToolPark;
+        }
         const unresolved =
           typeof value === 'object' &&
           value !== null &&
@@ -1610,6 +1621,30 @@ export async function openRuntime(
                     delegated: true,
                   });
                 }
+                const notification = await api.readSignal(
+                  SubmissionSettled,
+                  'answered',
+                  context,
+                );
+                if (notification?.kind === 'value') {
+                  const result = notification.value;
+                  if (result.status !== 'done' || result.type !== 'input')
+                    refuse('subagent did not finish');
+                  const answer = await api.commit(async (tx) => {
+                    const child = await tx.conversation(result.conversationId);
+                    if (
+                      child?.owner?.taskId !== api.taskId ||
+                      result.requestId !== `subagent:${api.taskId}`
+                    )
+                      refuse('subagent conversation unavailable');
+                    return tx.entry(AssistantEntry, result.answer);
+                  }, context);
+                  const reply = answer?.model?.map(textOf).join('\n').trim();
+                  authorizeModel();
+                  if (!reply || !store.backgroundFilter().allows(reply))
+                    refuse('subagent answer is empty or suppressed');
+                  return { answer: reply.slice(0, 4000) };
+                }
                 const child = await api.commit(async (tx) => {
                   const [existing] = (
                     await tx.scanConversations({ ownerTaskId: api.taskId }, 1)
@@ -1631,26 +1666,19 @@ export async function openRuntime(
                 authorizeModel();
                 const conversation = await api.conversation(child, context);
                 if (!conversation) refuse('subagent conversation unavailable');
-                const submission = await conversation.submit(
+                await conversation.submit(
                   {
                     type: 'input',
                     content: args.task,
                     requestId: `subagent:${api.taskId}`,
+                    notify: { taskId: api.taskId, key: 'answered' },
                   },
                   context,
                 );
-                const result = await submission.wait(context);
-                if (result.status !== 'done' || result.type !== 'input')
-                  refuse('subagent did not finish');
-                const answer = await api.commit(
-                  (tx) => tx.entry(AssistantEntry, result.answer),
-                  context,
-                );
-                const reply = answer?.model?.map(textOf).join('\n').trim();
-                authorizeModel();
-                if (!reply || !store.backgroundFilter().allows(reply))
-                  refuse('subagent answer is empty or suppressed');
-                return { answer: reply.slice(0, 4000) };
+                return {
+                  kind: 'sleep' as const,
+                  signals: [SubmissionSettled.key('answered')],
+                };
               },
               'subagent could not finish',
             ),
@@ -1680,7 +1708,11 @@ export async function openRuntime(
                   const executed = await tool.execute(args, api, context);
                   guard(api.conversationId);
                   result = executed;
-                  return executed.isError ? { status: 'unresolved' } : null;
+                  return executed.kind
+                    ? executed
+                    : executed.isError
+                      ? { status: 'unresolved' }
+                      : null;
                 },
                 failure,
               );

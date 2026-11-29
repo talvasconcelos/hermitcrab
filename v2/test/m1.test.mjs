@@ -400,7 +400,7 @@ test('resume refuses a different conversation even within the selected identity'
     );
     pendingId = await other.commit(
       (tx) =>
-        other.submit(tx, {
+        other.admit(tx, {
           type: 'input',
           content: 'Wrong conversation fixture.',
         }),
