@@ -31,7 +31,8 @@ const profileLimit = 64 * 1024;
 const maxTurns = 12;
 const maxSessions = 3;
 const extractEvery = 3;
-export const extractionTimeout = 5000;
+// Live free-router extraction exhausted 1,024 tokens and then the five-second deadline.
+export const extractionTimeout = 10_000;
 export const profileFiles = ['USER.md', 'IDENTITY.md'] as const;
 type Target = (typeof profileFiles)[number];
 type State = {
@@ -771,6 +772,8 @@ export class Onboarding {
     model: (messages: ChatText[]) => Promise<string>,
     allows: (text: string) => boolean,
   ) {
+    const started = this.clock();
+    let phase = 'state';
     try {
       const state = this.state();
       if (
@@ -806,19 +809,35 @@ export class Onboarding {
       this.save(next);
       if (faded) this.audit('faded', 'turn or session threshold reached');
       if (!extract) return;
+      phase = 'priority';
       if (!(await beforeModel())) {
         this.audit('skipped', 'reminder priority or shutdown');
         return;
       }
+      phase = 'evidence';
       const messages = await prepare();
       if (!messages.some(({ role }) => role === 'user')) {
         this.audit('skipped', 'no eligible user evidence');
         return;
       }
+      phase = 'model';
       const output = await model(messages);
+      phase = 'apply';
       this.apply(output, messages, allows);
-    } catch {
-      this.safeAudit('failed', 'optional learning did not finish');
+    } catch (error) {
+      const category =
+        error instanceof Error &&
+        ['TimeoutError', 'AbortError', 'ProviderError', 'LengthError'].includes(
+          error.name,
+        )
+          ? error.name
+          : error instanceof Refusal
+            ? 'Refusal'
+            : 'Error';
+      this.safeAudit(
+        'failed',
+        `optional learning failed: phase=${phase}; category=${category}; duration_ms=${Math.max(0, this.clock() - started)}`,
+      );
     }
   }
 

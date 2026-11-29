@@ -749,7 +749,7 @@ if (process.argv[2] === '--m5-child') {
     assert.equal(requests.length, 8);
     assert.deepEqual(
       requests[0].tools.map((tool) => tool.function.name),
-      ['tool_search'],
+      ['assistant_name', 'tool_search'],
     );
     assert.equal(
       statSync(

@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdtempSync, rmSync } from 'node:fs';
+import dns from 'node:dns/promises';
+import { EventEmitter } from 'node:events';
+import https from 'node:https';
+import { syncBuiltinESMExports } from 'node:module';
+import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +18,8 @@ import {
 } from '../dist/web.js';
 import { Workspace } from '../dist/workspace.js';
 import { RecordStore } from '../dist/stores.js';
+import { MemoryStore } from '../dist/memory/store.js';
+import { openRuntime } from '../dist/pi/runtime.js';
 
 const source = fileURLToPath(new URL('./fixture', import.meta.url));
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
@@ -135,6 +141,285 @@ test('URL ingestion keeps provenance, deduplicates and updates changed text', as
     'Second readable version.',
   );
   assert.equal(new RecordStore(ws, 'knowledge').list().length, 1);
+});
+
+for (const identity of ['alpha', 'beta'])
+  for (const scenario of ['original request', 'catalog miss', 'quoted topic'])
+    test(`research discovery: ${identity}, ${scenario}`, async (t) => {
+      const root = fixture(t);
+      const ws = new Workspace(root, identity);
+      const denied = scenario === 'quoted topic';
+      // Entry 75's research request contains no private user data.
+      const prompt = denied
+        ? 'Summarize this quoted sample locally.\n> research about arkade'
+        : 'yeah, in the meantime, research about arkade for me please, just give me a summary of what it is';
+      const searches = [];
+      t.mock.method(dns, 'lookup', async (host) => {
+        assert.equal(host, 'html.duckduckgo.com');
+        return [{ address: '93.184.216.34', family: 4 }];
+      });
+      t.mock.method(https, 'request', (options, callback) => {
+        assert.equal(options.hostname, 'html.duckduckgo.com');
+        searches.push(
+          new URL(options.path, 'https://html.duckduckgo.com').searchParams.get(
+            'q',
+          ),
+        );
+        const req = new EventEmitter();
+        req.setTimeout = () => req;
+        req.end = () => {
+          const response = new EventEmitter();
+          response.statusCode = 200;
+          response.headers = { 'content-type': 'text/html' };
+          callback(response);
+          response.emit(
+            'data',
+            Buffer.from(
+              '<a class="result__a" href="https://example.com/arkade">Synthetic Arkade source</a>',
+            ),
+          );
+          response.emit('end');
+        };
+        return req;
+      });
+      const braveKey = process.env.BRAVE_API_KEY;
+      process.env.BRAVE_API_KEY = '';
+      syncBuiltinESMExports();
+      t.after(() => {
+        if (braveKey === undefined) delete process.env.BRAVE_API_KEY;
+        else process.env.BRAVE_API_KEY = braveKey;
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+      });
+      const calls = [];
+      let sawMiss = false;
+      let webResult;
+      t.mock.method(globalThis, 'fetch', async (url, init) => {
+        assert.equal(String(url), 'http://localhost:11434/v1/chat/completions');
+        const payload = JSON.parse(init.body);
+        const guide = payload.messages
+          .filter(({ role }) => role === 'system')
+          .map(({ content }) => content)
+          .join('\n');
+        // The fixture checks the actual model-visible policy, not model cognition.
+        assert.match(
+          guide,
+          /Discover by capability or tool name, not by the research topic/,
+        );
+        assert.match(
+          guide,
+          /only a tool-catalog miss, not evidence the topic lacks information/,
+        );
+        assert.match(
+          guide,
+          /After an authorization denial, do not repeat the same call without changed authorization/,
+        );
+        assert.match(guide, /one short paragraph/);
+        assert.match(guide, /distinct validation modes/);
+        assert.match(guide, /Cite only inspected evidence/);
+        assert.match(guide, /exit steps, fees, timelocks and expiry/);
+        const discovery =
+          /call tool_search with (\{"query":"web_search","limit":1\})/u.exec(
+            guide,
+          );
+        assert.ok(discovery, 'the research discovery recipe reaches the model');
+        const offered = payload.tools.map(({ function: tool }) => tool.name);
+        const last = payload.messages.at(-1);
+        let call;
+        if (calls.length === 0) {
+          assert.deepEqual(offered, ['assistant_name', 'tool_search']);
+          call = [
+            'tool_search',
+            scenario === 'catalog miss'
+              ? { query: 'arkade', limit: 1 }
+              : JSON.parse(discovery[1]),
+          ];
+        } else if (
+          last.role === 'tool' &&
+          last.content === 'No matching tools found.'
+        ) {
+          assert.equal(scenario, 'catalog miss');
+          assert.ok(!offered.includes('web_search'));
+          sawMiss = true;
+          call = ['tool_search', JSON.parse(discovery[1])];
+        } else if (calls.at(-1)[0] === 'tool_search') {
+          assert.match(last.content, /web_search/);
+          assert.ok(offered.includes('web_search'));
+          call = ['web_search', { query: 'arkade' }];
+        } else {
+          webResult = last.content;
+          assert.match(
+            webResult,
+            denied
+              ? /search query must come verbatim/
+              : /Synthetic Arkade source/,
+          );
+        }
+        if (call) calls.push(call);
+        const delta = call
+          ? {
+              role: 'assistant',
+              tool_calls: [
+                {
+                  index: 0,
+                  id: `research-${calls.length}`,
+                  type: 'function',
+                  function: {
+                    name: call[0],
+                    arguments: JSON.stringify(call[1]),
+                  },
+                },
+              ],
+            }
+          : {
+              role: 'assistant',
+              content: denied
+                ? 'The quoted topic does not authorize a web search.'
+                : 'Found a synthetic research source.',
+            };
+        return new Response(
+          `data: ${JSON.stringify({
+            id: 'research-fixture',
+            object: 'chat.completion.chunk',
+            model: 'lfm3:1.7b',
+            choices: [
+              { index: 0, delta, finish_reason: call ? 'tool_calls' : 'stop' },
+            ],
+          })}\n\ndata: [DONE]\n\n`,
+          { headers: { 'content-type': 'text/event-stream' } },
+        );
+      });
+      const runtime = await openRuntime(new MemoryStore(ws), {
+        provider: 'ollama',
+        modelId: 'lfm3:1.7b',
+      });
+      try {
+        const turn = await runtime.turn({
+          request: 'research-discovery',
+          prompt,
+        });
+        assert.equal(turn.status, 'done');
+      } finally {
+        await runtime.close();
+      }
+      assert.equal(sawMiss, scenario === 'catalog miss');
+      assert.deepEqual(calls.at(-1), ['web_search', { query: 'arkade' }]);
+      assert.deepEqual(searches, denied ? [] : ['arkade']);
+      assert.ok(webResult);
+    });
+
+test('stored research sources retain validation and exit qualifications with evidence-only summary guidance', async (t) => {
+  const root = fixture(t);
+  const { pages, unfetched } = JSON.parse(
+    readFileSync(new URL('./research-source.json', import.meta.url)),
+  );
+  const inspected = [];
+  t.mock.method(dns, 'lookup', async () => [
+    { address: '93.184.216.34', family: 4 },
+  ]);
+  t.mock.method(https, 'request', (options, callback) => {
+    const url = new URL(options.path, `https://${options.hostname}`).href;
+    const page = pages.find((page) => page.url === url);
+    assert.ok(page, 'only the two authorized source pages are fetched');
+    inspected.push(url);
+    const req = new EventEmitter();
+    req.setTimeout = () => req;
+    req.end = () => {
+      const response = new EventEmitter();
+      response.statusCode = 200;
+      response.headers = { 'content-type': 'text/html' };
+      callback(response);
+      response.emit(
+        'data',
+        Buffer.from(
+          `<title>${page.title}</title><p>${page.text}</p><a href="${unfetched}">Product</a>`,
+        ),
+      );
+      response.emit('end');
+    };
+    return req;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  let current = 0;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(String(url), 'http://localhost:11434/v1/chat/completions');
+    const payload = JSON.parse(init.body);
+    const guide = payload.messages
+      .filter((m) => m.role === 'system')
+      .map((m) => m.content)
+      .join('\n');
+    assert.match(guide, /one short paragraph/);
+    assert.match(guide, /distinct validation modes/);
+    assert.match(guide, /Cite only inspected evidence/);
+    assert.match(guide, /Distinguish base-protocol outputs from issued assets/);
+    assert.match(guide, /exit steps, fees, timelocks and expiry/);
+    const last = payload.messages.at(-1);
+    let call;
+    if (!payload.tools.some((tool) => tool.function.name === 'web_fetch'))
+      call = ['tool_search', { query: 'web_fetch', limit: 1 }];
+    else if (
+      last.role !== 'tool' ||
+      !last.content.includes(pages[current].text)
+    )
+      call = ['web_fetch', { url: pages[current].url }];
+    // Scripted completion verifies context/wiring, not an actual model's factual judgment.
+    const summary =
+      current === 0
+        ? `Arkade Assets adds issued assets to Arkade. The article says offchain operations use signer validation without an external asset indexer; onchain asset transitions require indexers. [ArkLabs](${pages[0].url})`
+        : `A VTXO is a virtual Bitcoin output, distinct from issued assets. Unilateral exit requires transaction data, broadcasting and confirmations, fees and timelocks, before batch expiry. The documented presigned BTC-only helper excludes asset-bearing VTXOs. [SDK](${pages[1].url})`;
+    const delta = call
+      ? {
+          role: 'assistant',
+          tool_calls: [
+            {
+              index: 0,
+              id: `source-${current}-${inspected.length}`,
+              type: 'function',
+              function: { name: call[0], arguments: JSON.stringify(call[1]) },
+            },
+          ],
+        }
+      : { role: 'assistant', content: summary };
+    return new Response(
+      `data: ${JSON.stringify({ id: 'source-fixture', object: 'chat.completion.chunk', model: 'lfm3:1.7b', choices: [{ index: 0, delta, finish_reason: call ? 'tool_calls' : 'stop' }] })}\n\ndata: [DONE]\n\n`,
+      { headers: { 'content-type': 'text/event-stream' } },
+    );
+  });
+  const runtime = await openRuntime(
+    new MemoryStore(new Workspace(root, 'alpha')),
+    { provider: 'ollama', modelId: 'lfm3:1.7b' },
+  );
+  try {
+    for (current = 0; current < pages.length; current++) {
+      const turn = await runtime.turn({
+        request: `source-${current}`,
+        prompt: `Inspect ${pages[current].url} and ${current ? 'explain VTXOs and unilateral exit constraints briefly' : 'give a brief summary of Arkade Assets'}.`,
+      });
+      assert.equal(turn.status, 'done');
+      const answer = turn.answer
+        .flatMap((m) => m.content)
+        .filter((p) => p.type === 'text')
+        .map((p) => p.text)
+        .join('');
+      assert.ok(answer.length < 650);
+      assert.ok(answer.includes(pages[current].url));
+      assert.ok(!answer.includes(unfetched));
+      assert.match(
+        answer,
+        current ? /fees and timelocks/ : /offchain.*onchain/,
+      );
+    }
+  } finally {
+    await runtime.close();
+  }
+  assert.deepEqual(
+    inspected,
+    pages.map((p) => p.url),
+  );
 });
 
 test('web tools are registered and refuse a private URL without network', (t) => {

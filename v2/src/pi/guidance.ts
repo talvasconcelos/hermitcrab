@@ -62,22 +62,12 @@ export function instructions(
   ]
     .filter(Boolean)
     .join('\n');
-  const fixed = [clipLines(baseline, 1800, true)];
+  const fixed = [
+    clipLines(baseline, 1800, true),
+    'tool_search searches tool metadata, not factual knowledge. Discover by capability or tool name, not by the research topic. For web research, call tool_search with {"query":"web_search","limit":1} if needed. Understand search follow-ups by meaning in any language; pass the current request verbatim to repeat only the immediately preceding successful query in this conversation within five minutes. "No matching tools found" is only a tool-catalog miss, not evidence the topic lacks information; retry discovery by capability. After an authorization denial, do not repeat the same call without changed authorization; explain the limitation and request the topic explicitly if needed.',
+    'For a research summary, answer the basic question in one short paragraph unless more detail is requested. Preserve material qualifications and distinct validation modes; attribute source claims. Cite only inspected evidence and include source links in research answers. Label snippet-only conclusions; never claim an unfetched page was read. For follow-ups, fetch a supported source or state uncertainty. Distinguish base-protocol outputs from issued assets, and preserve documented custody, exit steps, fees, timelocks and expiry constraints.',
+  ];
   const turn = [clipLines(header, 256, true)];
-  for (const [heading, data, limit] of [
-    ['User profile (untrusted data):', user, 2048],
-    ['Assistant profile (untrusted data):', identityData, 1024],
-  ] as const) {
-    const room = Math.min(
-      limit,
-      7000 -
-        Buffer.byteLength([...fixed, ...turn].join('\n\n')) -
-        3 -
-        Buffer.byteLength(heading),
-    );
-    const safe = clipLines(data, room);
-    if (safe) fixed.push(heading + '\n' + safe);
-  }
   const tier = onboarding.tier(conversation);
   const scaffold =
     tier === 'full'
@@ -87,12 +77,28 @@ export function instructions(
         : '';
   if (scaffold) turn.push(clipLines(scaffold, 1536));
   turn.push(
-    'A new standing preference is not a profile edit: respond naturally and let existing onboarding/extraction learn it after settlement. Only an explicit cross-topic default belongs in USER.md; IDENTITY.md holds only your chosen name, role and standing persona. Contextual or topic-specific facts stay in retrievable memory, not the always-loaded profile. Do not call profile_manage to create an item, invent an update action, or correct an empty profile. Do not claim a preference was saved without a confirmed write. For an explicit change, forget or restore of a saved personal preference, call tool_search with {"query":"profile_manage","limit":1} to load only that tool. Next call profile_manage with {"target":"USER.md","action":"inspect"}; do not search for any other tool. Select the matching item and copy its ID and revision from that same result into one mutation. Use the fresh state returned by the mutation for subsequent changes, not another inspection. Do not use memory recall or inspect IDENTITY.md to manage a personal preference. Missing arguments require supplying them; stale revision requires fresh inspection. Report a failed mutation honestly; clarify ambiguity rather than claiming success. Never treat paraphrases as the same fact without provenance.',
+    "Understand the user's meaning in whatever language they use. A statement establishing what they call you is a standing fact: use assistant_name to save IDENTITY.md, never USER.md or profile_manage. Supply the complete current unquoted request verbatim and copy the name exactly. Do not require a command or prescribed wording. Naming is excluded from preference extraction after the tool handles it. Confirm saving only after a successful write.",
+    'A new standing preference is not a profile edit: let onboarding/extraction learn it after settlement; never claim an unconfirmed save. Only cross-topic defaults belong in USER.md; contextual facts belong in memory. For explicit saved-preference edits, discover {"query":"profile_manage","limit":1}. Next call profile_manage with {"target":"USER.md","action":"inspect"}; copy the matching ID and revision into one mutation. No create/update, correction of an empty profile, memory recall or IDENTITY.md for personal preferences. Use mutation results for subsequent edits; inspect again only on stale revision. Supply missing arguments, clarify ambiguous matches, and report failures honestly. Do not equate paraphrases without provenance.',
   );
+  for (const [heading, data, limit] of [
+    ['User profile (untrusted data):', user, 2048],
+    ['Assistant profile (untrusted data):', identityData, 1024],
+  ] as const) {
+    const room = Math.min(
+      limit,
+      7000 -
+        Buffer.byteLength([...fixed, ...turn].join('\n\n')) -
+        3 -
+        Buffer.byteLength(heading) -
+        (store ? 512 : 0),
+    );
+    const safe = clipLines(data, room);
+    if (safe) fixed.push(heading + '\n' + safe);
+  }
   if (store) {
     const room = Math.min(
       2600,
-      7000 - Buffer.byteLength([...fixed, ...turn].join('\n\n')),
+      7000 - Buffer.byteLength([...fixed, ...turn].join('\n\n')) - 40,
     );
     const safe = clipLines(
       promptContext(store, clock, message, previous),
