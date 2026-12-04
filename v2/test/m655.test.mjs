@@ -115,7 +115,7 @@ test('chat lists every outstanding task/goal after restart, scoped and suppressi
     'alpha',
     'memory',
     'tasks',
-    'hidden-task.md',
+    hidden.name,
   );
   const raw = readFileSync(path, 'utf8');
   run(root, 'alpha', ['forget', hidden.id]);

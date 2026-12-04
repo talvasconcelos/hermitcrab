@@ -24,6 +24,7 @@ import { MemoryStore } from '../dist/memory/store.js';
 import { instructions } from '../dist/pi/guidance.js';
 import { initOnboarding, Onboarding } from '../dist/onboarding.js';
 import { coreTools, openRuntime, releasePhase } from '../dist/pi/runtime.js';
+import { metaOf } from '../dist/records.js';
 import { RecordStore } from '../dist/stores.js';
 import { Workspace } from '../dist/workspace.js';
 
@@ -109,7 +110,16 @@ test('journal synthesis writes one daily entry and does not duplicate it', (t) =
     'scripted',
     'fixture',
     'journal-source',
-    'We fixed the gateway today.',
+    JSON.stringify({
+      call: {
+        name: 'memory_save',
+        arguments: {
+          category: 'facts',
+          title: 'Gateway test',
+          body: 'We fixed the gateway today.',
+        },
+      },
+    }),
   ]);
   assert.equal(turn.status, 0, turn.stderr);
   const tick = run(root, ['tick']);
@@ -120,12 +130,96 @@ test('journal synthesis writes one daily entry and does not duplicate it', (t) =
     run(root, ['journal', 'show', dates[0], '--json']).stdout,
   );
   assert.match(entry.body, /A quiet day of settled work/);
+  const saved = new MemoryStore(new Workspace(root, 'alpha'))
+    .list('facts')
+    .find(({ title }) => title === 'Gateway test');
+  assert.ok(saved);
+  assert.ok(entry.body.includes(`[[memory/facts/gateway-test-${saved.id}]]`));
   const again = run(root, ['tick']);
   assert.equal(again.status, 0, again.stderr);
   const second = JSON.parse(
     run(root, ['journal', 'show', dates[0], '--json']).stdout,
   );
   assert.equal(second.body.split('A quiet day of settled work').length - 1, 1);
+  assert.equal(second.body, entry.body);
+});
+
+test('vault links resolve within the identity and the generated index can be rebuilt after forget and restore', (t) => {
+  const root = fixture(t);
+  const vault = join(root, 'identities', 'alpha');
+  const beta = { identity: 'beta' };
+  const foreign = json(
+    root,
+    ['save', 'facts', 'Beta canary', 'Private scope'],
+    beta,
+  );
+  refused(
+    root,
+    ['save', 'facts', 'Denied', 'Unwritten body', '--related', foreign.id],
+    /fact not found/u,
+  );
+  assert.equal(
+    json(root, ['list', 'facts']).some(({ title }) => title === 'Denied'),
+    false,
+  );
+
+  const goal = json(root, ['save', 'goals', 'Garden', 'Grow herbs']);
+  const task = json(root, [
+    'save',
+    'tasks',
+    'Get seeds',
+    'Buy thyme',
+    '--related-goal',
+    goal.id,
+  ]);
+  const fact = json(root, [
+    'save',
+    'facts',
+    'Thyme',
+    'Thyme tolerates dry soil',
+    '--related',
+    task.id,
+  ]);
+  const metadata = (category, name) =>
+    metaOf(
+      readFileSync(join(vault, 'memory', category, name), 'utf8').split(
+        '---\n',
+      )[1],
+    );
+  const resolve = (link) => join(vault, `${link.slice(2, -2)}.md`);
+  const { journal, related } = metadata('facts', fact.name);
+  assert.match(
+    readFileSync(resolve(journal), 'utf8'),
+    /# Journal \d{4}-\d{2}-\d{2}/u,
+  );
+  assert.equal(resolve(related[0]), join(vault, 'memory', 'tasks', task.name));
+  assert.equal(
+    resolve(metadata('tasks', task.name).related_goal),
+    join(vault, 'memory', 'goals', goal.name),
+  );
+
+  const index = join(vault, 'Index.md');
+  writeFileSync(index, '# My notes\n');
+  refused(root, ['index', 'rebuild'], /owner-authored/u);
+  assert.equal(readFileSync(index, 'utf8'), '# My notes\n');
+  rmSync(index);
+  json(root, ['index', 'rebuild']);
+  const first = readFileSync(index);
+  assert.ok(first.includes(related[0]));
+  assert.equal(first.includes('beta-canary'), false);
+  rmSync(index);
+  json(root, ['index', 'rebuild']);
+  assert.deepEqual(readFileSync(index), first);
+
+  json(root, ['forget', task.id]);
+  assert.equal(existsSync(index), false);
+  json(root, ['index', 'rebuild']);
+  assert.equal(readFileSync(index).includes(related[0]), false);
+  assert.equal(existsSync(resolve(related[0])), false);
+  json(root, ['restore', task.id]);
+  assert.equal(metadata('tasks', task.name).id, task.id);
+  json(root, ['index', 'rebuild']);
+  assert.deepEqual(readFileSync(index), first);
 });
 
 test('task deadlines and priority survive save, list, show and overview', (t) => {

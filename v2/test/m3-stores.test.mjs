@@ -105,8 +105,8 @@ test('explicit save allocates a UUID record, retries without writes, and attache
   ]);
   assert.equal(created.status, 'created');
   assert.equal(created.category, 'facts');
-  assert.equal(created.name, 'deployment-rule.md');
-  const raw = readFileSync(join(facts(root), 'deployment-rule.md'), 'utf8');
+  assert.equal(created.name, `deployment-rule-${created.id}.md`);
+  const raw = readFileSync(join(facts(root), created.name), 'utf8');
   assert.match(raw, /^---\nid: [0-9a-f-]{36}\n/m);
   assert.match(raw, /type: facts/);
   assert.match(raw, /source: owner:cli/);
@@ -235,7 +235,10 @@ test('a model turn saves a record and a new session recalls it', (t) => {
   assert.equal(stored.length, 1);
   assert.equal(stored[0].title, 'Oolong preference');
   assert.match(
-    readFileSync(join(facts(root), 'oolong-preference.md'), 'utf8'),
+    readFileSync(
+      join(facts(root), `oolong-preference-${stored[0].id}.md`),
+      'utf8',
+    ),
     /source: pi:/,
   );
 

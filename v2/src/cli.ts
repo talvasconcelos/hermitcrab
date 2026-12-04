@@ -90,6 +90,7 @@ Talk
 Memory
   save CATEGORY TITLE BODY        facts, decisions, goals, tasks, reflections
   recall QUERY [CATEGORY]         show ID                         whats-left
+  index rebuild                  regenerate Index.md for this identity
   status ID VALUE                 change a record lifecycle status
   correct ID REVISION BODY        undo ID [VERSION]
   forget ID                       restore ID
@@ -165,7 +166,9 @@ const commandHelp = new Map(
     turn: 'turn PROVIDER MODEL REQUEST_ID PROMPT',
     resume: 'resume PROVIDER MODEL SUBMISSION_ID',
     history: 'history\n  Show entries in the root conversation.',
-    save: 'save CATEGORY TITLE BODY [--due VALUE] [--priority VALUE]',
+    save: 'save CATEGORY TITLE BODY [--due VALUE] [--priority VALUE] [--related ID]... [--related-goal ID]',
+    index:
+      'index rebuild\n  Regenerate Index.md from the current identity memory.',
     recall: 'recall QUERY [CATEGORY]',
     show: 'show ID',
     'whats-left': 'whats-left\n  Show the outstanding work overview.',
@@ -506,7 +509,12 @@ export async function main(
       const ws = new Workspace(rootPath, slug);
       const trail = new Audit(join(ws.system, 'audit'));
       audit = trail;
-      const store = new MemoryStore(ws, boundary);
+      const store = new MemoryStore(
+        ws,
+        boundary,
+        undefined,
+        () => new Date(clock()),
+      );
       if (command === 'setup' || command === 'settings') {
         if (command === 'settings' && args.length) refuse('usage: settings');
         const rendered = await setup(
@@ -774,26 +782,35 @@ export async function main(
             await runtime.close();
           }
         }
+      } else if (command === 'index' && a === 'rebuild' && args.length === 1) {
+        await idle();
+        result = store.rebuildIndex();
       } else if (command === 'save') {
         let due: string | undefined;
         let priority: string | undefined;
+        let relatedGoal: string | undefined;
+        const related: string[] = [];
         const values: string[] = [];
+        const syntax =
+          'usage: save CATEGORY TITLE BODY [--due VALUE] [--priority VALUE] [--related ID]... [--related-goal ID]';
         for (let index = 0; index < args.length; index += 1) {
-          if (args[index] === '--due' || args[index] === '--priority') {
-            const key = args[index];
-            const value = args[(index += 1)];
-            if (!value)
-              refuse(
-                'usage: save CATEGORY TITLE BODY [--due VALUE] [--priority VALUE]',
-              );
-            if (key === '--due') due = value;
-            else priority = value;
-          } else values.push(args[index]);
+          const key = args[index];
+          if (
+            !['--due', '--priority', '--related', '--related-goal'].includes(
+              key,
+            )
+          ) {
+            values.push(key);
+            continue;
+          }
+          const value = args[++index];
+          if (!value) refuse(syntax);
+          if (key === '--due') due = value;
+          else if (key === '--priority') priority = value;
+          else if (key === '--related-goal') relatedGoal = value;
+          else related.push(value);
         }
-        if (values.length !== 3)
-          refuse(
-            'usage: save CATEGORY TITLE BODY [--due VALUE] [--priority VALUE]',
-          );
+        if (values.length !== 3) refuse(syntax);
         await idle();
         result = await store.create({
           category: memoryCategory(values[0]),
@@ -801,6 +818,8 @@ export async function main(
           body: values[2],
           due,
           priority,
+          related,
+          relatedGoal,
           source: 'owner:cli',
         });
       } else if (command === 'ingest' && args.length === 1) {
