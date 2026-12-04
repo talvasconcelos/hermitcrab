@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, readdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -44,7 +44,12 @@ import { configuredModel, namedModel } from './models.js';
 import { operator } from './operator.js';
 import { setup } from './setup.js';
 import { FileCredentialStore } from './auth.js';
-import { connectLocal, ensureGateway } from './local-client.js';
+import {
+  connectGateway,
+  connectLocal,
+  ensureGateway,
+  gatewayState,
+} from './local-client.js';
 import { interactiveChat, pipedChat } from './terminal.js';
 import {
   Reminders,
@@ -88,7 +93,8 @@ Memory
   correct ID REVISION BODY        undo ID [VERSION]
   forget ID                       restore ID
   list [CATEGORY]                 list add|show|check|uncheck|remove|undo
-  store STORE list|show|save|remove
+  store STORE list|show ID|save TITLE BODY [--collection NAME]|remove ID
+                                  open a knowledge, people, lists, projects, reminders or scratchpads record
   ingest URL                      keep readable URL knowledge with provenance
   backup create PATH [--encrypt]  full operational clone with optional passphrase encryption
   backup restore PATH             restore into an empty directory
@@ -123,9 +129,11 @@ const commandHelp = new Map(
     init: 'init [--empty]\n  Initialize a workspace in an empty directory.',
     chat: 'chat [SESSION_REF] [--model NAME]\n  Start a fresh chat with the default model. Pass SESSION_REF to resume a previous conversation. Piped input sends one turn; /help lists chat commands.',
     model:
-      'model list | show NAME | add NAME PROVIDER MODEL [--default] | remove NAME | set-default NAME|--clear | test NAME',
+      'model list | show NAME | add NAME PROVIDER MODEL [--default] | tune NAME SETTING VALUE | remove NAME | set-default NAME|--clear | test NAME',
     'model add':
       'model add NAME PROVIDER MODEL [--default]\n  Register a short name for an exact model ID from provider models PROVIDER. --default selects it for new sessions. Hosted models also need provider login (or an environment credential) and config set hosted PROVIDER/MODEL.',
+    'model tune':
+      'model tune NAME reasoning-effort|output-tokens VALUE|--clear\n  Set a supported reasoning level or the total reply token ceiling. Applies to interactive turns using that provider and model ID. Use --clear to restore the default.',
     'model set-default':
       'model set-default NAME|--clear\n  Set or clear the workspace default. An identity override wins, and existing sessions keep their model.',
     'model test':
@@ -165,7 +173,8 @@ const commandHelp = new Map(
     forget: 'forget ID',
     restore: 'restore ID',
     list: 'list [CATEGORY]\n  list add REF ITEM | show REF | check REF ITEM | uncheck REF ITEM | remove REF ITEM | undo REF [VERSION]',
-    store: 'store STORE list | show ID | save TITLE BODY | remove ID',
+    store:
+      'store STORE list | show ID | save TITLE BODY [--collection NAME] | remove ID\n  Knowledge is a library with articles, books, docs and notes collections; the folder mirrors the frontmatter field.',
     ingest: 'ingest URL\n  Keep readable URL content and its source.',
     backup:
       'backup create PATH [--encrypt] | restore PATH\n  Make a private operational clone or restore one into an empty directory.',
@@ -247,29 +256,16 @@ export function isReadOnly(command: string, args: string[]) {
   return false;
 }
 
-function gatewayState(ws: Workspace) {
-  const socket = localSocket(ws);
-  let pid: number | undefined;
-  try {
-    const raw = readFileSync(join(ws.state, 'gateway', 'local.pid'), 'utf8');
-    if (/^[1-9][0-9]*\n?$/.test(raw)) pid = Number(raw);
-  } catch {
-    /* No pid file means no gateway was started by this workspace. */
-  }
-  return {
-    running: existsSync(socket),
-    socket,
-    pid: pid ?? null,
-  };
-}
-
 async function stopGateway(ws: Workspace) {
-  const state = gatewayState(ws);
-  if (!state.pid) refuse('no local gateway is running');
+  const connection = await connectGateway(ws);
+  if (!connection) refuse('no local gateway is running');
+  let state;
   try {
-    process.kill(state.pid, 'SIGTERM');
-  } catch {
-    refuse('local gateway is not running');
+    state = await gatewayState(ws, connection);
+    if (!state.running) refuse('no local gateway is running');
+    await connection.command('gateway-stop', [String(state.pid)]);
+  } finally {
+    connection.close();
   }
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
@@ -490,14 +486,14 @@ export async function main(
         const account = gatewayConfig(ws, true).nostr?.pubkey;
         console.log(
           JSON.stringify({
-            ...gatewayState(ws),
+            ...(await gatewayState(ws)),
             ...(account ? { nostrPubkey: account } : {}),
           }),
         );
         return 0;
       }
       if (command === 'gateway' && args[0] === 'status' && args.length === 1) {
-        console.log(JSON.stringify(gatewayState(ws)));
+        console.log(JSON.stringify(await gatewayState(ws)));
         return 0;
       }
       if (command === 'gateway' && args[0] === 'stop' && args.length === 1) {
@@ -529,11 +525,15 @@ export async function main(
                   process.env.HERMITCRAB_TELEGRAM_TOKEN ||
                     (saved?.type === 'api_key' ? saved.key : undefined),
                   stop.signal,
+                  undefined,
+                  false,
                 ),
               );
             } catch (error) {
               if (stop.signal.aborted) return 0;
-              throw error;
+              console.error(
+                'Telegram disabled: check configured bot credentials, then restart the gateway.',
+              );
             }
           }
           if (!stop.signal.aborted) {
@@ -652,12 +652,13 @@ export async function main(
         }
         const id = ref ? liveRef(ws, ref) : ROOT_CONVERSATION_ID;
         turnRuntime = await openRuntime(store, { provider, modelId }, clock);
-        result = await turnRuntime.turn(
+        const turnResult = await turnRuntime.turn(
           operation === 'turn' ? { request, prompt } : { resume: request },
           (token) => console.error(`submission ${token}`),
           id,
           explicit,
         );
+        result = { ...turnResult, usage: await turnRuntime.usage() };
       } else if (command === 'session') {
         if (!(
           (a === 'list' && args.length === 1) ||
@@ -846,18 +847,30 @@ export async function main(
         const records = new RecordStore(ws, storeName(a));
         if (b === 'list' && args.length === 2) result = records.list();
         else if (b === 'show' && args.length === 3) result = records.show(c);
-        else if (b === 'save' && args.length === 4) {
+        else if (b === 'save' && args.length >= 4) {
+          const rest = args.slice(3);
+          const at = rest.indexOf('--collection');
+          const collection = at === -1 ? undefined : rest[at + 1];
+          const body = (at === -1 ? rest : rest.slice(0, at)).join(' ');
+          if (
+            !body.trim() ||
+            (at !== -1 && (!collection || rest.length !== at + 2))
+          )
+            refuse('usage: store STORE save TITLE BODY [--collection NAME]');
           await idle();
           result = records.create({
             title: c,
-            body: args[3],
+            body,
             source: 'owner:cli',
+            ...(collection ? { collection } : {}),
           });
         } else if (b === 'remove' && args.length === 3) {
           await idle();
           result = records.remove(c);
         } else
-          refuse('usage: store STORE list|show ID|save TITLE BODY|remove ID');
+          refuse(
+            'usage: store STORE list|show ID|save TITLE BODY [--collection NAME]|remove ID',
+          );
       } else if (command === 'journal' && args.length >= 1) {
         const journal = new Journal(ws);
         if (a === 'list' && args.length === 1) result = journal.dates();

@@ -28,7 +28,7 @@ import {
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { MemoryStore } from '../dist/memory/store.js';
 import { openRuntime, prefixFor } from '../dist/pi/runtime.js';
-import { sessionView } from '../dist/pi/sessions.js';
+import { historyBytes, sessionView, sourceEntry } from '../dist/pi/sessions.js';
 import { sha, Workspace } from '../dist/workspace.js';
 
 const childHost = fileURLToPath(new URL('child.mjs', import.meta.url));
@@ -436,6 +436,276 @@ test(
     assert.deepEqual(readFileSync(relocated), snapshot);
     assert.equal(ok(target, 'restore', desk).status, 'restored');
     assert.equal(ok(target, 'show', desk).id, desk);
+  },
+);
+
+test(
+  'archive merges disjoint histories with evidence, idempotence and interrupted-write preservation',
+  { timeout: 45_000 },
+  async (t) => {
+    const source = temp(t, fixture);
+    ok(source, 'turn', 'scripted', 'fixture', 'first', 'FIRST_HISTORY_CANARY');
+    const [{ ref: firstRef }] = ok(
+      source,
+      'session',
+      'search',
+      'FIRST_HISTORY_CANARY',
+    );
+    const { ref: secondSession } = ok(
+      source,
+      'session',
+      'new',
+      'scripted',
+      'fixture',
+    );
+    ok(
+      source,
+      'session',
+      'turn',
+      secondSession,
+      'scripted',
+      'fixture',
+      'second',
+      'SECOND_HISTORY_CANARY',
+    );
+    const [{ ref: secondRef }] = ok(
+      source,
+      'session',
+      'search',
+      'SECOND_HISTORY_CANARY',
+    );
+    for (const [name, ref] of [
+      ['tea.md', firstRef],
+      ['desk.md', secondRef],
+    ]) {
+      const path = fact(source, name);
+      writeFileSync(
+        path,
+        readFileSync(path, 'utf8').replace(
+          'fixture:synthetic-note',
+          `pi:${ref}`,
+        ),
+      );
+    }
+    const full = join(temp(t), 'full.json');
+    assert.equal(ok(source, 'archive', 'export', full).unresolvedReferences, 0);
+    const value = readJson(full);
+    const rows = JSON.parse(Buffer.from(value.history.base64, 'base64'));
+    assert.equal(rows.length, 2);
+    const bundles = rows.map((row, i) => {
+      const path = join(temp(t), `${i}.json`);
+      writeFileSync(
+        path,
+        JSON.stringify({
+          ...value,
+          memory: value.memory.filter(
+            ({ path }) => path === `facts/${i ? 'desk' : 'tea'}.md`,
+          ),
+          history: pack(Buffer.from(JSON.stringify([row]))),
+        }),
+      );
+      return path;
+    });
+    const target = temp(t);
+    ok(target, 'init', '--empty');
+    assert.equal(
+      ok(target, 'archive', 'import', bundles[0]).status,
+      'imported',
+    );
+    ok(target, 'users', 'add', 'beta', '--json');
+    const historyPath = join(target, 'system/hermitcrab-v2/alpha/history.json');
+    const before = readFileSync(historyPath);
+    const beforeMemory = manifest(target);
+    const conflict = join(temp(t), 'conflict.json');
+    writeFileSync(
+      conflict,
+      JSON.stringify({
+        ...readJson(bundles[1]),
+        history: pack(
+          Buffer.from(
+            JSON.stringify([
+              {
+                ...rows[0],
+                entries: [{ ...rows[0].entries[0], text: 'CONFLICT' }],
+              },
+              rows[1],
+            ]),
+          ),
+        ),
+      }),
+    );
+    const conflictToken = ok(target, 'approve', 'import', conflict).id;
+    refused(
+      runAt(target, 'alpha', 'archive', 'import', conflict, conflictToken),
+      /archive conflict session/,
+    );
+    assert.deepEqual(readFileSync(historyPath), before);
+    assert.deepEqual(manifest(target), beforeMemory);
+
+    // Exercise the real atomic-publish seam in a disposable CLI process, both a
+    // failed rename (rollback) and SIGKILL after the replacement is staged.
+    const interrupt = (mode, token) =>
+      spawnSync(
+        process.execPath,
+        [
+          '--disable-warning=ExperimentalWarning',
+          '--input-type=module',
+          '-e',
+          `
+        import fs from 'node:fs';
+        import { syncBuiltinESMExports } from 'node:module';
+        import { main } from ${JSON.stringify(new URL('../dist/cli.js', import.meta.url).href)};
+        const rename = fs.renameSync;
+        fs.renameSync = (from, to) => {
+          if (to === ${JSON.stringify(historyPath)}) {
+            if (${JSON.stringify(mode)} === 'kill') process.kill(process.pid, 'SIGKILL');
+            throw new Error('synthetic history rename failure');
+          }
+          return rename(from, to);
+        };
+        syncBuiltinESMExports();
+        process.exitCode = await main(${JSON.stringify(['--workspace', target, '--identity', 'alpha', 'archive', 'import', bundles[1], token])});
+      `,
+        ],
+        { env, encoding: 'utf8', timeout: 10_000 },
+      );
+    const failedToken = ok(target, 'approve', 'import', bundles[1]).id;
+    const failed = interrupt('fail', failedToken);
+    assert.ifError(failed.error);
+    refused(failed, /archive merge failed; additions rolled back/);
+    assert.deepEqual(readFileSync(historyPath), before);
+    assert.deepEqual(manifest(target), beforeMemory);
+    refused(
+      runAt(target, 'alpha', 'archive', 'import', bundles[1], failedToken),
+      /already used/,
+    );
+    const killedToken = ok(target, 'approve', 'import', bundles[1]).id;
+    const killed = interrupt('kill', killedToken);
+    assert.ifError(killed.error);
+    assert.equal(killed.signal, 'SIGKILL', killed.stderr);
+    assert.deepEqual(readFileSync(historyPath), before);
+    assert.equal(
+      ok(target, 'session', 'show', firstRef).text,
+      'FIRST_HISTORY_CANARY',
+    );
+    refused(
+      runAt(target, 'alpha', 'session', 'show', secondRef),
+      /session not found/,
+    );
+
+    const token = ok(target, 'approve', 'import', bundles[1]).id;
+    const merged = ok(target, 'archive', 'import', bundles[1], token);
+    assert.equal(merged.status, 'merged');
+    assert.ok(merged.imported > 0);
+    assert.equal(merged.unresolvedReferences, 0);
+    assert.equal(ok(target, 'session', 'list').length, 2);
+    for (const [recordId, ref, text] of [
+      [id, firstRef, 'FIRST_HISTORY_CANARY'],
+      [desk, secondRef, 'SECOND_HISTORY_CANARY'],
+    ]) {
+      const record = ok(target, 'show', recordId);
+      assert.match(record.frontmatter, new RegExp(`pi:${ref}`));
+      assert.deepEqual(ok(target, 'session', 'show', ref), {
+        kind: 'user',
+        text,
+        id: Number(ref.split(':').at(-1)),
+        live: false,
+        ref,
+      });
+      assert.deepEqual(
+        await sourceEntry(
+          new Workspace(target, 'alpha'),
+          undefined,
+          `pi:${ref}`,
+        ),
+        {
+          status: 'resolved',
+          ref,
+          live: false,
+          entry: text,
+        },
+      );
+      assert.deepEqual(
+        await sourceEntry(
+          new Workspace(target, 'beta'),
+          undefined,
+          `pi:${ref}`,
+        ),
+        {
+          status: 'unresolved',
+          reason: 'foreign source',
+        },
+      );
+      refused(
+        runAt(target, 'beta', 'session', 'show', ref),
+        /session not found/,
+      );
+    }
+    const after = readFileSync(historyPath);
+    const afterMemory = manifest(target);
+    assert.equal(
+      ok(target, 'archive', 'import', bundles[1]).status,
+      'unchanged',
+    );
+    assert.equal(
+      ok(target, 'archive', 'import', bundles[0]).status,
+      'unchanged',
+    );
+    assert.deepEqual(readFileSync(historyPath), after);
+    assert.deepEqual(manifest(target), afterMemory);
+
+    // Individually valid incoming histories must also fit after merging.
+    const extra = { ref: `${value.workspace}:alpha:999`, entries: [] };
+    const large = { ...extra, entries: [{ id: 1, kind: 'user', text: '' }] };
+    large.entries[0].text = 'x'.repeat(
+      historyBytes - Buffer.byteLength(JSON.stringify([large])),
+    );
+    const limits = [
+      [
+        Array.from({ length: 499 }, (_, i) => ({
+          ...extra,
+          ref: `${value.workspace}:alpha:${i + 1000}`,
+        })),
+        /invalid portable history/,
+      ],
+      [
+        [
+          {
+            ...extra,
+            entries: Array.from({ length: 20_000 }, (_, i) => ({
+              id: i + 1,
+              kind: 'user',
+              text: 'x',
+            })),
+          },
+        ],
+        /invalid portable history entry/,
+      ],
+      [[large], /archive history exceeds limits/],
+    ];
+    for (const [history, error] of limits) {
+      const path = join(temp(t), 'limit.json');
+      writeFileSync(
+        path,
+        JSON.stringify({
+          ...readJson(bundles[1]),
+          history: pack(Buffer.from(JSON.stringify(history))),
+        }),
+      );
+      const approval = ok(target, 'approve', 'import', path).id;
+      refused(
+        runAt(target, 'alpha', 'archive', 'import', path, approval),
+        error,
+      );
+      assert.deepEqual(readFileSync(historyPath), after);
+      assert.deepEqual(manifest(target), afterMemory);
+    }
+    const copy = join(temp(t), 'copy.json');
+    assert.equal(ok(target, 'archive', 'export', copy).unresolvedReferences, 0);
+    assert.equal(
+      existsSync(join(target, 'system/hermitcrab-v2/pi.sqlite')),
+      false,
+    );
   },
 );
 
@@ -859,7 +1129,18 @@ test(
       requests.push(request);
       assert.deepEqual(
         request.tools.map((tool) => tool.function.name),
-        ['assistant_name', 'tool_search'],
+        [
+          'assistant_name',
+          'profile_manage',
+          'whats_left',
+          'memory_inspect',
+          'memory_recall',
+          'session_search',
+          'remember',
+          'list_items',
+          'reminder_list',
+          'tool_search',
+        ],
       );
       const chunk = {
         id: 'fixture',
@@ -934,3 +1215,109 @@ test(
     );
   },
 );
+
+test('import approval binds the reviewed bytes and leaves changed bundles unapplied', (t) => {
+  const source = temp(t, fixture);
+  const target = temp(t);
+  const bundle = join(temp(t), 'approved.json');
+  ok(source, 'archive', 'export', bundle);
+  ok(target, 'init', '--empty');
+  ok(target, 'archive', 'import', bundle);
+  // A disjoint, internally valid replacement at the same path needs a new approval.
+  ok(source, 'save', 'facts', 'Later', 'ADDED_AFTER_REVIEW');
+  const replacement = join(temp(t), 'replacement.json');
+  ok(source, 'archive', 'export', replacement);
+  const token = ok(target, 'approve', 'import', bundle).id;
+  const before = manifest(target);
+  const history = readFileSync(
+    join(target, 'system/hermitcrab-v2/alpha/history.json'),
+  );
+  writeFileSync(bundle, readFileSync(replacement));
+  refused(
+    runAt(target, 'alpha', 'archive', 'import', bundle, token),
+    /approval does not match/,
+  );
+  assert.deepEqual(manifest(target), before);
+  assert.deepEqual(
+    readFileSync(join(target, 'system/hermitcrab-v2/alpha/history.json')),
+    history,
+  );
+  const approved = ok(target, 'approve', 'import', bundle).id;
+  assert.equal(
+    ok(target, 'archive', 'import', bundle, approved).status,
+    'merged',
+  );
+  assert.ok(ok(target, 'recall', 'ADDED_AFTER_REVIEW').length);
+  // A used token must not authorize a subsequent addition, even with the same path.
+  ok(source, 'save', 'facts', 'Another', 'NEXT_ADDITION');
+  const next = join(temp(t), 'next.json');
+  ok(source, 'archive', 'export', next);
+  writeFileSync(bundle, readFileSync(next));
+  refused(
+    runAt(target, 'alpha', 'archive', 'import', bundle, approved),
+    /already used/,
+  );
+});
+
+test('approval binds empty-destination import and the same reviewed buffer is parsed despite replacement', async (t) => {
+  const { approve } = await import('../dist/approvals.js');
+  const { archive } = await import('../dist/archive.js');
+  const { Audit } = await import('../dist/audit.js');
+  const source = temp(t, fixture);
+  const bundle = join(temp(t), 'empty-import.json');
+  ok(source, 'archive', 'export', bundle);
+  const reviewed = readFileSync(bundle);
+  const target = temp(t);
+  ok(target, 'init', '--empty');
+  const ws = new Workspace(target, 'alpha');
+  const audit = new Audit(join(ws.system, 'audit'));
+  const approval = approve(ws, audit, 'import', [bundle]);
+  ok(source, 'save', 'facts', 'Replacement', 'UNREVIEWED_BYTES');
+  const replacement = join(temp(t), 'replacement.json');
+  ok(source, 'archive', 'export', replacement);
+  writeFileSync(bundle, readFileSync(replacement));
+  await assert.rejects(
+    archive(
+      new MemoryStore(ws),
+      undefined,
+      'import',
+      bundle,
+      undefined,
+      approval.id,
+    ),
+    /approval does not match/,
+  );
+  assert.deepEqual(readdirSync(ws.identityRoot), []);
+  writeFileSync(bundle, reviewed);
+  const token = approve(ws, audit, 'import', [bundle]);
+  await archive(
+    new MemoryStore(ws),
+    undefined,
+    'import',
+    bundle,
+    async (phase) => {
+      assert.equal(phase, 'archive-staged');
+      writeFileSync(bundle, readFileSync(replacement));
+    },
+    token.id,
+  );
+  assert.equal(ok(target, 'recall', 'UNREVIEWED_BYTES').length, 0);
+  assert.ok(ok(target, 'recall', 'black tea').length);
+  assert.ok(existsSync(join(ws.system, 'approvals', token.id + '.json.used')));
+  const expired = approve(ws, audit, 'import', [bundle]);
+  const path = join(ws.system, 'approvals', expired.id + '.json');
+  writeFileSync(
+    path,
+    JSON.stringify({ ...readJson(path), expires: '2000-01-01T00:00:00Z' }),
+  );
+  refused(
+    runAt(target, 'alpha', 'archive', 'import', bundle, expired.id),
+    /approval does not match/,
+  );
+  ok(target, 'users', 'add', 'beta', '--json');
+  refused(runAt(target, 'beta', 'approve', 'import', bundle), /owner|admin/);
+  refused(
+    runAt(target, 'beta', 'archive', 'import', bundle, approval.id),
+    /outside|permission|denied/,
+  );
+});

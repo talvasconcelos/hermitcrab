@@ -1,5 +1,9 @@
 import { existsSync, readdirSync } from 'node:fs';
-import { createModels } from '@earendil-works/pi-ai/models';
+import {
+  createModels,
+  getSupportedThinkingLevels,
+} from '@earendil-works/pi-ai/models';
+import type { ModelThinkingLevel } from '@earendil-works/pi-ai';
 import { join } from 'node:path';
 import { Audit, type AuditValue } from './audit.js';
 import { channelReceipts, gatewayConfig, localSocket } from './channel.js';
@@ -24,8 +28,10 @@ import {
 import { loginProvider, logoutProvider } from './provider-auth.js';
 import { createBackup, createEncryptedBackup } from './backup.js';
 import { Reminders, type Clock } from './reminders.js';
+import { categories, record, stores } from './records.js';
 import {
   bytes,
+  filename,
   folder,
   interactiveMaxTurns,
   memoryJobs,
@@ -143,9 +149,9 @@ function statusReport(ws: Workspace) {
   }
   const receipts = (() => {
     try {
-      return channelReceipts(ws).length;
+      return channelReceipts(ws, true);
     } catch {
-      return 0;
+      return 'unavailable';
     }
   })();
   return {
@@ -412,7 +418,71 @@ async function doctor(ws: Workspace): Promise<Check[]> {
       ? 'audit trail present'
       : 'no audit rows yet',
   });
+  checks.push(tidy(ws));
   return checks;
+}
+
+// The vault is meant to stay human-navigable. Nothing here changes a file: the
+// owner sees every stray, unreadable or buried record and decides what to do.
+function tidy(ws: Workspace): Check {
+  const stray: string[] = [];
+  const unreadable: string[] = [];
+  const buried: string[] = [];
+  const roots: [string, number][] = [
+    ...stores.map((name): [string, number] => [
+      join(ws.identityRoot, name),
+      name === 'knowledge' ? 1 : 0,
+    ]),
+    ...categories.map((category): [string, number] => [
+      join(ws.identityRoot, 'memory', category),
+      0,
+    ]),
+  ];
+  const walk = (at: string, left: number, label: string) => {
+    if (!stat(at)) return;
+    for (const name of readdirSync(folder(at)).sort()) {
+      if (name.startsWith('.')) continue;
+      const path = join(at, name);
+      let info;
+      try {
+        info = stat(path);
+      } catch {
+        buried.push(path);
+        continue;
+      }
+      if (info?.isDirectory()) {
+        if (left > 0) walk(path, left - 1, label);
+        else buried.push(path);
+        continue;
+      }
+      if (!info || !filename(name)) {
+        stray.push(path);
+        continue;
+      }
+      try {
+        record(bytes(path)!);
+      } catch {
+        unreadable.push(path);
+      }
+    }
+  };
+  for (const [root, depth] of roots) walk(root, depth, root);
+  const problems = stray.length + unreadable.length + buried.length;
+  const sample = [
+    ...unreadable.slice(0, 1),
+    ...stray.slice(0, 1),
+    ...buried.slice(0, 1),
+  ];
+  return {
+    id: 'workspace-tidy',
+    status: problems ? 'warn' : 'ok',
+    detail: problems
+      ? `${unreadable.length} unreadable, ${stray.length} non-record and ${buried.length} too-deep entr${problems === 1 ? 'y' : 'ies'} under the identity vault: ${sample.join(', ')}`
+      : 'identity vault is tidy: every record is readable and in place',
+    action: problems
+      ? 'move or rename the listed files; knowledge records live in articles/, books/, docs/ or notes/'
+      : undefined,
+  };
 }
 
 function humanChecks(checks: Check[]) {
@@ -523,7 +593,71 @@ export async function operator(
     if (action === 'show' && args.length === 2) {
       const row = modelRows(ws).find((item) => item.name === name);
       if (!row) fail('model not found');
-      return { json: row, text: `${row.name} ${row.provider}/${row.modelId}` };
+      const tuning =
+        ws.config().modelTuning?.[`${row.provider}/${row.modelId}`];
+      return {
+        json: { ...row, ...(tuning ? { tuning } : {}) },
+        text: [
+          `${row.name} ${row.provider}/${row.modelId}`,
+          `Reasoning effort: ${tuning?.reasoningEffort ?? 'default'}`,
+          `Output tokens: ${tuning?.outputTokens ?? 'default'}`,
+        ].join('\n'),
+      };
+    }
+    if (action === 'tune' && name && args.length === 4) {
+      requireOwner(ws);
+      const [, , setting, raw] = args;
+      const field =
+        setting === 'reasoning-effort'
+          ? 'reasoningEffort'
+          : setting === 'output-tokens'
+            ? 'outputTokens'
+            : undefined;
+      if (!field) fail('expected reasoning-effort or output-tokens');
+      const ref = namedModel(ws, name);
+      const key = `${ref.provider}/${ref.modelId}`;
+      const next = field === 'outputTokens' ? Number(raw) : raw;
+      if (raw !== '--clear') {
+        const catalog = createModels();
+        registerAll(catalog, ws);
+        const model = catalog.getModel(ref.provider, ref.modelId);
+        if (!model) fail('model is missing from the Pi catalog');
+        if (field === 'reasoningEffort') {
+          const supported = getSupportedThinkingLevels(model);
+          if (!supported.includes(next as ModelThinkingLevel))
+            fail(`supported reasoning levels: ${supported.join(', ')}`);
+        } else if (typeof next === 'number' && next > model.maxTokens)
+          fail(`output tokens exceed the model limit of ${model.maxTokens}`);
+      }
+      trail.record('owner.attempt', {
+        identity: ws.identity,
+        command: 'model.tune',
+        name,
+        setting,
+      });
+      mutateWorkspace(ws, (value) => {
+        const all = (value.modelTuning ??= {}) as Record<
+          string,
+          Record<string, unknown>
+        >;
+        const tuned = (all[key] ??= {});
+        if (raw === '--clear') {
+          delete tuned[field];
+          if (!Object.keys(tuned).length) delete all[key];
+          if (!Object.keys(all).length) delete value.modelTuning;
+        } else tuned[field] = next;
+      });
+      trail.record('owner.result', {
+        identity: ws.identity,
+        command: 'model.tune',
+        name,
+        setting,
+        status: 'changed',
+      });
+      return {
+        json: { name, tuning: ws.config().modelTuning?.[key] ?? {} },
+        text: `${name} ${setting} set to ${raw === '--clear' ? 'default' : raw}. Applies on the next interactive turn.`,
+      };
     }
     if (
       action === 'add' &&
@@ -631,7 +765,7 @@ export async function operator(
       };
     }
     return fail(
-      'usage: model list|show NAME|add NAME PROVIDER MODEL [--default]|remove NAME|set-default NAME|--clear|test NAME',
+      'usage: model list|show NAME|add NAME PROVIDER MODEL [--default]|tune NAME reasoning-effort|output-tokens VALUE|--clear|remove NAME|set-default NAME|--clear|test NAME',
     );
   }
 
@@ -751,6 +885,7 @@ export async function operator(
         defaultModel: config.defaultModel ?? null,
         interactiveMaxTurns: interactiveMaxTurns(config),
         models: config.models,
+        ...(config.modelTuning ? { modelTuning: config.modelTuning } : {}),
         hosted: config.policy.hosted,
         background: config.policy.background ?? {},
         paths: {
@@ -948,9 +1083,9 @@ export async function operator(
       providers: rows,
       receipts: (() => {
         try {
-          return channelReceipts(ws).length;
+          return channelReceipts(ws, true);
         } catch {
-          return 0;
+          return 'unavailable';
         }
       })(),
     };

@@ -551,3 +551,19 @@ test('invalid workspace updates never rewrite the document', (t) => {
   );
   assert.deepEqual(readFileSync(path), before);
 });
+
+test('status counts receipt filenames without parsing bodies and distinguishes unavailable state', (t) => {
+  const root = fixture(t);
+  const path = join(root, 'system/hermitcrab-v2/alpha/gateway/receipts');
+  assert.equal(json(root, ['channels', 'status']).receipts, 0);
+  mkdirSync(path, { recursive: true });
+  writeFileSync(join(path, 'a'.repeat(64) + '.json'), 'not valid JSON');
+  writeFileSync(join(path, 'ignore.txt'), '{}');
+  assert.equal(json(root, ['channels', 'status']).receipts, 1);
+  assert.equal(json(root, ['status']).gateway.receipts, 1);
+  refused(root, ['gateway', 'receipts'], /invalid|Unexpected|JSON/);
+  rmSync(path, { recursive: true });
+  writeFileSync(path, 'not a directory');
+  assert.equal(json(root, ['channels', 'status']).receipts, 'unavailable');
+  assert.equal(json(root, ['status']).gateway.receipts, 'unavailable');
+});

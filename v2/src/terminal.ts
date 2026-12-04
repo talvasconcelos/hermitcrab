@@ -179,6 +179,25 @@ export async function interactiveChat(
   const refreshStatus = async () => {
     const event = await conn.command('status', target.ref ? [target.ref] : []);
     applyStatus(event.value as LocalConversationStatus);
+    const transports =
+      (event.value as { transports?: string[] }).transports ?? [];
+    for (const line of transports)
+      if (!/connected|configured$/u.test(line)) add(line);
+  };
+  const loadTranscript = async () => {
+    if (!target.ref) return;
+    const event = await conn.command('transcript', [target.ref]);
+    const value = event.value as { entries: { kind: string; text: string }[] };
+    history.clear();
+    for (const entry of value.entries) {
+      if (entry.kind === 'user')
+        history.addChild(
+          new UserMessageComponent(clean(entry.text), markdownTheme),
+        );
+      else if (entry.kind === 'assistant')
+        addReply({ type: 'reply', text: entry.text });
+      else add('Conversation reset.');
+    }
   };
   status.addChild(statusText);
   const transcript = new ScrollView(history, { primary: true, follow: 'end' });
@@ -194,6 +213,7 @@ export async function interactiveChat(
       { component: modelStatus, shrink: 1, minSize: 1 },
     ]),
   );
+  await loadTranscript();
   await refreshStatus();
   tui.setFocus(editor);
   tui.start();
@@ -289,8 +309,8 @@ export async function interactiveChat(
           target = {
             ref: typeof event.session === 'string' ? event.session : undefined,
           };
+          history.clear();
           await refreshStatus();
-          add(String(event.text ?? 'Started a new conversation.'));
           return;
         }
         if (name === 'name') {

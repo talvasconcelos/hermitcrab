@@ -38,6 +38,8 @@ import { approve } from './approvals.js';
 import { BackgroundUnavailable, tickBackground } from './background.js';
 import {
   numericId,
+  inboundFile,
+  type InboundFile,
   pubkey,
   relayURL,
   type TelegramConfig,
@@ -45,7 +47,7 @@ import {
 } from './channel-transport.js';
 import { MemoryStore } from './memory/store.js';
 import { openRuntime } from './pi/runtime.js';
-import { extractionTimeout, Onboarding } from './onboarding.js';
+import { Onboarding } from './onboarding.js';
 import { Reminders, tickReminders, type Clock } from './reminders.js';
 import {
   type Workspace,
@@ -59,7 +61,7 @@ import {
   sha,
   stat,
 } from './workspace.js';
-import { liveRef, scopeOf } from './pi/sessions.js';
+import { liveRef, scopeOf, sessionView } from './pi/sessions.js';
 import { namedModel } from './models.js';
 
 export interface InboundEvent {
@@ -67,6 +69,8 @@ export interface InboundEvent {
   chat: string;
   message: string;
   text: string;
+  attachment?: boolean;
+  file?: InboundFile;
 }
 export interface ChannelIO {
   cursor(): number | undefined;
@@ -75,6 +79,10 @@ export interface ChannelIO {
   warn(text: string): void;
 }
 export type Delivery = 'delivered' | 'failed' | 'uncertain';
+export interface MarkdownFile {
+  name: string;
+  content: string;
+}
 export interface LocalConversationStatus {
   model?: ModelRef;
   tokens?: number;
@@ -85,6 +93,7 @@ export interface LocalConversationStatus {
 export interface Channel {
   name: 'telegram' | 'nostr';
   account: string;
+  status?(): string;
   listen(io: ChannelIO, signal: AbortSignal): Promise<void>;
   send(
     chat: string,
@@ -93,6 +102,18 @@ export interface Channel {
     message?: string,
     signal?: AbortSignal,
   ): Promise<Delivery>;
+  sendFile?(
+    chat: string,
+    file: MarkdownFile,
+    authorize: () => boolean,
+    message?: string,
+    signal?: AbortSignal,
+  ): Promise<Delivery>;
+  download?(
+    file: InboundFile,
+    authorize: () => boolean,
+    signal: AbortSignal,
+  ): Promise<Uint8Array>;
   typing?(
     chat: string,
     authorize: () => boolean,
@@ -263,24 +284,34 @@ export function gatewayConfig(ws: Workspace, allowEmpty = false): Config {
   return config;
 }
 
-export function channelReceipts(ws: Workspace) {
+export function channelReceipts(ws: Workspace, countOnly: true): number;
+export function channelReceipts(
+  ws: Workspace,
+  countOnly?: false,
+): Record<string, unknown>[];
+export function channelReceipts(
+  ws: Workspace,
+  countOnly: boolean = false,
+): number | Record<string, unknown>[] {
   ws.authorize();
   if (ws.identity !== ws.owner())
     refuse('gateway requires the configured workspace owner');
   const state = join(ws.state, 'gateway');
-  if (!stat(state)) return [];
+  if (!stat(state)) return countOnly ? 0 : [];
   const receipts = join(folder(state), 'receipts');
-  if (!stat(receipts)) return [];
-  return readdirSync(folder(receipts))
-    .filter((file) => /^[a-f0-9]{64}\.json$/.test(file))
-    .map((file) => {
-      const row = json(join(receipts, file));
-      if (!object(row)) refuse('invalid gateway receipt');
-      return {
-        ...row,
-        status: row.status === 'queued' ? 'uncertain' : row.status,
-      };
-    });
+  if (!stat(receipts)) return countOnly ? 0 : [];
+  const files = readdirSync(folder(receipts)).filter((file) =>
+    /^[a-f0-9]{64}\.json$/.test(file),
+  );
+  if (countOnly) return files.length;
+  return files.map((file) => {
+    const row = json(join(receipts, file));
+    if (!object(row)) refuse('invalid gateway receipt');
+    return {
+      ...row,
+      status: row.status === 'queued' ? 'uncertain' : row.status,
+    };
+  });
 }
 
 // Caller owns the workspace lease. Serialize the Pi runtime and scheduled jobs.
@@ -290,7 +321,7 @@ export async function runGateway(
   clock: Clock,
   modelDefault: () => { provider: string; modelId: string },
   signal: AbortSignal,
-  boundary?: (phase: 'pinned' | 'admitted' | 'queued') => void,
+  boundary?: (phase: 'pinned' | 'admitted' | 'queued' | 'file-queued') => void,
 ) {
   const { ws } = store;
   const initial = gatewayConfig(ws, true);
@@ -329,6 +360,7 @@ export async function runGateway(
     text: string,
     message?: string,
     authorizeAction?: () => void,
+    file?: MarkdownFile,
   ): Promise<Delivery> {
     const check = () => {
       if (stop.aborted || !authorize(b, route)) return false;
@@ -342,7 +374,10 @@ export async function runGateway(
     };
     if (!check()) return 'failed';
     try {
-      return await ch.send(b.chat, text, check, message, stop);
+      return file
+        ? ((await ch.sendFile?.(b.chat, file, check, message, stop)) ??
+            'failed')
+        : await ch.send(b.chat, text, check, message, stop);
     } catch {
       return 'uncertain';
     }
@@ -501,8 +536,7 @@ export async function runGateway(
                 )
                 .join('\n')
                 .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu, '')
-                .trim()
-                .slice(0, 4000) ?? '';
+                .trim() ?? '';
           } finally {
             await runtime.close();
           }
@@ -513,16 +547,15 @@ export async function runGateway(
           )
             return 'failed';
           const label = action.delegated ? title : `Scheduled action: ${title}`;
+          const output = `${label}\n${answer}`
+            .slice(0, 4000)
+            .replace(/[\uD800-\uDBFF]$/u, '');
           return local
-            ? queueLocal(label, answer)
-            : send(
-                ch!,
-                route,
-                binding!,
-                `${label}\n${answer}`,
-                undefined,
-                recheck,
-              );
+            ? queueLocal(
+                output.slice(0, label.length),
+                output.slice(label.length + 1),
+              )
+            : send(ch!, route, binding!, output, undefined, recheck);
         } catch (error) {
           if (error instanceof Refusal) return 'failed';
           throw error;
@@ -605,11 +638,17 @@ export async function runGateway(
     const text = p.text.trim();
     let turn: Awaited<ReturnType<typeof openRuntime>> | undefined;
     async function reply() {
-      if (!text)
+      if (p.attachment && !p.file)
+        return (
+          'I received an attachment' +
+          (text ? ' and its caption' : '') +
+          ', but cannot inspect this file format or voice notes. Please send one PNG/JPEG picture (up to 5 MiB) or one UTF-8 text file — .txt or .md, up to 32 KiB. Albums, PDFs and other formats are not supported.'
+        );
+      if (!text && !p.file)
         return 'Please send text; this gateway does not download attachments.';
-      if (text === '/start' || text === '/help')
+      if (!p.file && (text === '/start' || text === '/help'))
         return 'Send a text message to chat. Use /new to start a fresh conversation without deleting previous history. Use /model for model-selection help.';
-      if (/^\/model(?:\s|$)/u.test(text))
+      if (!p.file && /^\/model(?:\s|$)/u.test(text))
         return 'Model selection is available in the local terminal: use hc model list, then /model MODEL_NAME in hc chat for a new terminal conversation. This gateway conversation has not changed models. To choose the gateway default, use hc settings locally, then /new here. Existing conversations keep their model.';
       const runtime = await openRuntime(store, undefined, clock);
       let session: string | undefined;
@@ -630,10 +669,66 @@ export async function runGateway(
       } finally {
         await runtime.close();
       }
-      const access = { authorize: guard, destination: p.route, signal: stop };
+      const access = {
+        authorize: guard,
+        destination: p.route,
+        signal: stop,
+        ...(ch?.sendFile
+          ? {
+              sendFile: async (file: MarkdownFile, resource: () => void) => {
+                guard();
+                resource();
+                const event =
+                  p.event + ':file:' + sha(file.name + '\0' + file.content);
+                const path = join(receipts, sha(event) + '.json');
+                const prior = json(path);
+                const receipt = (status: Delivery | 'queued') =>
+                  checkpoint(path, {
+                    event,
+                    route: p.route,
+                    status,
+                    submission,
+                    at: new Date(clock()).toISOString(),
+                  });
+                if (prior !== undefined) {
+                  if (
+                    !object(prior) ||
+                    prior.event !== event ||
+                    prior.route !== p.route ||
+                    !['queued', 'delivered', 'failed', 'uncertain'].includes(
+                      String(prior.status),
+                    )
+                  )
+                    refuse('invalid gateway receipt');
+                  if (prior.status === 'queued') receipt('uncertain');
+                  return (
+                    prior.status === 'queued' ? 'uncertain' : prior.status
+                  ) as Delivery;
+                }
+                receipt('queued');
+                boundary?.('file-queued');
+                const status = await send(
+                  ch,
+                  p.route,
+                  b,
+                  '',
+                  p.message,
+                  resource,
+                  file,
+                );
+                receipt(status);
+                audit.record('channel.' + status, {
+                  request: sha(event),
+                  channel: b.channel,
+                });
+                return status;
+              },
+            }
+          : {}),
+      };
       const selected =
-        text === '/new' ? modelDefault() : (model ?? modelDefault());
-      if (!session || text === '/new') {
+        !p.file && text === '/new' ? modelDefault() : (model ?? modelDefault());
+      if (!session || (!p.file && text === '/new')) {
         const active = await openRuntime(
           store,
           selected,
@@ -643,7 +738,9 @@ export async function runGateway(
         );
         try {
           const created = await active.newSession(
-            text === '/new' ? sha('reset:' + p.event + ':' + p.route) : key,
+            !p.file && text === '/new'
+              ? sha('reset:' + p.event + ':' + p.route)
+              : key,
           );
           checkpoint(sessionPath, created.ref);
           session = created.ref;
@@ -652,18 +749,44 @@ export async function runGateway(
           await active.close();
         }
       }
-      if (text === '/new') return 'Started a new conversation.';
+      if (!p.file && text === '/new') return 'Started a new conversation.';
       if (conversation === undefined) refuse('invalid gateway conversation');
       turn = await openRuntime(store, selected, clock, undefined, access);
-      const result = await turn.turn(
-        { request: p.event, prompt: text },
-        (ref) => {
-          submission = ref;
-          boundary?.('admitted');
-        },
-        conversation,
-        true,
-      );
+      let result;
+      try {
+        result = await turn.turn(
+          {
+            request: p.event,
+            prompt: text,
+            ...(p.file
+              ? {
+                  file: {
+                    mime: p.file.mime,
+                    download: async () => {
+                      guard();
+                      if (!inboundFile(p.file) || !ch?.download)
+                        refuse('This attachment cannot be downloaded.');
+                      return ch.download(
+                        p.file,
+                        () => authorize(b, p.route),
+                        stop,
+                      );
+                    },
+                  },
+                }
+              : {}),
+          },
+          (ref) => {
+            submission = ref;
+            boundary?.('admitted');
+          },
+          conversation,
+          true,
+        );
+      } catch (error) {
+        if (!p.file || submission || !(error instanceof Refusal)) throw error;
+        return error.message;
+      }
       return (
         replyText(result.answer) ||
         'I couldn’t produce a reply. Check the local session history before retrying.'
@@ -701,9 +824,7 @@ export async function runGateway(
         ch,
         p.route,
         b,
-        answer
-          .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu, '')
-          .slice(0, 12000),
+        answer.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu, ''),
         p.message,
       );
       record(status);
@@ -714,13 +835,7 @@ export async function runGateway(
       checkpoint(pendingPath, null);
       if (status === 'delivered')
         await turn?.afterReply(async () => {
-          if (stop.aborted) return false;
-          const reminders = await dueReminders();
-          return (
-            !stop.aborted &&
-            (!reminders.next_wake_at ||
-              Date.parse(reminders.next_wake_at) - clock() > extractionTimeout)
-          );
+          if (!stop.aborted) await dueReminders();
         });
     } finally {
       feedback.abort();
@@ -739,7 +854,8 @@ export async function runGateway(
       typeof replay.chat !== 'string' ||
       typeof replay.sender !== 'string' ||
       typeof replay.route !== 'string' ||
-      !digest.test(replay.route)
+      !digest.test(replay.route) ||
+      (replay.file !== undefined && !inboundFile(replay.file))
     )
       refuse('invalid gateway inbox');
     const p = replay as unknown as Pending;
@@ -873,6 +989,29 @@ export async function runGateway(
     cancel?: AbortSignal,
   ) => {
     ws.authorize();
+    if (kind === 'gateway-status' || kind === 'gateway-stop') {
+      localAccess.authorize();
+      if (
+        kind === 'gateway-stop' &&
+        (values.length !== 1 || values[0] !== String(globalThis.process.pid))
+      )
+        refuse('local gateway changed before shutdown');
+      reply({
+        type: 'status',
+        gateway: 'hermitcrab',
+        workspace: ws.root,
+        identity: ws.identity,
+        pid: globalThis.process.pid,
+        transports: channels.map(
+          (ch) => ch.status?.() ?? `${ch.name} configured`,
+        ),
+      });
+      if (kind === 'gateway-stop') {
+        console.error('HermitCrab gateway stopping');
+        controller.abort();
+      }
+      return;
+    }
     if (kind === 'approve-shell') {
       reply({
         type: 'status',
@@ -899,17 +1038,21 @@ export async function runGateway(
       return;
     }
     if (kind === 'profile') {
-      const [target, action, id, revision, bullet] = values;
+      const [action = 'show', target, id, revision, ...words] = values;
+      const bullet = words.join(' ');
       if (
-        !['show', 'correct', 'reject', 'forget', 'restore'].includes(
-          action ?? 'show',
-        )
+        (action === 'show' && values.length > 2) ||
+        (action === 'correct'
+          ? values.length < 5
+          : action !== 'show' && values.length !== 4)
       )
+        refuse('invalid profile command arguments');
+      if (!['show', 'correct', 'reject', 'forget', 'restore'].includes(action))
         refuse(
           'usage: /profile show [TARGET] | /profile correct TARGET ID REVISION BULLET | /profile reject|forget|restore TARGET ID REVISION',
         );
       const value =
-        action === undefined || action === 'show'
+        action === 'show'
           ? await onboarding.profile({
               target: target ?? 'USER.md',
               action: 'inspect',
@@ -923,8 +1066,8 @@ export async function runGateway(
             });
       audit.record('owner.result', {
         identity: ws.identity,
-        command: `local.profile.${action ?? 'show'}`,
-        status: action === undefined || action === 'show' ? 'read' : 'changed',
+        command: `local.profile.${action}`,
+        status: action === 'show' ? 'read' : 'changed',
       });
       reply({ type: 'profile', value });
       return;
@@ -1026,6 +1169,19 @@ export async function runGateway(
       }
       return;
     }
+    if (kind === 'transcript') {
+      if (values.length !== 1) refuse('expected one conversation reference');
+      liveRef(ws, values[0]);
+      const reader = await openRuntime(store, undefined, clock);
+      try {
+        const value = await sessionView(ws, reader.harness, 'show', values[0]);
+        localAccess.authorize();
+        reply({ type: 'transcript', value });
+      } finally {
+        await reader.close();
+      }
+      return;
+    }
     if (kind === 'status') {
       const ref = values[0] ?? readSession()?.ref;
       let value: LocalConversationStatus = { state: 'ready' };
@@ -1052,7 +1208,14 @@ export async function runGateway(
       localAccess.authorize();
       reply({
         type: 'status',
-        value: { ...value, session: ref ?? null, socket: localPath },
+        value: {
+          ...value,
+          session: ref ?? null,
+          socket: localPath,
+          transports: channels.map(
+            (ch) => ch.status?.() ?? `${ch.name} configured`,
+          ),
+        },
       });
       return;
     }
@@ -1183,13 +1346,7 @@ export async function runGateway(
         session: scopeOf(ws) + conversation,
       });
       await turn.afterReply(async () => {
-        if (stop.aborted) return false;
-        const reminders = await dueReminders();
-        return (
-          !stop.aborted &&
-          (!reminders.next_wake_at ||
-            Date.parse(reminders.next_wake_at) - clock() > extractionTimeout)
-        );
+        if (!stop.aborted) await dueReminders();
       });
       timer?.abort();
     } finally {
@@ -1294,7 +1451,9 @@ export async function runGateway(
           const dispatch =
             object(request) &&
             request.type === 'command' &&
-            request.kind === 'status'
+            ['status', 'gateway-status', 'gateway-stop'].includes(
+              String(request.kind),
+            )
               ? async (job: () => Promise<void>) => {
                   if (!stop.aborted) await job();
                 }
@@ -1342,7 +1501,7 @@ export async function runGateway(
         try {
           unlinkSync(localPath);
         } catch {
-          /* A live socket is replaced only after the server reports EADDRINUSE. */
+          /* The caller holds the writer lease; only stale state is removed. */
         }
       }
       server.listen(localPath, () => {
@@ -1397,7 +1556,10 @@ export async function runGateway(
             if (
               ![event.sender, event.chat, event.message].every(ids) ||
               typeof event.text !== 'string' ||
-              event.text.length > maxInboundText
+              event.text.length > maxInboundText ||
+              (event.attachment !== undefined && event.attachment !== true) ||
+              (event.file !== undefined &&
+                (ch.name !== 'telegram' || !inboundFile(event.file)))
             ) {
               audit.record('channel.refused', {
                 channel: ch.name,
@@ -1435,6 +1597,8 @@ export async function runGateway(
               chat: event.chat,
               message: event.message,
               text: event.text,
+              ...(event.attachment ? { attachment: true } : {}),
+              ...(event.file ? { file: event.file } : {}),
             };
             checkpoint(pendingPath, pending);
             boundary?.('pinned');

@@ -27,6 +27,7 @@ import {
   object,
   publish,
   refuse,
+  Refusal,
   stat,
   type Workspace,
 } from './workspace.js';
@@ -34,6 +35,28 @@ import type { Channel, ChannelIO } from './channel.js';
 
 export type TelegramConfig = { botId: string; replyToMessage?: boolean };
 export type NostrConfig = { pubkey: string; relays: string[] };
+export type InboundFile = {
+  id: string;
+  mime: 'image/png' | 'image/jpeg' | 'text/plain' | 'text/markdown';
+  size?: number;
+};
+// Text documents are decoded strictly as UTF-8 and bounded; pictures are decoded
+// as PNG/JPEG. Telegram labels a .md upload text/markdown, and Markdown is the
+// workspace's native format, so both text types are accepted the same way.
+const textMimes = new Set(['text/plain', 'text/markdown']);
+export const isTextDocument = (mime: string) => textMimes.has(mime);
+export const inboundFileLimit = (file: InboundFile) =>
+  isTextDocument(file.mime) ? 32 * 1024 : 5 * 1024 * 1024;
+export function inboundFile(value: unknown): value is InboundFile {
+  return (
+    object(value) &&
+    typeof value.id === 'string' &&
+    /^[A-Za-z0-9_-]{1,512}$/u.test(value.id) &&
+    [...textMimes, 'image/png', 'image/jpeg'].includes(String(value.mime)) &&
+    (value.size === undefined ||
+      (Number.isSafeInteger(value.size) && (value.size as number) > 0))
+  );
+}
 export const numericId = (value: unknown): value is string =>
   typeof value === 'string' &&
   /^[1-9][0-9]{0,15}$/.test(value) &&
@@ -67,6 +90,7 @@ export async function telegram(
   token: string | undefined,
   signal: AbortSignal,
   fetcher: typeof fetch = fetch,
+  verifyAtStartup = true,
 ): Promise<Channel> {
   if (
     !token ||
@@ -76,18 +100,22 @@ export async function telegram(
     refuse('set HERMITCRAB_TELEGRAM_TOKEN for the configured bot');
   async function call(
     method: string,
-    payload: Record<string, unknown>,
+    payload: Record<string, unknown> | FormData,
     timeout = 35_000,
     stop = signal,
+    authorize = () => true,
   ) {
     try {
+      if (signal.aborted || stop.aborted || !authorize()) return;
       const res = await fetcher(
         `https://api.telegram.org/bot${token}/${method}`,
         {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          ...(payload instanceof FormData
+            ? {}
+            : { headers: { 'content-type': 'application/json' } }),
           redirect: 'error',
-          body: JSON.stringify(payload),
+          body: payload instanceof FormData ? payload : JSON.stringify(payload),
           signal: AbortSignal.any([signal, stop, AbortSignal.timeout(timeout)]),
         },
       );
@@ -105,15 +133,34 @@ export async function telegram(
       // Never expose a fetch error, response body or token-bearing URL.
     }
   }
-  const bot = await call('getMe', {});
-  if (!object(bot) || String(bot.id) !== config.botId || bot.is_bot !== true)
+  let verified = false;
+  let unavailable =
+    'Telegram unavailable: verifying bot identity; retrying automatically.';
+  const authenticate = async () => {
+    const bot = await call('getMe', {});
+    verified =
+      object(bot) && String(bot.id) === config.botId && bot.is_bot === true;
+    unavailable = verified
+      ? ''
+      : object(bot)
+        ? 'Telegram disabled: bot identity mismatch; check credentials and restart the gateway.'
+        : 'Telegram unavailable: bot authentication could not reach the service; retrying automatically.';
+    return verified;
+  };
+  if (verifyAtStartup && !(await authenticate()))
     refuse('Telegram bot authentication failed');
   return {
     name: 'telegram',
     account: config.botId,
+    status: () => unavailable || 'Telegram connected',
     async listen(io, stop) {
       let offset = io.cursor();
       while (!stop.aborted) {
+        if (!verified && !(await authenticate())) {
+          io.warn(unavailable);
+          await sleep(3000, undefined, { signal: stop }).catch(() => {});
+          continue;
+        }
         const rows = await call(
           'getUpdates',
           {
@@ -126,13 +173,13 @@ export async function telegram(
           stop,
         );
         if (!Array.isArray(rows)) {
-          if (!stop.aborted)
-            io.warn(
-              'Telegram polling unavailable (check network and competing webhook/poller)',
-            );
+          unavailable =
+            'Telegram polling unavailable (check network and competing webhook/poller); retrying automatically.';
+          if (!stop.aborted) io.warn(unavailable);
           await sleep(3000, undefined, { signal: stop }).catch(() => {});
           continue;
         }
+        unavailable = '';
         const updates = rows
           .filter(
             (row) =>
@@ -166,7 +213,45 @@ export async function telegram(
                 [msg.text, msg.caption].find(
                   (value): value is string => typeof value === 'string',
                 ) ?? '';
-              await io.accept({ sender, chat, message, text });
+              const attachment = [
+                'photo',
+                'voice',
+                'audio',
+                'video',
+                'video_note',
+                'document',
+                'sticker',
+                'animation',
+                'contact',
+                'location',
+                'venue',
+                'poll',
+              ].filter((key) => Object.hasOwn(msg, key));
+              const candidate =
+                attachment.length === 1 && !msg.media_group_id
+                  ? Array.isArray(msg.photo)
+                    ? msg.photo.at(-1)
+                    : msg.document
+                  : undefined;
+              const file = object(candidate)
+                ? {
+                    id: candidate.file_id,
+                    mime: Array.isArray(msg.photo)
+                      ? 'image/jpeg'
+                      : candidate.mime_type,
+                    ...(candidate.file_size === undefined
+                      ? {}
+                      : { size: candidate.file_size }),
+                  }
+                : undefined;
+              await io.accept({
+                sender,
+                chat,
+                message,
+                text,
+                ...(attachment.length ? { attachment: true } : {}),
+                ...(inboundFile(file) ? { file } : {}),
+              });
             }
           }
           if (stop.aborted) break;
@@ -176,8 +261,82 @@ export async function telegram(
         }
       }
     },
+    async download(file, authorize, stop) {
+      const check = () => {
+        if (!verified || signal.aborted || stop.aborted || !authorize())
+          refuse('File download is no longer authorized.');
+      };
+      check();
+      if (!inboundFile(file)) refuse('Unsupported file.');
+      const limit = inboundFileLimit(file);
+      const tooLarge = () =>
+        refuse(
+          isTextDocument(file.mime)
+            ? 'Text documents must be at most 32 KiB.'
+            : 'Pictures must be at most 5 MiB.',
+        );
+      if (file.size !== undefined && file.size > limit) tooLarge();
+      const info = await call(
+        'getFile',
+        { file_id: file.id },
+        12_000,
+        stop,
+        () => {
+          check();
+          return true;
+        },
+      );
+      check();
+      const unavailable =
+        'The Telegram file could not be downloaded. Please send it again.';
+      if (
+        !object(info) ||
+        info.file_id !== file.id ||
+        typeof info.file_path !== 'string' ||
+        info.file_path.length > 512 ||
+        !info.file_path
+          .split('/')
+          .every((part) => /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/u.test(part))
+      )
+        refuse(unavailable);
+      const pathname = `/file/bot${token}/${info.file_path}`;
+      const url = new URL(pathname, 'https://api.telegram.org');
+      if (url.pathname !== pathname) refuse(unavailable);
+      if (typeof info.file_size === 'number' && info.file_size > limit)
+        tooLarge();
+      let response: Response;
+      try {
+        check();
+        response = await fetcher(url.href, {
+          redirect: 'error',
+          signal: AbortSignal.any([signal, stop, AbortSignal.timeout(12_000)]),
+        });
+      } catch {
+        refuse(unavailable);
+      }
+      check();
+      if (!response.ok || !response.body) refuse(unavailable);
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      try {
+        for await (const chunk of response.body) {
+          check();
+          size += chunk.byteLength;
+          if (size > limit) tooLarge();
+          chunks.push(chunk);
+        }
+      } catch (error) {
+        if (error instanceof Refusal) throw error;
+        // No token-bearing transport errors leave this adapter.
+        refuse(unavailable);
+      }
+      check();
+      if (!size || (file.size !== undefined && file.size !== size))
+        refuse('The file is empty or incomplete. Please send it again.');
+      return Buffer.concat(chunks);
+    },
     async typing(chat, authorize, stop) {
-      while (!signal.aborted && !stop.aborted && authorize()) {
+      while (verified && !signal.aborted && !stop.aborted && authorize()) {
         await call(
           'sendChatAction',
           { chat_id: chat, action: 'typing' },
@@ -187,7 +346,45 @@ export async function telegram(
         await sleep(4000, undefined, { signal: stop }).catch(() => {});
       }
     },
+    async sendFile(chat, file, authorize, message, stop = signal) {
+      if (
+        !verified ||
+        !numericId(chat) ||
+        signal.aborted ||
+        stop.aborted ||
+        !authorize() ||
+        !file.name.endsWith('.md') ||
+        /[\x00-\x1f\x7f/\\]/u.test(file.name) ||
+        !file.content ||
+        file.content.includes('\0') ||
+        Buffer.byteLength(file.content) > 256 * 1024
+      )
+        return 'failed';
+      const body = new FormData();
+      body.set('chat_id', chat);
+      body.set(
+        'document',
+        new Blob([file.content], { type: 'text/markdown' }),
+        file.name,
+      );
+      if (config.replyToMessage && message)
+        body.set(
+          'reply_parameters',
+          JSON.stringify({
+            message_id: Number(message),
+            allow_sending_without_reply: true,
+          }),
+        );
+      const result = await call('sendDocument', body, 12_000, stop, authorize);
+      return object(result) &&
+        object(result.chat) &&
+        String(result.chat.id) === chat &&
+        numericId(String(result.message_id))
+        ? 'delivered'
+        : 'uncertain';
+    },
     async send(chat, text, authorize, message, stop = signal) {
+      if (!verified) return 'failed';
       let start = 0;
       let sent = false;
       while (start < text.length) {

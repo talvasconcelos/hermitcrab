@@ -1,5 +1,4 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { createConnection, type Socket } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -16,8 +15,7 @@ export interface LocalOptions {
 // The terminal is a local channel of the gateway. Start the owner-only gateway
 // when it is not already listening; it keeps the workspace lock and scheduler.
 export async function ensureGateway(ws: Workspace) {
-  const path = localSocket(ws);
-  if (existsSync(path)) return;
+  if ((await gatewayState(ws)).running) return;
   const account = gatewayConfig(ws, true).nostr?.pubkey;
   if (account) {
     const key = nostrKey(ws.root, nostrKeyPath(ws));
@@ -49,7 +47,7 @@ export async function ensureGateway(ws: Workspace) {
   child.unref();
   const deadline = Date.now() + 20_000;
   while (Date.now() < deadline) {
-    if (existsSync(path)) return;
+    if ((await gatewayState(ws)).running) return;
     await sleep(100);
   }
   refuse('gateway did not start; run `gateway` in another terminal to see why');
@@ -79,12 +77,73 @@ export interface LocalConnection {
   close(): void;
 }
 
-export async function connectLocal(ws: Workspace): Promise<LocalConnection> {
+export async function connectGateway(ws: Workspace) {
+  try {
+    return await connectLocal(ws, 1_000);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ECONNREFUSED') return;
+    refuse('could not connect to local gateway');
+  }
+}
+
+// A PID file or a socket inode is not proof of a live gateway. Probe the
+// owner-authorized protocol, optionally on the connection used for shutdown.
+export async function gatewayState(
+  ws: Workspace,
+  connection?: LocalConnection,
+) {
+  const socket = localSocket(ws);
+  const client = connection ?? (await connectGateway(ws));
+  if (!client) return { running: false, socket, pid: null };
+  try {
+    const value = await client
+      .command('gateway-status', [])
+      .catch((error) =>
+        refuse(
+          error instanceof Error
+            ? error.message
+            : 'local gateway status failed',
+        ),
+      );
+    if (
+      value.gateway !== 'hermitcrab' ||
+      value.workspace !== ws.root ||
+      value.identity !== ws.identity ||
+      typeof value.pid !== 'number' ||
+      !Number.isSafeInteger(value.pid) ||
+      value.pid <= 0
+    )
+      refuse('invalid local gateway status');
+    return {
+      running: true,
+      socket,
+      pid: value.pid,
+      transports: value.transports,
+    };
+  } finally {
+    if (!connection) client.close();
+  }
+}
+
+export async function connectLocal(
+  ws: Workspace,
+  timeoutMs = 10 * 60 * 1_000,
+): Promise<LocalConnection> {
   const socket: Socket = createConnection(localSocket(ws));
   socket.setEncoding('utf8');
   await new Promise<void>((resolve, reject) => {
-    socket.once('connect', resolve);
-    socket.once('error', reject);
+    const timer = setTimeout(() => {
+      socket.destroy(new Error('local gateway unavailable'));
+    }, timeoutMs);
+    socket.once('connect', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    socket.once('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
   });
   let pending: Pending | undefined;
   let reminder: ((event: Event) => void) | undefined;
@@ -143,13 +202,10 @@ export async function connectLocal(ws: Workspace): Promise<LocalConnection> {
         reject(new Error('another local request is still running'));
         return;
       }
-      const timer = setTimeout(
-        () => {
-          pending = undefined;
-          reject(new Error('local gateway did not answer'));
-        },
-        10 * 60 * 1000,
-      );
+      const timer = setTimeout(() => {
+        pending = undefined;
+        reject(new Error('local gateway did not answer'));
+      }, timeoutMs);
       pending = {
         pass: onEvent,
         done: (event) => {
@@ -182,7 +238,11 @@ export async function connectLocal(ws: Workspace): Promise<LocalConnection> {
     command: (kind, args, onEvent) => {
       const payload: Event = { type: 'command', kind, args };
       // A resume answers with the settled turn's reply, not a notice.
-      return call(payload, ['notice', 'profile', 'status', 'reply'], onEvent);
+      return call(
+        payload,
+        ['notice', 'profile', 'status', 'reply', 'transcript'],
+        onEvent,
+      );
     },
     onReminder: (listener) => {
       reminder = listener;
