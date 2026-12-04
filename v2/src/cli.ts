@@ -52,6 +52,7 @@ import {
 } from './local-client.js';
 import { interactiveChat, pipedChat } from './terminal.js';
 import {
+  calendarWeekdays,
   Reminders,
   reminderReceipts,
   tickReminders,
@@ -71,6 +72,9 @@ import {
   uuid,
   Workspace,
 } from './workspace.js';
+
+const reminderUsage =
+  'reminder add (at TIMESTAMP | every SECONDS | calendar HH:MM daily|weekdays|mon,wed,...) TITLE BODY | list | show ID | pause ID | resume ID | cancel ID | receipts';
 
 const usage = `HermitCrab v2
 
@@ -184,8 +188,7 @@ const commandHelp = new Map(
       'backup create PATH [--encrypt] | restore PATH\n  Make a private operational clone or restore one into an empty directory.',
     archive: 'archive export PATH | import PATH [APPROVAL]',
     journal: 'journal list | show [YYYY-MM-DD] | append TEXT',
-    reminder:
-      'reminder add at TIMESTAMP|every SECONDS TITLE BODY | list | show ID | pause ID | resume ID | cancel ID | receipts',
+    reminder: reminderUsage,
     audit: 'audit list [--limit N]',
     users:
       'users list | status SLUG | add SLUG | suspend SLUG | resume SLUG | archive SLUG | restore SLUG | model SLUG NAME|--clear | hosted SLUG MODEL|off',
@@ -865,19 +868,31 @@ export async function main(
           result = reminderReceipts(ws);
         else if (
           a === 'add' &&
-          args.length === 5 &&
-          (b === 'at' || b === 'every')
+          (((b === 'at' || b === 'every') && args.length === 5) ||
+            (b === 'calendar' && args.length === 6))
         ) {
           trail.record('owner.attempt', {
             identity: ws.identity,
             command: 'reminder.add',
           });
+          const selection = args[3];
           const value = reminders.create({
             kind: b,
             at: b === 'at' ? c : undefined,
             seconds: b === 'every' && /^\d+$/.test(c) ? Number(c) : undefined,
-            title: args[3],
-            body: args[4],
+            ...(b === 'calendar'
+              ? {
+                  local_time: c,
+                  days:
+                    selection === 'daily'
+                      ? undefined
+                      : selection === 'weekdays'
+                        ? calendarWeekdays.slice(1, 6)
+                        : selection.split(','),
+                }
+              : {}),
+            title: args.at(-2)!,
+            body: args.at(-1)!,
             source: `owner:${randomUUID()}`,
           });
           trail.record('owner.result', {
@@ -900,10 +915,7 @@ export async function main(
           const value = reminders.change(b, a);
           trail.record('owner.result', { ...row, status: value.status });
           result = value;
-        } else
-          refuse(
-            'usage: reminder add at TIMESTAMP|every SECONDS TITLE BODY | list | show ID | pause ID | resume ID | cancel ID | receipts',
-          );
+        } else refuse(`usage: ${reminderUsage}`);
       } else if (command === 'store' && args.length >= 2) {
         const records = new RecordStore(ws, storeName(a));
         if (b === 'list' && args.length === 2) result = records.list();

@@ -74,7 +74,12 @@ import {
   Onboarding,
   profileFiles,
 } from '../onboarding.js';
-import { Reminders, wallClock, type Clock } from '../reminders.js';
+import {
+  calendarWeekdays,
+  Reminders,
+  wallClock,
+  type Clock,
+} from '../reminders.js';
 import {
   interactiveMaxTurns,
   object,
@@ -1765,6 +1770,19 @@ export async function openRuntime(
       );
     }
     if (!maintenance && permitted(store.ws, 'store:write')) {
+      const calendar = {
+        local_time: opt(
+          str({
+            description: 'Local HH:MM in your timezone.',
+          }),
+        ),
+        days: opt(
+          arr(oneOf(calendarWeekdays), {
+            maxItems: 7,
+            description: 'Omit for daily. Use mon through fri for weekdays.',
+          }),
+        ),
+      };
       tools.push(
         defineTool({
           name: 'reminder_change',
@@ -1787,12 +1805,13 @@ export async function openRuntime(
         defineTool({
           name: 'reminder_reschedule',
           description:
-            'Replace the schedule of one active or paused reminder by exact ID. For at, supply a UTC timestamp ending in Z; for every, supply a fixed interval in seconds. Refused while a delivery is queued or uncertain; it never resends an uncertain one.',
+            'Replace the schedule of one active or paused reminder by exact ID. Use at with a UTC timestamp ending in Z, every with a fixed interval in seconds, or calendar with local_time and optional days. Refused while a delivery is queued or uncertain.',
           parameters: obj({
             id: str(),
-            kind: oneOf(['at', 'every']),
+            kind: oneOf(['at', 'every', 'calendar']),
             at: opt(str()),
             seconds: opt(int()),
+            ...calendar,
           }),
           replay: 'safe',
           execute: (args, api) =>
@@ -1801,12 +1820,7 @@ export async function openRuntime(
               args,
               api.conversationId,
               String(api.taskId),
-              () =>
-                new Reminders(store.ws, clock).reschedule(args.id, {
-                  kind: args.kind,
-                  at: args.at,
-                  seconds: args.seconds,
-                }),
+              () => new Reminders(store.ws, clock).reschedule(args.id, args),
             ),
         }),
         ...(channel
@@ -1816,17 +1830,21 @@ export async function openRuntime(
           defineTool({
             name,
             description:
-              (name === 'schedule_action'
-                ? 'Schedule explicitly requested work, such as checking open tasks every hour. The assistant runs a bounded read-only workspace check at each due time and reports to this same conversation. Put the instruction to execute in body, never the current results or a prefabricated report. Use reminder_create for a saved message. Recurring actions require at least 300 seconds.'
-                : 'Schedule delivery of a saved reminder message. For an ordinary reminder, write its message in body and omit exactBody. Set exactBody true ONLY when the user supplies the message in one fenced text block; the runtime copies it directly. Use schedule_action when the user asks the assistant to do work later.') +
-              ' Set kind to the JSON string "at" with at a UTC timestamp ending in Z, or "every" with seconds an integer interval. Do not embed extra quote characters in enum values or timestamps; do not supply both schedules. After schema feedback, fix the invalid field before retrying.',
+              name === 'schedule_action'
+                ? 'Schedule explicitly requested work, such as checking open tasks every hour. The assistant runs a bounded read-only workspace check at each due time and reports to this same conversation. Put the instruction to execute in body, never the current results or a prefabricated report. Use reminder_create for a saved message. Recurring actions require at least 300 seconds. Set kind to the JSON string "at" with at a UTC timestamp ending in Z, or "every" with seconds an integer interval. Do not embed extra quote characters in enum values or timestamps; do not supply both schedules. After schema feedback, fix the invalid field before retrying.'
+                : 'Send body. For an ordinary reminder, omit exactBody. Set it only to copy one fenced text block. Use at (UTC ending in Z), every (integer seconds), or calendar (local_time, optional days). Use schedule_action for work. On schema errors, fix the invalid field before retrying.',
             parameters: obj({
               title: str(),
               body: str(),
               ...(name === 'reminder_create' ? { exactBody: opt(bool()) } : {}),
-              kind: oneOf(['at', 'every']),
+              kind: oneOf(
+                name === 'reminder_create'
+                  ? ['at', 'every', 'calendar']
+                  : ['at', 'every'],
+              ),
               at: opt(str()),
               seconds: opt(int()),
+              ...calendar,
             }),
             replay: 'safe',
             execute: (args, api) =>
