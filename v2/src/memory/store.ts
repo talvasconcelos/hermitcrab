@@ -279,12 +279,13 @@ export class MemoryStore {
 
   findSourceRecord(category: Category, source: string, body: string) {
     const { ids, fingerprints } = this.suppression();
-    if (fingerprints.has(fingerprint(body))) return undefined;
+    const claim = fingerprint(body);
+    if (fingerprints.has(claim)) return undefined;
     return [...this.scan().values()].find(
       (fact) =>
         fact.category === category &&
         !ids.has(fact.id) &&
-        fact.body.trim() === body.trim() &&
+        fingerprint(fact.body) === claim &&
         sources(fact.raw).includes(source),
     )?.id;
   }

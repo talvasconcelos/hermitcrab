@@ -64,6 +64,51 @@ function ledger(store, rows) {
   return dir;
 }
 
+test('one normalized claim from a source stays one record while distinct claims stay separate', async (t) => {
+  const store = fixture(t);
+  const source = 'pi:fixture:alpha:conversation:entry';
+  const before = store.list('facts').length;
+  const tea = await store.create({
+    category: 'facts',
+    title: 'Morning tea',
+    body: 'I prefer Ceylon tea in the morning.',
+    source,
+  });
+  assert.equal('id' in tea, true, JSON.stringify(tea));
+  assert.equal(
+    store.findSourceRecord(
+      'facts',
+      source,
+      'i  prefer ceylon tea in the morning.',
+    ),
+    tea.id,
+  );
+  assert.equal(store.list('facts').length, before + 1);
+  assert.equal(
+    store.findSourceRecord(
+      'facts',
+      source,
+      'I prefer Assam tea in the morning.',
+    ),
+    undefined,
+  );
+  assert.equal(
+    store.findSourceRecord(
+      'facts',
+      'pi:fixture:alpha:conversation:other',
+      'I prefer Ceylon tea in the morning.',
+    ),
+    undefined,
+  );
+  await store.create({
+    category: 'facts',
+    title: 'Evening walk',
+    body: 'I walk the dog after dinner.',
+    source,
+  });
+  assert.equal(store.list('facts').length, before + 2);
+});
+
 test('more than 8192 consumed submissions progress across bounded restartable scans', async (t) => {
   const store = fixture(t);
   let runtime = await openRuntime(store, scriptedRef, clock);
