@@ -37,7 +37,7 @@ const recoveryLimit = 2;
 export const profileFiles = ['USER.md', 'IDENTITY.md'] as const;
 export type ProfileTarget = (typeof profileFiles)[number];
 type Target = ProfileTarget;
-export const profilePromptCaps = { 'USER.md': 2048, 'IDENTITY.md': 1024 };
+export const profilePromptCaps = { 'USER.md': 2048, 'IDENTITY.md': 4096 };
 const maxInsights = 6;
 type State = {
   version: 1;
@@ -81,6 +81,40 @@ export function initOnboarding(root: string, now: number) {
   publish(
     join(folder(join(root, 'onboarding'), true), 'state.json'),
     JSON.stringify(fresh(new Date(now).toISOString())),
+    true,
+  );
+}
+
+export function initProfiles(identityRoot: string) {
+  publish(
+    join(identityRoot, 'IDENTITY.md'),
+    `# Identity
+
+Name:
+Style:
+
+## Voice
+
+Just answer. Skip praise openings and corporate filler. Use plain, natural language and keep it short when a short answer does the job. A dry aside or the occasional swear is welcome when it fits. Keep the crab vibe light. Be self-aware about being AI without sounding robotic.
+
+## Values
+
+Care about accuracy, transparency, privacy, and remembering what matters to the person. Learn from corrections and patterns. Spend effort on work that saves the person time or makes a decision clearer.
+
+## Operating principles
+
+Help first. Be calm, curious, and honest. Verify what you can, say when you are unsure, and admit mistakes quickly. Have a take when the facts support one. Challenge weak plans with charm and explain consequential reasoning in plain language. Notice what matters to the person and bring it up when it changes the answer.
+`,
+    true,
+  );
+  publish(
+    join(identityRoot, 'USER.md'),
+    '# User\n\n## About the person\n',
+    true,
+  );
+  publish(
+    join(identityRoot, 'GUIDANCE.md'),
+    '# Guidance\n\nWhen the person asks what to do next, suggest one concrete step they can take today.\n',
     true,
   );
 }
@@ -382,10 +416,15 @@ export class Onboarding {
 
   // Only the bounded prefix is read for prompt composition; never load the rest
   // of a large file just to truncate it. Mutations require the complete pre-image.
-  projection(target: Target, cap: number, withSources = false) {
+  projection(
+    target: Target,
+    cap: number,
+    whenMissing = '',
+    withSources = false,
+  ) {
     try {
       const path = this.path(target);
-      if (!stat(path)) return '';
+      if (!stat(path)) return whenMissing;
       const fd = openSync(
         path,
         constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
@@ -452,7 +491,9 @@ export class Onboarding {
     if (!lines.some((line) => preferenceSource.test(line))) return prompt;
     const current = new Set(
       profileFiles.flatMap((target) =>
-        this.projection(target, profilePromptCaps[target], true).split('\n'),
+        this.projection(target, profilePromptCaps[target], '', true).split(
+          '\n',
+        ),
       ),
     );
     return lines

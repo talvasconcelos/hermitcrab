@@ -145,7 +145,7 @@ test('URL ingestion keeps provenance, deduplicates and updates changed text', as
 
 for (const identity of ['alpha', 'beta'])
   for (const scenario of ['original request', 'catalog miss', 'quoted topic'])
-    test(`research discovery: ${identity}, ${scenario}`, async (t) => {
+    test(`research search: ${identity}, ${scenario}`, async (t) => {
       const root = fixture(t);
       const ws = new Workspace(root, identity);
       const denied = scenario === 'quoted topic';
@@ -218,44 +218,35 @@ for (const identity of ['alpha', 'beta'])
         assert.match(guide, /distinct validation modes/);
         assert.match(guide, /Cite only inspected evidence/);
         assert.doesNotMatch(guide, /custody, exit steps|timelocks and expiry/);
-        const discovery =
-          /call tool_search with (\{"query":"web_search","limit":1\})/u.exec(
-            guide,
-          );
-        assert.ok(discovery, 'the research discovery recipe reaches the model');
         const offered = payload.tools.map(({ function: tool }) => tool.name);
         const last = payload.messages.at(-1);
         let call;
         if (calls.length === 0) {
           assert.deepEqual(offered, [
-            'assistant_name',
-            'profile_manage',
-            'whats_left',
-            'memory_inspect',
             'memory_recall',
             'session_search',
             'remember',
-            'list_items',
-            'reminder_list',
+            'memory_save',
+            'memory_correct',
+            'list_add',
+            'web_search',
+            'reminder_create',
+            'bash',
             'tool_search',
           ]);
-          call = [
-            'tool_search',
+          // web_search is core, so the research call needs no discovery; the
+          // catalog-miss scenario still proves a miss is not evidence.
+          call =
             scenario === 'catalog miss'
-              ? { query: 'arkade', limit: 1 }
-              : JSON.parse(discovery[1]),
-          ];
+              ? ['tool_search', { query: 'arkade', limit: 1 }]
+              : ['web_search', { query: 'arkade' }];
         } else if (
           last.role === 'tool' &&
           last.content === 'No matching tools found.'
         ) {
           assert.equal(scenario, 'catalog miss');
-          assert.ok(!offered.includes('web_search'));
-          sawMiss = true;
-          call = ['tool_search', JSON.parse(discovery[1])];
-        } else if (calls.at(-1)[0] === 'tool_search') {
-          assert.match(last.content, /web_search/);
           assert.ok(offered.includes('web_search'));
+          sawMiss = true;
           call = ['web_search', { query: 'arkade' }];
         } else {
           webResult = last.content;

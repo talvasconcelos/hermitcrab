@@ -57,6 +57,28 @@ const env = {
   NODE_OPTIONS: '',
   HC_TEST_NETWORK: 'deny',
 };
+// Everyday commands print human text; --json keeps the exact data for tests.
+const dataCommand = (args) =>
+  [
+    'list',
+    'show',
+    'recall',
+    'whats-left',
+    'journal',
+    'session',
+    'store',
+    'reminder',
+    'save',
+    'correct',
+    'undo',
+    'forget',
+    'restore',
+    'ingest',
+    'tick',
+  ].includes(args[0] ?? '') ||
+  (args[0] === 'status' && args.length > 1);
+const scripting = (args) => (dataCommand(args) ? [...args, '--json'] : args);
+
 const run = (
   root,
   identity,
@@ -72,7 +94,7 @@ const run = (
       root,
       '--identity',
       identity,
-      ...args,
+      ...scripting(args),
     ],
     { encoding: 'utf8', timeout: 10000, env: { ...env, ...overrides } },
   );
@@ -661,6 +683,20 @@ test('reused task arguments and divergent verified bytes fail closed', async (t)
   );
 });
 
+// The first request carries the everyday loop; everything else is discoverable.
+const core = [
+  'bash',
+  'list_add',
+  'memory_correct',
+  'memory_recall',
+  'memory_save',
+  'remember',
+  'reminder_create',
+  'session_search',
+  'tool_search',
+  'web_search',
+];
+
 const ollamaModel =
   'hf.co/NotCherry/Qwen3.5-0.8B-weight-space-programming-GGUF:Q4_K_M';
 
@@ -687,32 +723,7 @@ test('Ollama inspect/correct uses only loopback with hosted consent disabled; re
     );
     assert.deepEqual(
       request.tools.map((tool) => tool.function.name).sort(),
-      requests.length === 1
-        ? [
-            'assistant_name',
-            'list_items',
-            'memory_inspect',
-            'memory_recall',
-            'profile_manage',
-            'remember',
-            'reminder_list',
-            'session_search',
-            'tool_search',
-            'whats_left',
-          ]
-        : [
-            'assistant_name',
-            'list_items',
-            'memory_correct',
-            'memory_inspect',
-            'memory_recall',
-            'profile_manage',
-            'remember',
-            'reminder_list',
-            'session_search',
-            'tool_search',
-            'whats_left',
-          ],
+      requests.length === 1 ? core : [...core, 'memory_inspect'].sort(),
     );
     const last = request.messages.at(-1);
     const inspected =
@@ -723,7 +734,7 @@ test('Ollama inspect/correct uses only loopback with hosted consent disabled; re
       requests.length === 1
         ? {
             name: 'tool_search',
-            arguments: { query: 'memory_correct', limit: 1 },
+            arguments: { query: 'memory_inspect', limit: 1 },
           }
         : requests.length === 2
           ? { name: 'memory_inspect', arguments: { id } }

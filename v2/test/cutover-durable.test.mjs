@@ -135,8 +135,6 @@ test('unanswered replay pages its own correction and excludes a later request co
   const ws = fixture(t);
   const path = join(ws.root, 'workspace.json');
   const config = JSON.parse(readFileSync(path));
-  config.interactiveMaxTurns = 2;
-  writeFileSync(path, JSON.stringify(config));
   const store = new MemoryStore(ws);
   const runtime = await openRuntime(store, model, clock);
   t.after(() => runtime.close());
@@ -148,6 +146,10 @@ test('unanswered replay pages its own correction and excludes a later request co
         arguments: { id: fact, revision: store.show(fact).revision, body },
       },
     });
+  // One turn is enough for the core memory_correct call, not for answering it,
+  // so this request still ends on the turn limit.
+  config.interactiveMaxTurns = 1;
+  writeFileSync(path, JSON.stringify(config));
   const a = await runtime.turn(
     { request: 'request-a', prompt: prompt('A corrected evidence.\n') },
     async (_, conv) => {
@@ -161,6 +163,8 @@ test('unanswered replay pages its own correction and excludes a later request co
   assert.notEqual(store.show(fact).revision, before.revision);
   assert.equal(a.corrections.length, 1);
   const aOutput = a.corrections;
+  config.interactiveMaxTurns = 2;
+  writeFileSync(path, JSON.stringify(config));
   const b = await runtime.turn({
     request: 'request-b',
     prompt: prompt('B corrected evidence.\n'),

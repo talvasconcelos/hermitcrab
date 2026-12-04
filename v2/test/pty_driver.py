@@ -13,25 +13,46 @@ import time
 
 def main() -> int:
     node, cli, workspace, identity, paste = sys.argv[1:6]
+    bare = sys.argv[5] == 'bare'
     pid, fd = pty.fork()
     if pid == 0:
         termios.tcsetwinsize(0, (24, 80))
         os.execv(
             node,
-            [node, cli, "--workspace", workspace, "--identity", identity, "chat"],
+            [node, cli, "--workspace", workspace, "--identity", identity]
+            + ([] if bare else ["chat"]),
         )
-    if sys.argv[6:] == ['cancel']:
-        def wait_for(marker: str) -> None:
-            seen = bytearray()
-            deadline = time.monotonic() + 6
-            while marker.encode() not in seen and time.monotonic() < deadline:
-                if select.select([fd], [], [], 0.2)[0]:
-                    chunk = os.read(fd, 65536)
-                    seen.extend(chunk)
-                    sys.stdout.buffer.write(chunk)
-            if marker.encode() not in seen:
-                raise RuntimeError(f"Missing terminal marker: {marker}")
 
+    def wait_for(marker: str) -> None:
+        seen = bytearray()
+        deadline = time.monotonic() + 15
+        while marker.encode() not in seen and time.monotonic() < deadline:
+            if select.select([fd], [], [], 0.2)[0]:
+                chunk = os.read(fd, 65536)
+                seen.extend(chunk)
+                sys.stdout.buffer.write(chunk)
+        if marker.encode() not in seen:
+            raise RuntimeError(f"Missing terminal marker: {marker}")
+
+    if bare:
+        # A fresh home: answer setup, then the same command talks.
+        url, message = sys.argv[6], sys.argv[7]
+        os.write(fd, b"1\r")
+        wait_for("Local server address")
+        os.write(fd, url.encode() + b"\r")
+        wait_for("yes/no")
+        os.write(fd, b"yes\r")
+        wait_for("Choose an installed local model")
+        os.write(fd, b"1\r")
+        wait_for("/help")
+        os.write(fd, message.encode() + b"\r")
+        wait_for("PTY_SETUP_REPLY")
+        os.write(fd, b"/exit\r")
+        wait_for("\x1b[?1049l")
+        _, status = os.waitpid(pid, 0)
+        return os.waitstatus_to_exitcode(status)
+
+    if sys.argv[6:] == ['cancel']:
         wait_for('/help')
         os.write(fd, paste.encode() + b'\r')
         wait_for('Working')

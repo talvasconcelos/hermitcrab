@@ -25,6 +25,28 @@ const second = 'Build logs stay on the team drive.';
 const forgotten = 'FORGOTTEN_CANARY: the old release phrase.';
 const sourceFile = fileURLToPath(new URL('./fixture', import.meta.url));
 const self = fileURLToPath(import.meta.url);
+// Everyday commands print human text; --json keeps the exact data for tests.
+const dataCommand = (args) =>
+  [
+    'list',
+    'show',
+    'recall',
+    'whats-left',
+    'journal',
+    'session',
+    'store',
+    'reminder',
+    'save',
+    'correct',
+    'undo',
+    'forget',
+    'restore',
+    'ingest',
+    'tick',
+  ].includes(args[0] ?? '') ||
+  (args[0] === 'status' && args.length > 1);
+const scripting = (args) => (dataCommand(args) ? [...args, '--json'] : args);
+
 const run = (
   root,
   args,
@@ -40,7 +62,7 @@ const run = (
       root,
       '--identity',
       identity,
-      ...args,
+      ...scripting(args),
     ],
     {
       encoding: 'utf8',

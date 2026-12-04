@@ -42,6 +42,28 @@ const identity = (root, slug = 'alpha') => join(root, 'identities', slug);
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 // Ordinary commands run the built CLI. Only a mocked chat turn needs this file as
 // the child, so a mis-set argument can never re-enter the test blocks below.
+// Everyday commands print human text; --json keeps the exact data for tests.
+const dataCommand = (args) =>
+  [
+    'list',
+    'show',
+    'recall',
+    'whats-left',
+    'journal',
+    'session',
+    'store',
+    'reminder',
+    'save',
+    'correct',
+    'undo',
+    'forget',
+    'restore',
+    'ingest',
+    'tick',
+  ].includes(args[0] ?? '') ||
+  (args[0] === 'status' && args.length > 1);
+const scripting = (args) => (dataCommand(args) ? [...args, '--json'] : args);
+
 const run = (root, slug, args, options = {}) =>
   spawnSync(
     process.execPath,
@@ -52,7 +74,7 @@ const run = (root, slug, args, options = {}) =>
       root,
       '--identity',
       slug,
-      ...args,
+      ...scripting(args),
     ],
     { encoding: 'utf8', timeout: 20_000, env: { ...env, ...options.env } },
   );
@@ -750,15 +772,15 @@ if (process.argv[2] === '--m5-child') {
     assert.deepEqual(
       requests[0].tools.map((tool) => tool.function.name),
       [
-        'assistant_name',
-        'profile_manage',
-        'whats_left',
-        'memory_inspect',
         'memory_recall',
         'session_search',
         'remember',
-        'list_items',
-        'reminder_list',
+        'memory_save',
+        'memory_correct',
+        'list_add',
+        'web_search',
+        'reminder_create',
+        'bash',
         'tool_search',
       ],
     );
