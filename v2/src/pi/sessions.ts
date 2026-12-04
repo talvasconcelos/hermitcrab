@@ -3,9 +3,12 @@ import {
   AssistantEntry,
   ResetEntry,
   UserEntry,
+  defineEntry,
+  type EntryRecord,
   type Conversation,
   type ConversationId,
   type Cursor,
+  type EntryId,
   type Harness,
   type Page,
   type SubmissionId,
@@ -19,6 +22,29 @@ import {
   uuid,
   type Workspace,
 } from '../workspace.js';
+
+// Native input metadata keeps authorization with the file, including after restart.
+export const InboundFileEntry = defineEntry<{
+  destination: string;
+  provider: string;
+  modelId: string;
+  request?: string;
+}>('hermitcrab.inbound-file');
+export async function inboundFileScope(
+  scan: (cursor?: Cursor) => Promise<Page<EntryRecord, Cursor>>,
+) {
+  let cursor: Cursor | undefined;
+  let scanned = 0;
+  do {
+    const page = await scan(cursor);
+    for (const entry of page.items) {
+      if (InboundFileEntry.is(entry)) return entry;
+      if (++scanned > 100_000)
+        refuse('file scope exceeds raw entry scan limit');
+    }
+    cursor = page.next;
+  } while (cursor);
+}
 
 export const historyFile = 'history.json';
 export const historyBytes = 8 * 1024 * 1024;
@@ -142,12 +168,27 @@ export async function latestReset(conversation: Conversation) {
   return 0;
 }
 
-export async function histories(ws: Workspace, harness?: Harness) {
+export async function histories(
+  ws: Workspace,
+  harness?: Harness,
+  target?: ReturnType<typeof parseRef>,
+) {
   ws.authorize();
-  const raw = boundedBytes(join(ws.state, historyFile), historyBytes);
+  if (target && target.identity !== ws.identity) refuse('session not found');
+  const live = target?.origin === ws.binding.workspace;
+  const raw = live
+    ? undefined
+    : boundedBytes(join(ws.state, historyFile), historyBytes);
   const archived = raw ? decodeHistory(raw, ws.identity) : [];
   const all = new Map(
-    archived.map((row) => [row.ref, { ...row, live: false }]),
+    archived
+      .filter(
+        (row) =>
+          !target ||
+          row.ref ===
+            `${target.origin}:${target.identity}:${target.conversation}`,
+      )
+      .map((row) => [row.ref, { ...row, live: false }]),
   );
   if (!harness) return [...all.values()];
   let scanned = 0;
@@ -156,24 +197,58 @@ export async function histories(ws: Workspace, harness?: Harness) {
     0,
   );
   let totalBytes = raw?.length ?? 0;
-  for await (const row of pages((cursor) =>
-    harness.commit((tx) => tx.scanConversations({}, 100, cursor), ctx),
-  )) {
+  const conversations = async function* () {
+    if (target) {
+      if (!live) return;
+      const conv = await harness.conversation(target.conversation, ctx);
+      const row = await conv?.commit(
+        (tx) => tx.conversation(target.conversation),
+        ctx,
+      );
+      if (row) yield row;
+    } else {
+      yield* pages((cursor) =>
+        harness.commit((tx) => tx.scanConversations({}, 100, cursor), ctx),
+      );
+    }
+  };
+  for await (const row of conversations()) {
     // Task-owned assistant work is not part of the owner transcript.
     if (row.owner) continue;
     if (row.parent) refuse('unsupported Pi conversation fork');
     const conv = await harness.conversation(row.id, ctx);
     if (!conv) refuse('session disappeared during read');
+    // Keep earlier text and saved-memory evidence readable, but never project
+    // the file or later paraphrases into another model's context or an archive.
+    const file = await inboundFileScope((cursor) =>
+      conv.entries({ order: 'ascending' }, 64, cursor, ctx),
+    );
+    if (file && target?.entry !== undefined && Number(target.entry) >= file.id)
+      continue;
     const ref = scopeOf(ws) + row.id;
     if (!all.has(ref) && all.size >= maxSessions)
       refuse('session view exceeds size limit');
     projected -= all.get(ref)?.entries.length ?? 0;
     const entries: History['entries'] = [];
     for await (const entry of pages((cursor) =>
-      conv.entries({ order: 'ascending' }, 100, cursor, ctx),
+      conv.entries(
+        {
+          order: 'ascending',
+          ...(target?.entry !== undefined
+            ? {
+                minEntryId: target.entry as EntryId,
+                maxEntryId: target.entry as EntryId,
+              }
+            : {}),
+        },
+        100,
+        cursor,
+        ctx,
+      ),
     )) {
       if (++scanned > maxScannedEntries)
         refuse('session view exceeds raw entry scan limit');
+      if (file && entry.id >= file.id) break;
       const kind = UserEntry.is(entry)
         ? 'user'
         : AssistantEntry.is(entry)
@@ -202,6 +277,7 @@ export async function histories(ws: Workspace, harness?: Harness) {
         refuse('session view exceeds size limit');
       entries.push(item);
     }
+    if (file && !entries.length) continue;
     all.set(ref, { ref, live: true, entries });
   }
   return [...all.values()];
@@ -276,7 +352,12 @@ export async function sessionView(
   }
   if (action === 'search' && (!arg?.trim() || arg.length > maxSearchQuery))
     refuse('invalid session search query');
-  const rows = await histories(ws, harness);
+  const target =
+    action === 'show' || action === 'export' ? parseRef(arg!) : undefined;
+  if (target && target.identity !== ws.identity) refuse('session not found');
+  if (action === 'export' && target?.entry !== undefined)
+    refuse('session export requires a conversation reference');
+  const rows = await histories(ws, harness, target);
   if (action === 'list')
     return rows.map(({ ref, live, entries }) => ({
       ref,

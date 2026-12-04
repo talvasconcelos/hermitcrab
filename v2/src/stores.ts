@@ -10,14 +10,18 @@ import { join } from 'node:path';
 import { parseDocument } from 'yaml';
 import {
   allocate,
+  collectionOf,
   compose,
+  defaultCollection,
   key,
+  knowledgeCollections,
   metaOf,
   record,
   scan,
   sources,
   stores,
   statusOf,
+  type KnowledgeCollection,
   type StoreName,
 } from './records.js';
 import { allow } from './policy.js';
@@ -214,22 +218,41 @@ export class RecordStore {
   constructor(
     readonly ws: Workspace,
     readonly name: StoreName,
+    private readonly now = () => new Date(),
   ) {}
 
-  private dir(create = false) {
+  private dir(create = false, collection?: KnowledgeCollection) {
     storeName(this.name);
     this.ws.authorize();
-    const path = join(this.ws.identityRoot, this.name);
-    return create ? folder(path, true) : path;
+    const base = join(this.ws.identityRoot, this.name);
+    if (!collection) return create ? folder(base, true) : base;
+    const path = join(base, collection);
+    if (!create) return path;
+    folder(base, true);
+    return folder(path, true);
   }
   private scan() {
     const byId = new Map<string, Item>();
-    for (const { record: item, path, name } of scan(this.dir())) {
+    // Only knowledge descends into its collection folders; every other store stays
+    // flat, so a stray subfolder cannot hide a record or resurrect a retired one.
+    for (const { record: item, path, name } of scan(
+      this.dir(),
+      this.name === 'knowledge' ? 1 : 0,
+    )) {
       if (byId.has(item.id))
         refuse('ambiguous record ID; inspect the identity files');
       byId.set(item.id, { ...item, path, name });
     }
     return byId;
+  }
+  // The frontmatter field wins; a hand-filed document keeps its folder, so moving a
+  // file between collections by hand is enough to reclassify it.
+  private collection(item: Item): KnowledgeCollection {
+    return (
+      item.collection ??
+      collectionOf(item.name.split('/')[0]) ??
+      defaultCollection
+    );
   }
   private item(id: string) {
     if (!uuid.test(id)) refuse('invalid record ID');
@@ -341,7 +364,15 @@ export class RecordStore {
     return [...this.scan().values()]
       .map((item) => {
         const { id, title, revision } = item;
-        const row = { id, title, revision, status: statusOf(item) };
+        const row = {
+          id,
+          title,
+          revision,
+          status: statusOf(item),
+          ...(this.name === 'knowledge'
+            ? { collection: this.collection(item) }
+            : {}),
+        };
         if (this.name === 'people') {
           const contact = contactOf(item);
           const status = contact.status ?? 'active';
@@ -391,6 +422,9 @@ export class RecordStore {
       revision,
       frontmatter,
       body,
+      ...(this.name === 'knowledge'
+        ? { collection: this.collection(item) }
+        : {}),
       ...(contact
         ? {
             ...contact,
@@ -405,6 +439,7 @@ export class RecordStore {
     title: string;
     body: string;
     source: string;
+    collection?: string;
     contact?: ContactFields;
   }) {
     const title = input.title.trim();
@@ -418,6 +453,17 @@ export class RecordStore {
       refuse('invalid record body');
     if (!input.source.trim() || input.source.length > 500)
       refuse('invalid record provenance');
+    let collection: KnowledgeCollection | undefined;
+    if (this.name === 'knowledge') {
+      collection =
+        input.collection === undefined
+          ? defaultCollection
+          : collectionOf(input.collection);
+      if (!collection)
+        refuse(
+          `invalid knowledge collection; use ${knowledgeCollections.join(', ')}`,
+        );
+    }
     const existing = [...this.scan().values()].filter(
       (item) =>
         item.title === title &&
@@ -438,6 +484,8 @@ export class RecordStore {
         id: randomUUID(),
         title,
         type: this.name,
+        ...(collection ? { collection } : {}),
+        journal: this.now().toISOString().slice(0, 10),
         provenance: [input.source],
       },
       input.body,
@@ -446,11 +494,12 @@ export class RecordStore {
       this.name === 'people' && input.contact
         ? contactRecord(record(draft), input.body, input.contact)
         : draft;
-    publish(allocate(this.dir(true), title), raw, true);
+    publish(allocate(this.dir(true, collection), title), raw, true);
     return {
       status: 'created',
       id: record(raw).id,
       store: this.name,
+      ...(collection ? { collection } : {}),
       revision: sha(raw),
     };
   }

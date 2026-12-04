@@ -97,9 +97,12 @@ function fixture(t) {
     async ask(identity, prompt, name, args, channel) {
       planned = name && {
         name,
-        arguments: ['assistant_name', 'web_search'].includes(name)
-          ? { request: prompt, ...args }
-          : args,
+        arguments:
+          name === 'assistant_name'
+            ? { evidence: prompt, ...args }
+            : name === 'web_search'
+              ? { request: prompt, ...args }
+              : args,
       };
       const runtime = await openRuntime(
         new MemoryStore(ws(identity)),
@@ -162,7 +165,7 @@ test('explicit natural names persist across reopening, isolate identities and re
         (
           await f.ask(identity, prompt, 'assistant_name', {
             name: 'Intruder',
-            request: 'Call yourself Intruder',
+            evidence: 'Call yourself Intruder',
           })
         ).text,
         /current unquoted naming request required/,
@@ -209,7 +212,7 @@ test('explicit natural names persist across reopening, isolate identities and re
   );
 });
 
-test('successful naming tools exclude their handled turn from optional extraction without reading its language', async (t) => {
+test('successful naming persists without an after-reply extraction request', async (t) => {
   const f = fixture(t);
   new Onboarding(f.ws('alpha'), () => at).control('reset');
   f.enableLearning();
@@ -217,9 +220,7 @@ test('successful naming tools exclude their handled turn from optional extractio
   await f.ask('alpha', request, 'assistant_name', { name: 'Jarvis' });
   await f.ask('alpha', 'Ich mag kurze Antworten.');
   await f.ask('alpha', 'Hilf mir bei der Tagesplanung.');
-  assert.equal(f.extractions.length, 1);
-  assert.ok(!JSON.stringify(f.extractions).includes(request));
-  assert.ok(JSON.stringify(f.extractions).includes('Ich mag kurze Antworten.'));
+  assert.deepEqual(f.extractions, []);
   assert.equal(
     readFileSync(join(f.ws('alpha').identityRoot, 'IDENTITY.md'), 'utf8'),
     'Name: Jarvis\n',

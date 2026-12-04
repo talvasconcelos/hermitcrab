@@ -22,6 +22,7 @@ import { ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable';
 import { npubEncode } from 'nostr-tools/nip19';
 import { MemoryStore } from '../dist/memory/store.js';
 import { instructions } from '../dist/pi/guidance.js';
+import { initOnboarding, Onboarding } from '../dist/onboarding.js';
 import { openRuntime } from '../dist/pi/runtime.js';
 import { RecordStore } from '../dist/stores.js';
 import { Workspace } from '../dist/workspace.js';
@@ -219,7 +220,7 @@ test('the prompt carries bounded relevant memory and the behavioral baseline', (
   assert.match(prompt, /Pay the plumber/);
   assert.match(prompt, /Monday/);
   assert.match(prompt, /Shopping/);
-  assert.match(prompt, /Never ask the user to name you/);
+  assert.match(prompt, /never ask the user to name you/i);
   assert.match(prompt, /Help first/);
   assert.match(prompt, /Do not expose tool deliberation/);
   assert.match(
@@ -501,7 +502,18 @@ test('fresh gateway chat discovers one task tool and retains it on restart', asy
   assert.equal(requests.length, 1);
   assert.deepEqual(
     requests[0].tools.map(({ function: tool }) => tool.name),
-    ['assistant_name', 'tool_search'],
+    [
+      'assistant_name',
+      'profile_manage',
+      'whats_left',
+      'memory_inspect',
+      'memory_recall',
+      'session_search',
+      'remember',
+      'list_items',
+      'reminder_list',
+      'tool_search',
+    ],
   );
   assert.ok(
     JSON.stringify(requests[0].messages).includes(
@@ -520,7 +532,19 @@ test('fresh gateway chat discovers one task tool and retains it on restart', asy
   assert.equal(requests.length, 4);
   assert.deepEqual(
     requests[2].tools.map(({ function: tool }) => tool.name).sort(),
-    ['assistant_name', 'memory_save', 'tool_search'],
+    [
+      'assistant_name',
+      'list_items',
+      'memory_inspect',
+      'memory_recall',
+      'memory_save',
+      'profile_manage',
+      'remember',
+      'reminder_list',
+      'session_search',
+      'tool_search',
+      'whats_left',
+    ],
   );
   assert.equal(store.list('tasks').length, 1);
   mode = 'resume';
@@ -530,7 +554,19 @@ test('fresh gateway chat discovers one task tool and retains it on restart', asy
       .at(-1)
       .tools.map(({ function: tool }) => tool.name)
       .sort(),
-    ['assistant_name', 'memory_save', 'tool_search'],
+    [
+      'assistant_name',
+      'list_items',
+      'memory_inspect',
+      'memory_recall',
+      'memory_save',
+      'profile_manage',
+      'remember',
+      'reminder_list',
+      'session_search',
+      'tool_search',
+      'whats_left',
+    ],
   );
   assert.equal(store.list('tasks').length, 1);
 });
@@ -1133,4 +1169,36 @@ test('memory_save tool accepts due and priority and returns honest per-item stat
   assert.match(text, /Renew the passport/);
   assert.match(text, /Garden/);
   assert.match(text, /order seeds/);
+});
+
+test('first contact greets warmly, a name is the user’s to give, and the greeting never repeats', async (t) => {
+  const root = fixture(t);
+  const ws = new Workspace(root, 'alpha');
+  const clock = () => Date.parse('2026-12-02T09:00:00Z');
+  initOnboarding(join(ws.system, ws.identity), clock());
+  const store = new MemoryStore(ws);
+  const read = (previous) =>
+    Object.values(instructions(ws, clock, '1', store, 'hello', previous)).join(
+      '\n\n',
+    );
+  const first = read(undefined);
+  assert.match(first, /first thing they have said to you/);
+  assert.match(first, /meeting your person/);
+  assert.match(first, /Never argue about identity/);
+  assert.match(first, /A name they give you is a standing fact/);
+  assert.match(first, /never ask the user to name you/i);
+  assert.match(first, /greet someone you are glad to hear from/i);
+  assert.match(first, /Help first/);
+  assert.match(first, /Warmth is engagement/);
+  await new Onboarding(ws, clock).settle(
+    '1',
+    1,
+    async () => assert.fail('unexpected extraction'),
+    async () => true,
+    async () => assert.fail('unexpected model call'),
+    () => true,
+  );
+  const later = read(undefined);
+  assert.doesNotMatch(later, /first thing they have said to you/);
+  assert.match(later, /Never argue about identity/);
 });
