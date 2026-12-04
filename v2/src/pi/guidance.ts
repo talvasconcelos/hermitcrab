@@ -9,7 +9,12 @@ import {
   type Workspace,
 } from '../workspace.js';
 
-import { clipLines, identityLabels, Onboarding } from '../onboarding.js';
+import {
+  clipLines,
+  identityLabels,
+  Onboarding,
+  profilePromptCaps,
+} from '../onboarding.js';
 import type { MemoryStore } from '../memory/store.js';
 import { promptContext } from '../overview.js';
 
@@ -54,8 +59,16 @@ export function instructions(
   }
   const header = `Time: ${now.toISOString()} (${zone}, local ${local})\nIdentity: ${ws.identity}\nAllowed root: ${ws.binding.root}`;
   const onboarding = new Onboarding(ws, clock);
-  const user = onboarding.projection('USER.md', 2048);
-  const identity = onboarding.projection('IDENTITY.md', 1024);
+  const user = onboarding.projection(
+    'USER.md',
+    profilePromptCaps['USER.md'],
+    true,
+  );
+  const identity = onboarding.projection(
+    'IDENTITY.md',
+    profilePromptCaps['IDENTITY.md'],
+    true,
+  );
   const { name, style } = identityLabels(identity);
   // The assistant's own name and voice are its identity, not foreign data to weigh.
   // Only the user-shaped bullets stay untrusted.

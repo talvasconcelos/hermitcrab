@@ -10,6 +10,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { MemoryStore } from './memory/store.js';
+import { directUserText } from './pi/provenance.js';
 import { record, withSource } from './records.js';
 import { allow } from './policy.js';
 import {
@@ -34,7 +35,10 @@ const maxSessions = 30;
 // Keep validating legacy counters in existing onboarding state.
 const recoveryLimit = 2;
 export const profileFiles = ['USER.md', 'IDENTITY.md'] as const;
-type Target = (typeof profileFiles)[number];
+export type ProfileTarget = (typeof profileFiles)[number];
+type Target = ProfileTarget;
+export const profilePromptCaps = { 'USER.md': 2048, 'IDENTITY.md': 1024 };
+const maxInsights = 6;
 type State = {
   version: 1;
   status: 'active' | 'paused' | 'completed';
@@ -378,7 +382,7 @@ export class Onboarding {
 
   // Only the bounded prefix is read for prompt composition; never load the rest
   // of a large file just to truncate it. Mutations require the complete pre-image.
-  projection(target: Target, cap: number) {
+  projection(target: Target, cap: number, withSources = false) {
     try {
       const path = this.path(target);
       if (!stat(path)) return '';
@@ -433,7 +437,7 @@ export class Onboarding {
           if (!printable(line) || Object.hasOwn(removed, this.id(target, line)))
             return [];
           const visible = this.visibleLine(line);
-          return visible === undefined ? [] : [visible];
+          return visible === undefined ? [] : [withSources ? line : visible];
         })
         .join('\n')
         .trim();
@@ -441,6 +445,20 @@ export class Onboarding {
       this.safeAudit('failed', 'profile read refused', target);
       return '';
     }
+  }
+
+  filterPrompt(prompt: string) {
+    const lines = prompt.split('\n');
+    if (!lines.some((line) => preferenceSource.test(line))) return prompt;
+    const current = new Set(
+      profileFiles.flatMap((target) =>
+        this.projection(target, profilePromptCaps[target], true).split('\n'),
+      ),
+    );
+    return lines
+      .filter((line) => !preferenceSource.test(line) || current.has(line))
+      .map(displayLine)
+      .join('\n');
   }
 
   private id(target: Target, line: string) {
@@ -611,6 +629,77 @@ export class Onboarding {
     return { name: n, style: retainedStyle };
   }
 
+  promote(
+    target: Target,
+    store: MemoryStore,
+    id: string,
+    source: string,
+    body: string,
+  ) {
+    if (store.ws !== this.ws) refuse('profile source is outside this identity');
+    const fact = store.show(id);
+    if (
+      fact.category !== 'facts' ||
+      bullet(fact.body) !== bullet(body) ||
+      !source.startsWith(
+        `pi:${this.ws.binding.workspace}:${this.ws.identity}:`,
+      ) ||
+      !store.provenance(id).includes(source) ||
+      !store.backgroundFilter().allows(body, source)
+    )
+      refuse('profile source is unavailable');
+    const entry = bullet(body);
+    if (!entry || !printable(body) || body.includes('<!--'))
+      refuse('invalid profile preference');
+    if (Object.hasOwn(this.removed(target), this.id(target, entry))) return;
+    const dir = this.dir(true)!;
+    if (stat(join(dir, `${target}.unresolved`)))
+      refuse('profile change requires owner review');
+    const { raw, text } = this.read(target);
+    if (!raw) refuse('profile file is unavailable');
+    const { lines, start, bullets } = managed(text);
+    if (lines.some((line) => key(displayLine(line)) === key(entry))) return;
+    if (bullets.length >= maxInsights) refuse('profile limit reached');
+    if (
+      (start !== -1 &&
+        (lines.lastIndexOf(section) !== start ||
+          !directUserText(text).split('\n').includes(section))) ||
+      !directUserText(text + '\n<!-- profile boundary -->').endsWith(
+        '<!-- profile boundary -->',
+      ) ||
+      text.lastIndexOf('<!--') > text.lastIndexOf('-->')
+    )
+      refuse('profile section requires manual review');
+    const tagged = `${entry} <!-- memory:${id} -->`;
+    const eol = text.includes('\r\n') ? '\r\n' : '\n';
+    const gap = text && !text.endsWith('\n') ? eol : '';
+    let next = text + gap + eol + section + eol + tagged + eol;
+    if (start !== -1) {
+      // Check that profile controls can also edit the existing section.
+      replaceManaged(text, bullets);
+      const rawLines = text.match(/[^\n]*\n|[^\n]+$/gu) ?? [];
+      const before = rawLines.slice(0, start + 1).join('');
+      next =
+        before +
+        (before.endsWith('\n') ? '' : eol) +
+        tagged +
+        eol +
+        text.slice(before.length);
+    }
+    if (Buffer.byteLength(next) > profilePromptCaps[target])
+      refuse('profile prompt limit reached');
+    const seen = join(folder(join(dir, 'promotions'), true), sha(key(entry)));
+    if (stat(seen)) return;
+    this.audit('proposed', 'daily sourced preference', target, entry);
+    // Reserve the claim before publishing so owner removal cannot be replayed.
+    // shortcut: interruption before publish leaves the preference in memory only.
+    publish(seen, id, true);
+    if (sha(this.read(target).raw ?? '') !== sha(raw))
+      refuse('profile changed during promotion');
+    publish(this.path(target), next);
+    this.audit('promoted', 'daily sourced preference', target, entry);
+  }
+
   async profile(args: {
     target: string;
     action: string;
@@ -620,7 +709,8 @@ export class Onboarding {
     source?: string;
   }) {
     const target = targetOf(args.target);
-    await this.recover(target);
+    const review = args.action === 'review';
+    if (!review) await this.recover(target);
     const { raw, text } = this.read(target);
     const removed = this.removed(target);
     const revision = sha(JSON.stringify([sha(raw ?? ''), removed]));
@@ -637,16 +727,27 @@ export class Onboarding {
       .filter(
         ({ id, bullet }) => bullet !== undefined && !Object.hasOwn(removed, id),
       );
-    if (args.action === 'inspect')
+    if (review || args.action === 'inspect') {
+      const store = review && new MemoryStore(this.ws);
       return {
         target,
         revision,
-        items: visible.map(({ id, bullet }) => ({ id, bullet })),
+        items: visible.map(({ id, bullet, line }) => {
+          const memory = review && preferenceSource.exec(line)?.[1];
+          return {
+            id,
+            bullet,
+            ...(memory && store
+              ? { source: { id: memory, refs: store.provenance(memory) } }
+              : {}),
+          };
+        }),
         ...(target === 'IDENTITY.md' ? identityLabels(text) : {}),
         forgotten: Object.entries(removed)
           .filter(([, row]) => row.status === 'forgotten')
           .map(([id]) => id),
       };
+    }
     if (!args.revision)
       refuse('missing profile revision; inspect this target first');
     if (args.revision !== revision)
@@ -752,7 +853,7 @@ export class Onboarding {
           : { status: 'rejected' };
     }
     if (
-      next.length > 6 ||
+      next.length > maxInsights ||
       Buffer.byteLength(JSON.stringify(removed)) > profileLimit
     )
       refuse('profile limit reached');
