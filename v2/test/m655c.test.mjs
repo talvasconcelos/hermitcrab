@@ -92,8 +92,6 @@ const provenance = (root, identity, id) =>
   parse(run(root, identity, ['show', id]).frontmatter).provenance.map(
     ({ source }) => source,
   );
-const notePath = (root, identity) =>
-  join(root, 'identities', identity, 'memory', 'facts', 'forged-note.md');
 
 test('chat resolves the admitted source entry after restart and archive import', (t) => {
   const root = fixture(t);
@@ -246,7 +244,14 @@ test('source lookup denies foreign, forged, ambiguous and suppressed sources wit
     'Forged note',
     'Forged body.',
   ]);
-  const file = notePath(root, 'alpha');
+  const file = join(
+    root,
+    'identities',
+    'alpha',
+    'memory',
+    'facts',
+    forged.name,
+  );
   const original = readFileSync(file, 'utf8');
   assert.match(original, /- source: owner:cli/);
   const rewrite = (source) =>

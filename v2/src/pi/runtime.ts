@@ -1135,13 +1135,26 @@ export async function openRuntime(
         defineTool({
           name: 'memory_save',
           description:
-            'Save standing preferences in facts, including explicit first-save requests; copy the complete preference sentence verbatim and preserve whose preference it is. Confirm saving only for created, attached or unchanged, not review or unresolved. Save one durable record per commitment, even when several arrive in one message. Commitments and things to do go in tasks, with due and priority when known. Preserve explicit project context in the body; do not infer that every task in the same message belongs to the same project. Named checklists go in the lists store, not here. An exact repeat returns the stored record; a shared title with different content is returned for review instead of being merged or overwritten.',
+            'Save standing preferences in facts, including explicit first saves. Quote the full sentence and preserve whose preference it is. Save each commitment as a task with known due date, priority and explicit project context in the body. Put named checklists in lists. Exact repeats reuse records; title conflicts go to review. Confirm only created, attached or unchanged.',
           parameters: obj({
             category: categoryField,
             title: str(),
             body: str(),
             due: opt(str()),
             priority: opt(str()),
+            related: opt(
+              arr(str(), {
+                maxItems: 12,
+                description:
+                  'Existing related record IDs, when the user explicitly connects them.',
+              }),
+            ),
+            related_goal: opt(
+              str({
+                description:
+                  'Existing goal record ID for a task the user explicitly connects to it.',
+              }),
+            ),
           }),
           replay: 'safe',
           execute: (args, api) =>
@@ -1158,6 +1171,8 @@ export async function openRuntime(
                     body: args.body,
                     due: args.due,
                     priority: args.priority,
+                    related: args.related,
+                    relatedGoal: args.related_goal,
                     source: await save(api),
                   },
                   String(api.taskId),

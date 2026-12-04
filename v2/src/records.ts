@@ -199,6 +199,12 @@ export function withStatus(item: Item, value: string, type: Category) {
   );
 }
 
+export function vaultLink(path: string) {
+  if (/[#|^:%\[\]\\\p{C}\p{Zl}\p{Zp}]/u.test(path))
+    refuse('invalid vault link filename');
+  return `[[${path.replace(/\.md$/u, '')}]]`;
+}
+
 export function compose(
   fields: {
     id: string;
@@ -206,6 +212,8 @@ export function compose(
     type?: string;
     collection?: string;
     journal?: string;
+    related?: string[];
+    relatedGoal?: string;
     provenance?: string[];
     due?: string;
     priority?: string;
@@ -221,6 +229,8 @@ export function compose(
   // Quoted so the frontmatter stays valid YAML while Obsidian still renders the
   // day as a wikilink to that day's journal entry.
   if (fields.journal) meta.journal = `[[${fields.journal}]]`;
+  if (fields.related?.length) meta.related = fields.related;
+  if (fields.relatedGoal) meta.related_goal = fields.relatedGoal;
   if (fields.due !== undefined) meta.due = fields.due;
   if (fields.priority !== undefined) meta.priority = fields.priority;
   if (fields.provenance?.length)

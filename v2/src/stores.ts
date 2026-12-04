@@ -606,28 +606,41 @@ export class Journal {
     if (!raw) refuse('journal entry not found');
     return { date: day, body: raw.toString() };
   }
-  append(text: string, key?: string) {
+  ensure(at = this.now()) {
+    const day = at.toISOString().slice(0, 10);
+    const path = join(this.root(true), `${day}.md`);
+    const info = stat(path);
+    if (info && !info.isFile()) refuse('invalid journal entry');
+    if (!info)
+      publish(
+        path,
+        `---\ntype: journal\ndate: ${day}\n---\n\n# Journal ${day}\n`,
+        true,
+      );
+    return { day, path };
+  }
+  append(text: string, key?: string, links: readonly string[] = []) {
     const body = text.trim();
     if (!body || body.length > 4000 || body.includes('\0'))
       refuse('invalid journal entry');
     if (key !== undefined && !/^[a-f0-9]{64}$/u.test(key))
       refuse('invalid journal entry key');
     const at = this.now();
-    const day = at.toISOString().slice(0, 10);
-    const path = join(this.root(true), `${day}.md`);
-    if (stat(path) && !stat(path)?.isFile()) refuse('invalid journal entry');
+    const { day, path } = this.ensure(at);
     const existing = bytes(path)?.toString() ?? '';
     if (key && existing.includes(`<!-- journal:${key} -->`))
       return { status: 'unchanged', date: day, revision: sha(existing) };
-    const fresh = !stat(path);
+    const related = links.length
+      ? `\nRelated memory: ${links.join(', ')}\n`
+      : '';
     appendFileSync(
       path,
-      `${fresh ? `---\ntype: journal\ndate: ${day}\n---\n\n# Journal ${day}\n` : ''}\n## ${at
+      `\n## ${at
         .toISOString()
         .slice(
           11,
           16,
-        )} UTC\n${key ? `<!-- journal:${key} -->\n` : ''}\n${body}\n`,
+        )} UTC\n${key ? `<!-- journal:${key} -->\n` : ''}\n${body}\n${related}`,
       { mode: 0o600, flag: 'a' },
     );
     return { status: 'appended', date: day, revision: sha(bytes(path)!) };

@@ -864,6 +864,7 @@ async function runBatch(
       const written = new Journal(ws, () => new Date(clock())).append(
         text,
         sha(batch.key),
+        store.linksForSources(new Set(refs)),
       );
       audit.record('background.write_result', {
         identity: ws.identity,

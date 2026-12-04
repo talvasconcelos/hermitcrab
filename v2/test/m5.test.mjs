@@ -454,13 +454,13 @@ if (process.argv[2] === '--m5-child') {
 
   test('lifecycle category comes from the memory directory, not optional YAML type', (t) => {
     const root = fixture(t);
-    const { id } = ok(root, 'alpha', [
+    const { id, name } = ok(root, 'alpha', [
       'save',
       'tasks',
       'Legacy task',
       'Legacy task body.',
     ]);
-    const path = join(identity(root), 'memory', 'tasks', 'legacy-task.md');
+    const path = join(identity(root), 'memory', 'tasks', name);
     const raw = readFileSync(path, 'utf8').replace('type: tasks\n', '');
     writeFileSync(path, raw);
     for (const args of [
@@ -529,13 +529,13 @@ if (process.argv[2] === '--m5-child') {
 
   test('record lifecycle changes only frontmatter and never moves a record', (t) => {
     const root = fixture(t);
-    const { id } = ok(root, 'alpha', [
+    const { id, name } = ok(root, 'alpha', [
       'save',
       'tasks',
       'Ship v2',
       'Notes for the release.',
     ]);
-    const file = join(identity(root), 'memory', 'tasks', 'ship-v2.md');
+    const file = join(identity(root), 'memory', 'tasks', name);
     const raw = readFileSync(file, 'utf8').replace(
       '---\n',
       '---\ncustom: keep-me\n',
@@ -564,7 +564,7 @@ if (process.argv[2] === '--m5-child') {
     // Status never moves a record: the file stays put, only the open-work views change.
     assert.equal(readFileSync(file, 'utf8').startsWith('---\n'), true);
     assert.deepEqual(readdirSync(join(identity(root), 'memory', 'tasks')), [
-      'ship-v2.md',
+      name,
     ]);
     assert.deepEqual(left(root), []);
     const done = ok(root, 'alpha', ['show', id]);
