@@ -16,6 +16,12 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { main } from '../dist/cli.js';
+import {
+  Reminders,
+  reminderReceipts,
+  tickReminders,
+} from '../dist/reminders.js';
+import { Workspace } from '../dist/workspace.js';
 
 const now = Date.parse('2026-03-08T06:59:00Z');
 const date = (ms) => new Date(ms).toISOString();
@@ -416,6 +422,123 @@ if (process.argv[2] === '--m4-child') {
     json(root, ['reminder', 'cancel', id], { time: now + 600_000 });
     json(root, ['tick'], { time: now + 660_000 });
     assert.deepEqual(receipts(root), [first]);
+  });
+
+  test('weekday calendar reminders survive restart and retain 09:00 across DST', (t) => {
+    const root = fixture(t);
+    config(root, (value) => {
+      value.identities.alpha.timezone = 'America/New_York';
+    });
+    const friday = Date.parse('2026-03-06T14:00:00Z');
+    const monday = Date.parse('2026-03-09T13:00:00Z');
+    const tuesday = Date.parse('2026-03-10T13:00:00Z');
+    const wednesday = Date.parse('2026-03-11T13:00:00Z');
+    const args = [
+      'reminder',
+      'add',
+      'calendar',
+      '09:00',
+      'weekdays',
+      'Release',
+      'Check the release board.',
+    ];
+    const { id, next_due_at } = json(root, args, { time: friday - 60_000 });
+    assert.equal(next_due_at, date(friday));
+    assert.equal(
+      run(root, ['reminder', 'pause', id], { identity: 'beta' }).status,
+      1,
+    );
+    json(root, ['tick'], { time: friday - 60_000 });
+    const interrupted = run(root, ['tick'], {
+      time: friday,
+      kill: 'delivered',
+    });
+    assert.equal(interrupted.signal, 'SIGKILL', interrupted.stderr);
+    json(root, ['tick'], { time: friday });
+    assert.equal(
+      json(root, ['reminder', 'show', id]).next_due_at,
+      date(monday),
+    );
+    json(root, ['tick'], { time: monday });
+    json(root, ['tick'], { time: monday });
+
+    json(root, ['reminder', 'pause', id], { time: monday });
+    json(root, ['tick'], { time: tuesday });
+    const resumed = json(root, ['reminder', 'resume', id], { time: tuesday });
+    assert.equal(resumed.next_due_at, date(wednesday));
+    json(root, ['reminder', 'cancel', id], { time: tuesday });
+    json(root, ['tick'], { time: wednesday });
+    const rows = receipts(root);
+    assert.deepEqual(rows.map(({ due, status }) => [due, status]).sort(), [
+      [date(friday), 'delivered'],
+      [date(monday), 'delivered'],
+    ]);
+    assert.deepEqual(receipts(root, { identity: 'beta' }), []);
+  });
+
+  test('calendar gaps fire at the first valid instant and weekly folds deliver once', async (t) => {
+    const root = fixture(t);
+    config(root, (value) => {
+      value.identities.alpha.timezone = 'America/New_York';
+    });
+    const ws = new Workspace(root, 'alpha');
+    let instant = Date.parse('2026-03-08T06:59:00Z');
+    const reminders = new Reminders(ws, () => instant);
+    const destination = 'a'.repeat(64);
+    const delivered = [];
+    const tick = async (when) => {
+      instant = Date.parse(when);
+      await tickReminders(reminders, undefined, async (route, title) => {
+        assert.equal(route, destination);
+        delivered.push([title, date(instant)]);
+        return 'delivered';
+      });
+    };
+    const gap = reminders.create({
+      title: 'Gap',
+      body: 'Daily tea',
+      kind: 'calendar',
+      local_time: '02:30',
+      source: 'owner:gap',
+      destination,
+    });
+    assert.equal(gap.next_due_at, '2026-03-08T07:00:00.000Z');
+    await tick('2026-03-08T06:59:59Z');
+    assert.deepEqual(delivered, []);
+    await tick('2026-03-08T07:00:00Z');
+    assert.equal(
+      reminders.list(gap.id).next_due_at,
+      '2026-03-09T06:30:00.000Z',
+    );
+    reminders.change(gap.id, 'cancel');
+
+    instant = Date.parse('2026-11-01T05:29:00Z');
+    const fold = reminders.create({
+      title: 'Fold',
+      body: 'Weekly tea',
+      kind: 'calendar',
+      local_time: '01:30',
+      days: ['sun'],
+      source: 'owner:fold',
+      destination,
+    });
+    assert.equal(fold.next_due_at, '2026-11-01T05:30:00.000Z');
+    await tick('2026-11-01T05:30:00Z');
+    await tick('2026-11-01T06:30:00Z');
+    assert.equal(
+      reminders.list(fold.id).next_due_at,
+      '2026-11-08T06:30:00.000Z',
+    );
+    assert.deepEqual(delivered, [
+      ['Gap', '2026-03-08T07:00:00.000Z'],
+      ['Fold', '2026-11-01T05:30:00.000Z'],
+    ]);
+    assert.deepEqual(
+      reminderReceipts(ws)
+        .map(({ id }) => id)
+        .sort(),
+      [gap.id, fold.id].sort(),
+    );
   });
 
   for (const [kill, status] of [

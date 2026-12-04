@@ -208,17 +208,20 @@ function outstandingView(value: unknown) {
 }
 
 function reminderBlock(row: unknown) {
-  const schedule = object(row)
-    ? (row as Record<string, unknown>).schedule
-    : undefined;
+  const schedule = object(row) && object(row.schedule) ? row.schedule : {};
+  let timing: string | undefined;
+  if (schedule.kind === 'at') timing = `at ${when(field(schedule, 'at'))}`;
+  if (schedule.kind === 'every')
+    timing = `every ${count(schedule, 'seconds') ?? '?'}s`;
+  if (schedule.kind === 'calendar' && Array.isArray(schedule.days)) {
+    const days =
+      schedule.days.length === 7 ? 'daily' : schedule.days.join(', ');
+    timing = `${days} at ${field(schedule, 'local_time')} (${field(row, 'tz')})`;
+  }
   const lines = [field(row, 'title') ?? 'Reminder'];
   lines.push(
     `  ${facts(
-      object(schedule) && typeof schedule.kind === 'string'
-        ? schedule.kind === 'at'
-          ? `at ${when(field(schedule, 'at'))}`
-          : `every ${count(schedule, 'seconds') ?? '?'}s`
-        : undefined,
+      timing,
       field(row, 'status'),
       field(row, 'next_due_at') && `next ${when(field(row, 'next_due_at'))}`,
     )}`,
