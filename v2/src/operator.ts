@@ -18,7 +18,7 @@ import {
   setDefaultModel,
   setIdentityModel,
 } from './models.js';
-import { Onboarding, initOnboarding } from './onboarding.js';
+import { Onboarding, initOnboarding, profileFiles } from './onboarding.js';
 import { FileCredentialStore } from './auth.js';
 import {
   hostedAllowed,
@@ -1257,6 +1257,36 @@ export async function operator(
   if (command === 'profile') {
     const [action, target, id, revision, bullet] = args;
     const onboarding = new Onboarding(ws, clock);
+    if (action === 'review' && args.length <= 2) {
+      const results = await Promise.all(
+        (target ? [target] : profileFiles).map((file) =>
+          onboarding.profile({ target: file, action: 'review' }),
+        ),
+      );
+      const reviews = results.filter((result) => 'items' in result);
+      return {
+        json: target ? reviews[0] : reviews,
+        text: reviews
+          .map(({ target, revision, items, forgotten }) =>
+            [
+              `${target} (revision ${revision})`,
+              ...items.flatMap(({ id, bullet, source }) => [
+                `${bullet} [${id}]`,
+                ...(source
+                  ? [
+                      `  Learned from memory ${source.id} — ${source.refs.join(', ')}`,
+                    ]
+                  : []),
+              ]),
+              ...forgotten.map((id) => `- Forgotten item [${id}]`),
+              ...(!items.length && !forgotten.length
+                ? ['No profile items.']
+                : []),
+            ].join('\n'),
+          )
+          .join('\n\n'),
+      };
+    }
     if (action === 'show' && args.length <= 2) {
       const value = await onboarding.profile({
         target: target ?? 'USER.md',
@@ -1308,7 +1338,7 @@ export async function operator(
       return { json: value, text: `Profile ${action} complete for ${target}.` };
     }
     return fail(
-      'usage: profile show [USER.md|IDENTITY.md]|name NAME [STYLE]|correct TARGET ID REVISION BULLET|reject|forget|restore TARGET ID REVISION',
+      'usage: profile show [TARGET]|review [TARGET]|name NAME [STYLE]|correct TARGET ID REVISION BULLET|reject|forget|restore TARGET ID REVISION',
     );
   }
 

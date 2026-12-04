@@ -1504,6 +1504,176 @@ test('standing preferences survive maintenance and restart without stripping one
   }
 });
 
+test('daily review promotes sourced preferences and preserves owner changes through restart', async (t) => {
+  const f = await fixture(t);
+  const config = join(f.root, 'workspace.json');
+  const settings = json(config);
+  settings.identities.alpha.background = { reflection: true };
+  writeFileSync(config, JSON.stringify(settings));
+  const user = 'I prefer metric units in all conversations.';
+  const voice = 'I always prefer your replies to sound conversational.';
+  const extra = 'I always prefer dates written with the month name.';
+  const userPath = join(f.alpha, 'USER.md');
+  const identityPath = join(f.alpha, 'IDENTITY.md');
+  const userHead = '# About me\r\n\r\n## Onboarding Insights\r\n';
+  const userTail = '- Owner keeps this.\r\n\r\n## Notes\r\nOwner prose.\r\n';
+  const ownerVoice = '# Identity\n\n## Voice\n\nUse short sentences.\n';
+  writeFileSync(userPath, userHead + userTail);
+  writeFileSync(identityPath, ownerVoice);
+  writeFileSync(
+    join(f.beta, 'USER.md'),
+    '## About the person\n- BETA_PRIVATE\n',
+  );
+
+  let prompt;
+  mockModel(t, (request, system) => {
+    if (!system.includes('Review one settled conversation')) {
+      prompt = system;
+      return sse('OK.');
+    }
+    const { turns } = JSON.parse(request.messages.at(-1).content);
+    const candidates = [
+      [extra, 'USER.md'],
+      [user, 'USER.md'],
+      [voice, 'IDENTITY.md'],
+    ];
+    const facts = [];
+    for (const [body, profile] of candidates) {
+      if (facts.some((row) => row.profile === profile)) continue;
+      const turn = turns.findLast((turn) =>
+        turn.sentences.some(({ text }) => text === body),
+      );
+      const sentence = turn?.sentences.find(({ text }) => text === body);
+      if (sentence)
+        facts.push({ turn: turn.turn, sentence: sentence.sentence, profile });
+    }
+    return sse(JSON.stringify({ lesson: null, facts }));
+  });
+  const store = () => new MemoryStore(new Workspace(f.root, 'alpha'));
+  const tick = (day) =>
+    tickBackground(
+      store(),
+      () => at + day * 86400000,
+      () => model,
+    );
+  const review = async (target, slug = 'alpha') => {
+    const out = await f.cli(['profile', 'review', target, '--json'], slug);
+    assert.equal(out.code, 0, out.error);
+    return out.lines[0];
+  };
+  const change = async (action, current, item, ...replacement) => {
+    const out = await f.cli([
+      'profile',
+      action,
+      current.target,
+      item.id,
+      current.revision,
+      ...replacement,
+      '--json',
+    ]);
+    assert.equal(out.code, 0, out.error);
+  };
+  assert.equal(
+    (await run(f, 'standing-preferences', user + ' ' + voice)).code,
+    0,
+  );
+  assert.deepEqual(await tick(0), { reflection: 'done' });
+  assert.deepEqual(await tick(0), { reflection: 'unchanged' });
+
+  const profile = await review('USER.md');
+  const preference = profile.items.find(({ bullet }) => bullet === '- ' + user);
+  assert.ok(preference?.source);
+  const origin = await openRuntime(store());
+  try {
+    const submission = await origin.harness.commit(
+      (tx) => tx.submissionByRequest(1, 'standing-preferences'),
+      ctx,
+    );
+    assert.deepEqual(preference.source.refs, [
+      `pi:${store().ws.binding.workspace}:alpha:1:${submission.entry}`,
+    ]);
+  } finally {
+    await origin.close();
+  }
+  assert.equal(
+    readFileSync(userPath, 'utf8'),
+    userHead +
+      `- ${user} <!-- memory:${preference.source.id} -->\r\n` +
+      userTail,
+  );
+  assert.match(
+    readFileSync(identityPath, 'utf8'),
+    /replies to sound conversational/,
+  );
+  assert.ok((await review('IDENTITY.md')).items.some(({ source }) => source));
+  assert.doesNotMatch(
+    JSON.stringify(await review('USER.md', 'beta')),
+    /metric|alpha:/,
+  );
+  assert.equal(events(f).filter(({ event }) => event === 'promoted').length, 2);
+
+  assert.equal(
+    (await run(f, 'uses-profile', 'What should I cook tonight?')).code,
+    0,
+  );
+  assert.ok(prompt.includes(user));
+  assert.ok(prompt.includes(voice));
+  assert.doesNotMatch(prompt, /<!-- memory:/);
+  const runtime = await openRuntime(store(), model, clock);
+  try {
+    const outcome = await runtime.turn(
+      { request: 'forget-at-egress', prompt: 'What should I read tonight?' },
+      async () => {
+        await new Onboarding(store().ws, clock).profile({
+          action: 'forget',
+          target: 'USER.md',
+          id: preference.id,
+          revision: profile.revision,
+        });
+      },
+    );
+    assert.equal(outcome.status, 'done');
+    assert.ok(!prompt.includes(user));
+    assert.ok(prompt.includes(voice));
+  } finally {
+    await runtime.close();
+  }
+  assert.deepEqual(store().recall('metric units'), []);
+  const forgotten = await review('USER.md');
+  assert.ok(forgotten.forgotten.includes(preference.id));
+  assert.doesNotMatch(JSON.stringify(forgotten), /metric|alpha:/);
+  await change('restore', forgotten, preference);
+  const restored = await review('USER.md');
+  assert.equal(
+    restored.items.find(({ id }) => id === preference.id).source.id,
+    preference.source.id,
+  );
+  const replacement = 'I prefer imperial units in all conversations.';
+  await change('correct', restored, preference, replacement);
+  const corrected = await review('USER.md');
+  const fixed = corrected.items.find(
+    ({ bullet }) => bullet === '- ' + replacement,
+  );
+  assert.equal(store().show(preference.source.id).body, replacement);
+  await change('reject', corrected, fixed);
+  assert.deepEqual(store().recall('imperial units'), []);
+
+  const ownerEdit = ownerVoice + '\nUse a neutral tone.\n';
+  writeFileSync(identityPath, ownerEdit);
+  assert.equal((await run(f, 'repeat-voice', voice)).code, 0);
+  assert.equal((await run(f, 'repeat-user', user)).code, 0);
+  assert.deepEqual(await tick(1), { reflection: 'done' });
+  assert.equal(readFileSync(identityPath, 'utf8'), ownerEdit);
+  assert.doesNotMatch(readFileSync(userPath, 'utf8'), /metric|imperial/);
+
+  const full = '# Owner profile\n' + 'Long owner paragraph. '.repeat(100);
+  writeFileSync(userPath, full);
+  assert.equal((await run(f, 'extra-preference', extra)).code, 0);
+  assert.deepEqual(await tick(2), { reflection: 'done' });
+  assert.equal(readFileSync(userPath, 'utf8'), full);
+  assert.equal(store().recall('month name')[0].excerpt, extra);
+});
+
 test('reflection reviews a settled correction, copies missed facts and recalls one forgettable lesson', async (t) => {
   const f = await fixture(t);
   const config = join(f.root, 'workspace.json');

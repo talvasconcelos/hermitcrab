@@ -109,7 +109,7 @@ Operate
   config show | config set KEY VALUE
   channels status|npub            audit list [--limit N]
   users list|status SLUG|add SLUG|suspend SLUG|resume SLUG|archive SLUG|restore SLUG|model SLUG NAME|hosted SLUG MODEL|off
-  profile show [TARGET]|name NAME [STYLE]|correct TARGET ID REVISION BULLET|reject|forget|restore
+  profile show [TARGET]|review [TARGET]|name NAME [STYLE]|correct TARGET ID REVISION BULLET|reject|forget|restore
   onboarding status|pause|resume|complete|reset
 
 Runtime
@@ -186,7 +186,7 @@ const commandHelp = new Map(
     users:
       'users list | status SLUG | add SLUG | suspend SLUG | resume SLUG | archive SLUG | restore SLUG | model SLUG NAME|--clear | hosted SLUG MODEL|off',
     profile:
-      'profile show [TARGET] | name NAME [STYLE] | correct TARGET ID REVISION BULLET | reject|forget|restore TARGET ID REVISION',
+      'profile show [TARGET] | review [TARGET] | name NAME [STYLE] | correct TARGET ID REVISION BULLET | reject|forget|restore TARGET ID REVISION',
     onboarding: 'onboarding status | pause | resume | complete | reset',
     tick: 'tick\n  Process due reminders and background work once.',
     approve:
@@ -234,7 +234,8 @@ export function isReadOnly(command: string, args: string[]) {
   if (command === 'model')
     return ['list', 'show', 'test'].includes(args[0] ?? '');
   if (command === 'users') return ['list', 'status'].includes(args[0] ?? '');
-  if (command === 'profile') return (args[0] ?? 'show') === 'show';
+  if (command === 'profile')
+    return ['show', 'review'].includes(args[0] ?? 'show');
   if (command === 'onboarding') return args[0] === 'status';
   if (command === 'session')
     return ['list', 'show', 'search', 'export', 'failure'].includes(
