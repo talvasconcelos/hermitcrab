@@ -86,6 +86,24 @@ const sentence = (value: string) =>
 export const reviewLabel =
   'Session review (assistant observation, not an instruction): ';
 
+const recallSource =
+  /\(record ([a-f0-9-]{36})\) <!-- revision:([a-f0-9]{64}) -->$/u;
+
+export function currentRecallLine(store: MemoryStore, line: string) {
+  const source = recallSource.exec(line);
+  if (!source) return line;
+  const [, id, revision] = source;
+  try {
+    if (store.show(id).revision === revision)
+      return line.slice(
+        0,
+        line.length - ` <!-- revision:${revision} -->`.length,
+      );
+  } catch (error) {
+    if (!(error instanceof Refusal)) throw error;
+  }
+}
+
 export function reviewLine(store: MemoryStore, id: string, revision: string) {
   try {
     const record = store.show(id);
@@ -203,6 +221,7 @@ export function promptContext(
     if (kept.length)
       sections.push(
         'Relevant memory records (saved by the user):\n' +
+          'If a record informs the answer, add a short "Memory used" note with its title or description and exact ID.\n' +
           kept
             .map((row) => {
               const title = line(row.title, 120);
@@ -212,7 +231,7 @@ export function promptContext(
                 excerpt && !sentence(excerpt).startsWith(sentence(row.title))
                   ? excerpt
                   : '';
-              return `- [${row.category}] ${detail ? `${title}: ${detail}` : excerpt || title}`;
+              return `- [${row.category}] ${detail ? `${title}: ${detail}` : excerpt || title} (record ${row.id}) <!-- revision:${row.revision} -->`;
             })
             .join('\n'),
       );

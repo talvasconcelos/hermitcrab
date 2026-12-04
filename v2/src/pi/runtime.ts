@@ -94,7 +94,12 @@ import {
 import { scriptedProvider, scriptedRef } from './scripted.js';
 import { workspaceFileTools } from './files.js';
 import { workspaceMcpTools } from './mcp.js';
-import { overview, reviewLabel, reviewLine } from '../overview.js';
+import {
+  currentRecallLine,
+  overview,
+  reviewLabel,
+  reviewLine,
+} from '../overview.js';
 import { fetchPage, ingestPage, searchWeb, untrusted, webUrl } from '../web.js';
 import { instructions } from './guidance.js';
 import {
@@ -303,15 +308,18 @@ export async function openRuntime(
                       },
                     };
                   const instructions = message.sections?.instructions;
-                  if (!instructions?.includes(reviewLabel)) return message;
+                  if (!instructions) return message;
                   const current = instructions
                     .split('\n')
-                    .filter((line) => {
-                      if (!line.startsWith(reviewLabel)) return true;
+                    .flatMap((line) => {
+                      if (!line.startsWith(reviewLabel))
+                        return currentRecallLine(store, line) ?? [];
                       const [id, revision] = line
                         .slice(reviewLabel.length)
                         .split(' ');
-                      return reviewLine(store, id, revision) === line;
+                      return reviewLine(store, id, revision) === line
+                        ? line
+                        : [];
                     })
                     .join('\n');
                   return {
@@ -925,7 +933,7 @@ export async function openRuntime(
         defineTool({
           name: 'memory_recall',
           description:
-            'Recall stored records by query within this identity. Returns IDs, categories, revisions and a short excerpt. Forgotten content is never returned.',
+            'Recall records within this identity by query. Returns IDs, categories, revisions and excerpts. Cite a used record ID in a short "Memory used" note.',
           parameters: obj({ query: str(), category: opt(categoryField) }),
           replay: 'safe',
           execute: (args, api) =>
