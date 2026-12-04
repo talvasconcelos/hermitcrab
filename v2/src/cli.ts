@@ -244,6 +244,10 @@ export function isReadOnly(command: string, args: string[]) {
     return ['list', 'show', 'receipts'].includes(args[0] ?? '');
   if (command === 'store') return ['list', 'show'].includes(args[1] ?? '');
   if (command === 'journal') return ['list', 'show'].includes(args[0] ?? '');
+  if (command === 'show') return args.length === 1;
+  if (command === 'recall')
+    return args.length === 1 || (args.length === 2 && Boolean(args[1]));
+  if (command === 'whats-left') return args.length === 0;
   if (command === 'list')
     return (
       args.length === 0 ||

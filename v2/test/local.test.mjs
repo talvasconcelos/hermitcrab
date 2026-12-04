@@ -659,10 +659,24 @@ test('read-only policy keeps inspection open and mutations serialized', () => {
   assert.equal(isReadOnly('chat', []), true);
   assert.equal(isReadOnly('model', ['list']), true);
   assert.equal(isReadOnly('model', ['add', 'x']), false);
+  assert.equal(isReadOnly('show', ['id']), true);
+  assert.equal(isReadOnly('show', []), false);
+  assert.equal(isReadOnly('recall', ['tea']), true);
+  assert.equal(isReadOnly('recall', ['tea', 'facts']), true);
+  assert.equal(isReadOnly('recall', []), false);
+  assert.equal(isReadOnly('whats-left', []), true);
+  assert.equal(isReadOnly('whats-left', ['x']), false);
 });
 
 test('local gateway owns writes while inspection stays available', async (t) => {
   const root = workspace(t);
+  const ws = new Workspace(root, 'alpha');
+  const fact = await new MemoryStore(ws).create({
+    category: 'facts',
+    title: 'Saffron Ledger',
+    body: 'The owner prefers Saffron Ledger tea.',
+    source: 'owner:cli',
+  });
   const running = await gateway(t, root);
   assert.equal(statSync(running.socket).mode & 0o777, 0o600);
   assert.equal(
@@ -673,13 +687,31 @@ test('local gateway owns writes while inspection stays available', async (t) => 
   );
 
   assert.deepEqual(
-    JSON.parse(run(root, ['list', 'facts', '--json']).stdout),
-    [],
+    JSON.parse(run(root, ['list', 'facts', '--json']).stdout).map(
+      ({ id }) => id,
+    ),
+    [fact.id],
   );
   const status = JSON.parse(run(root, ['status', '--json']).stdout);
   assert.equal(status.gateway.socket, 'present');
   const doctor = JSON.parse(run(root, ['doctor', '--json']).stdout);
   assert.equal(doctor.ok, true, JSON.stringify(doctor.checks));
+  assert.equal(
+    JSON.parse(run(root, ['show', fact.id, '--json']).stdout).title,
+    'Saffron Ledger',
+  );
+  const recalled = run(root, ['recall', 'Saffron', '--json']);
+  assert.equal(recalled.status, 0, recalled.stderr);
+  assert.equal(
+    JSON.parse(recalled.stdout).some(({ id }) => id === fact.id),
+    true,
+  );
+  const left = run(root, ['whats-left', '--json']);
+  assert.equal(left.status, 0, left.stderr);
+  assert.equal(typeof JSON.parse(left.stdout), 'object');
+  const forget = run(root, ['forget', fact.id]);
+  assert.equal(forget.status, 1);
+  assert.match(forget.stderr, /workspace already has a writer/);
   const tick = run(root, ['tick']);
   assert.equal(tick.status, 1);
   assert.match(tick.stderr, /workspace already has a writer/);
