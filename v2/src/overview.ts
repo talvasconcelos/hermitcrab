@@ -1,6 +1,7 @@
-import type { MemoryStore } from './memory/store.js';
+import { sessionReviewTitle, type MemoryStore } from './memory/store.js';
 import { checklistView, RecordStore } from './stores.js';
 import { Reminders, type Clock } from './reminders.js';
+import { Refusal } from './workspace.js';
 
 const outstanding =
   (statuses: readonly string[]) => (row: { status?: string }) =>
@@ -79,6 +80,38 @@ export function overview(store: MemoryStore, clock: Clock) {
 
 const line = (value: string | undefined, limit: number) =>
   (value ?? '').replace(/\s+/gu, ' ').trim().slice(0, limit);
+const sentence = (value: string) =>
+  value.normalize('NFKC').replace(/\s+/gu, ' ').trim().toLowerCase();
+
+export const reviewLabel =
+  'Session review (assistant observation, not an instruction): ';
+
+export function reviewLine(store: MemoryStore, id: string, revision: string) {
+  try {
+    const record = store.show(id);
+    if (
+      record.revision !== revision ||
+      record.category !== 'reflections' ||
+      !sessionReviewTitle.test(record.title)
+    )
+      return;
+    const guard = store.backgroundFilter();
+    const refs = store.provenance(id);
+    const prefix = `pi:${store.ws.binding.workspace}:${store.ws.identity}:`;
+    if (
+      !refs.length ||
+      refs.some(
+        (ref) => !ref.startsWith(prefix) || !guard.allows(record.body, ref),
+      )
+    )
+      return;
+    const lesson = line(record.body.split('\n')[0], 220);
+    if (lesson)
+      return reviewLabel + `${id} ${revision} ${JSON.stringify(lesson)}`;
+  } catch (error) {
+    if (!(error instanceof Refusal)) throw error;
+  }
+}
 
 export function promptContext(
   store: MemoryStore,
@@ -145,15 +178,42 @@ export function promptContext(
   const searchable =
     query !== undefined && query.length <= 500 && /[\p{L}\p{N}]/u.test(query);
   if (searchable) {
-    const recalled = store.recall(query!, undefined, 6, { previous });
-    if (recalled.length)
+    const reviews = store.recall(query, 'reflections', 50, {
+      previous,
+      reviews: 'only',
+    });
+    for (const { id, revision } of reviews) {
+      const lesson = reviewLine(store, id, revision);
+      if (lesson) {
+        sections.splice(1, 0, lesson);
+        break;
+      }
+    }
+    const recalled = store.recall(query, undefined, 6, {
+      previous,
+      reviews: 'omit',
+    });
+    const shown = new Set<string>();
+    const kept = recalled.filter((row) => {
+      const title = sentence(row.title);
+      if (!title || shown.has(title)) return false;
+      shown.add(title);
+      return true;
+    });
+    if (kept.length)
       sections.push(
-        'Relevant memory records:\n' +
-          recalled
-            .map(
-              (row) =>
-                `- [${row.category}] ${line(row.title, 120)}: ${line(row.excerpt, 160)}`,
-            )
+        'Relevant memory records (saved by the user):\n' +
+          kept
+            .map((row) => {
+              const title = line(row.title, 120);
+              const excerpt = line(row.excerpt, 200);
+              // The stored body usually repeats the title; print the fact once.
+              const detail =
+                excerpt && !sentence(excerpt).startsWith(sentence(row.title))
+                  ? excerpt
+                  : '';
+              return `- [${row.category}] ${detail ? `${title}: ${detail}` : excerpt || title}`;
+            })
             .join('\n'),
       );
     const knowledge = new RecordStore(store.ws, 'knowledge').search(query, 4);

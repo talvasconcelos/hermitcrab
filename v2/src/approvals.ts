@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { renameSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { Audit } from './audit.js';
 import { allow } from './policy.js';
 import {
+  boundedBytes,
   bytes,
   digest,
   folder,
@@ -23,6 +24,7 @@ export const approvalAction = (value: string): ApprovalAction => {
     refuse('invalid approval action');
   return value as ApprovalAction;
 };
+export const archiveLimit = 32 * 1024 * 1024;
 const lifetime = 60 * 60 * 1000;
 
 export const argsDigest = (args: readonly string[]) =>
@@ -54,13 +56,24 @@ export function approve(
     refuse(
       'expected shell-effect replace PATH OLD_HASH NEW_HASH or delete PATH OLD_HASH -',
     );
+  if (action === 'import' && args.length !== 1) refuse('expected import PATH');
   const value = {
     version: 1,
     id: randomUUID(),
     workspace: ws.binding.workspace,
     identity: ws.identity,
     action,
-    args: argsDigest(args),
+    args: argsDigest(
+      action === 'import'
+        ? [
+            resolve(args[0]),
+            sha(
+              boundedBytes(args[0], archiveLimit) ??
+                refuse('archive not found'),
+            ),
+          ]
+        : args,
+    ),
     expires: new Date(Date.now() + lifetime).toISOString(),
   };
   const dir = folder(join(ws.system, 'approvals'), true);

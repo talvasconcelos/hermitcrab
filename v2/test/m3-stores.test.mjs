@@ -422,7 +422,7 @@ test('archive covers stores and journal, merges only under approval, and reports
     raw.stores.map((row) => row.path).sort(),
     [
       `journal/${new Date().toISOString().slice(0, 10)}.md`,
-      'knowledge/runbook.md',
+      'knowledge/notes/runbook.md',
     ].sort(),
   );
 
@@ -434,8 +434,14 @@ test('archive covers stores and journal, merges only under approval, and reports
     'imported',
   );
   assert.equal(
-    readFileSync(join(identity(target), 'knowledge', 'runbook.md'), 'utf8'),
-    readFileSync(join(identity(source), 'knowledge', 'runbook.md'), 'utf8'),
+    readFileSync(
+      join(identity(target), 'knowledge', 'notes', 'runbook.md'),
+      'utf8',
+    ),
+    readFileSync(
+      join(identity(source), 'knowledge', 'notes', 'runbook.md'),
+      'utf8',
+    ),
   );
   assert.equal(
     ok(target, 'alpha', ['archive', 'import', bundle]).status,
@@ -471,7 +477,7 @@ test('archive covers stores and journal, merges only under approval, and reports
   const divergent = join(bundle, '..', 'divergent.json');
   const altered = JSON.parse(readFileSync(second, 'utf8'));
   const row = altered.stores.find(
-    (item) => item.path === 'knowledge/runbook.md',
+    (item) => item.path === 'knowledge/notes/runbook.md',
   );
   const changed = Buffer.from(
     Buffer.from(row.file.base64, 'base64')
@@ -488,10 +494,13 @@ test('archive covers stores and journal, merges only under approval, and reports
     target,
     'alpha',
     ['archive', 'import', divergent],
-    /archive conflict knowledge\/runbook\.md/,
+    /archive conflict knowledge\/notes\/runbook\.md/,
   );
   assert.match(
-    readFileSync(join(identity(target), 'knowledge', 'runbook.md'), 'utf8'),
+    readFileSync(
+      join(identity(target), 'knowledge', 'notes', 'runbook.md'),
+      'utf8',
+    ),
     /Restart the daemon/,
   );
   assert.equal(
@@ -588,4 +597,90 @@ test('guidance and record state stay separate before and after reset', (t) => {
     /alpha-guidance/,
   );
   assert.equal(ok(root, 'beta', ['recall', 'guidance stays']).length, 0);
+});
+
+test('knowledge is a library: collections place records, hand-filed folders count, and doctor reports strays', (t) => {
+  const root = fixture(t);
+  const books = join(identity(root), 'knowledge', 'books');
+  const created = ok(root, 'alpha', [
+    'store',
+    'knowledge',
+    'save',
+    'Shipping manifest',
+    'MANIFEST_551 teal crates.',
+    '--collection',
+    'docs',
+  ]);
+  assert.equal(created.status, 'created');
+  assert.equal(created.collection, 'docs');
+  const raw = readFileSync(
+    join(identity(root), 'knowledge', 'docs', 'shipping-manifest.md'),
+    'utf8',
+  );
+  assert.match(raw, /collection: docs/);
+  assert.match(raw, /journal: ['"]?\[\[\d{4}-\d{2}-\d{2}\]\]['"]?/);
+  const defaulted = ok(root, 'alpha', [
+    'store',
+    'knowledge',
+    'save',
+    'Loose note',
+    'LOOSE_882 body.',
+  ]);
+  assert.equal(defaulted.collection, 'notes');
+  assert.ok(
+    existsSync(join(identity(root), 'knowledge', 'notes', 'loose-note.md')),
+  );
+  refused(
+    root,
+    'alpha',
+    [
+      'store',
+      'knowledge',
+      'save',
+      'Bad collection',
+      'BAD_663 body.',
+      '--collection',
+      'papers',
+    ],
+    /invalid knowledge collection/,
+  );
+
+  // A record filed by hand, with no collection field, follows its folder.
+  const handId = '448cede0-ec61-42b1-83c0-95bd861533c1';
+  mkdirSync(books, { recursive: true });
+  writeFileSync(
+    join(books, 'filed.md'),
+    `---\nid: ${handId}\ntitle: Filed by hand\n---\n\nBOOK_732 body.\n`,
+  );
+  const listed = ok(root, 'alpha', ['store', 'knowledge', 'list']);
+  assert.equal(listed.find((row) => row.id === handId).collection, 'books');
+  assert.equal(
+    ok(root, 'alpha', ['store', 'knowledge', 'show', handId]).collection,
+    'books',
+  );
+
+  // A malformed record is reported instead of being skipped, and doctor names it.
+  writeFileSync(join(identity(root), 'knowledge', 'stray.txt'), 'not a record');
+  writeFileSync(
+    join(identity(root), 'knowledge', 'unreadable.md'),
+    'no frontmatter here',
+  );
+  mkdirSync(join(identity(root), 'knowledge', 'notes', 'deeper'), {
+    recursive: true,
+  });
+  refused(root, 'alpha', ['store', 'knowledge', 'list'], /frontmatter/);
+  const report = ok(root, 'alpha', ['doctor', '--json']);
+  const tidy = report.checks.find((row) => row.id === 'workspace-tidy');
+  assert.equal(tidy.status, 'warn');
+  assert.match(tidy.detail, /unreadable\.md/);
+  assert.match(tidy.detail, /stray\.txt/);
+  assert.match(tidy.detail, /deeper/);
+  rmSync(join(identity(root), 'knowledge', 'unreadable.md'));
+  assert.equal(
+    ok(root, 'alpha', ['store', 'knowledge', 'list']).some(
+      (row) => row.title === 'Buried',
+    ),
+    false,
+    'a record below a collection stays out of view',
+  );
 });

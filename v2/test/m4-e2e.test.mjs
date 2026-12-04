@@ -95,7 +95,7 @@ function mockProvider(path) {
     if (process.env.M4_KILL === 'model') process.kill(process.pid, 'SIGKILL');
     const last = request.messages.at(-1);
     const source = request.messages.findLast(({ role }) => role === 'user');
-    const inputs = JSON.parse(source.content).entries;
+    const { entries: inputs, turns } = JSON.parse(source.content);
     const extracting = request.messages[0].content.includes('Extract only');
     const calls = [];
     if (last.role === 'user') {
@@ -121,15 +121,19 @@ function mockProvider(path) {
             entry: entry.entry,
           });
         }
-      } else {
-        calls.push({
-          category: 'reflections',
-          title: 'Reflection',
-          body: 'Keep the work routine explicit.',
-          entry: inputs[0].entry,
-        });
       }
     }
+    const review =
+      turns &&
+      JSON.stringify({
+        lesson: {
+          turn: 1,
+          sentence: 1,
+          topic: 'Release freeze',
+          text: 'Keep the work routine explicit.',
+        },
+        facts: [],
+      });
     const chunk = {
       id: 'chatcmpl-m4',
       object: 'chat.completion.chunk',
@@ -151,7 +155,7 @@ function mockProvider(path) {
                   },
                 })),
               }
-            : { role: 'assistant', content: 'Done.' },
+            : { role: 'assistant', content: review ?? 'Done.' },
           finish_reason: calls.length ? 'tool_calls' : 'stop',
         },
       ],
@@ -555,21 +559,19 @@ if (process.argv[2] === '--m4-child') {
       reflection: 'done',
     });
     const traffic = requests();
-    assert.equal(traffic.length, 4);
+    assert.equal(traffic.length, 3);
     assert.deepEqual(
       traffic.map(({ model }) => model),
-      [
-        'fixture-fast',
-        'fixture-fast',
-        'fixture-reflection',
-        'fixture-reflection',
-      ],
+      ['fixture-fast', 'fixture-fast', 'fixture-reflection'],
     );
     for (const request of traffic) {
-      assert.deepEqual(
-        request.tools.map(({ function: { name } }) => name),
-        ['memory_save'],
-      );
+      if (request.model === 'fixture-reflection')
+        assert.equal(request.tools, undefined);
+      else
+        assert.deepEqual(
+          request.tools.map(({ function: { name } }) => name),
+          ['memory_save'],
+        );
       assert.doesNotMatch(
         JSON.stringify(request.messages),
         /FORGOTTEN_CANARY|BETA_PRIVATE/,

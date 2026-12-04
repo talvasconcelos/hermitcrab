@@ -43,6 +43,7 @@ export const memoryCategory = (value: string): Category => {
   return value as Category;
 };
 
+export const sessionReviewTitle = /^Session review (\d{4}-\d{2}-\d{2}): /u;
 const recordLimit = 5_000;
 const ledgerHeader = '# Forgotten facts\n\n```json\n';
 const ledgerFooter = '\n```\n';
@@ -276,6 +277,18 @@ export class MemoryStore {
     return sources(this.fact(id).raw);
   }
 
+  findSourceRecord(category: Category, source: string, body: string) {
+    const { ids, fingerprints } = this.suppression();
+    if (fingerprints.has(fingerprint(body))) return undefined;
+    return [...this.scan().values()].find(
+      (fact) =>
+        fact.category === category &&
+        !ids.has(fact.id) &&
+        fact.body.trim() === body.trim() &&
+        sources(fact.raw).includes(source),
+    )?.id;
+  }
+
   // Query-based recall: a bounded deterministic scan of the identity's own records.
   // No index exists to rebuild, and forgotten content is filtered by the same rules
   // as every other read.
@@ -283,7 +296,7 @@ export class MemoryStore {
     query: string,
     category?: Category,
     limit = 10,
-    context?: { previous?: string },
+    context?: { previous?: string; reviews?: 'only' | 'omit' },
   ) {
     if (!query.trim() || query.length > 500) refuse('invalid recall query');
     if (category && !categories.includes(category))
@@ -297,14 +310,27 @@ export class MemoryStore {
     if (!terms.length) refuse('invalid recall query');
     const previous = [...new Set(words(context?.previous ?? ''))];
     const { ids, fingerprints } = this.suppression();
-    const scored: { score: number; fact: Fact }[] = [];
+    const scored: { score: number; fact: Fact; reviewDay?: string }[] = [];
     const fallback: typeof scored = [];
     for (const fact of this.scan().values()) {
       if (category && fact.category !== category) continue;
       if (ids.has(fact.id) || fingerprints.has(fingerprint(fact.body)))
         continue;
-      const title = key(fact.title);
-      const body = fact.body.normalize('NFKC').toLowerCase();
+      const review =
+        context?.reviews && fact.category === 'reflections'
+          ? fact.title.match(sessionReviewTitle)
+          : null;
+      if (
+        (context?.reviews === 'only' && !review) ||
+        (context?.reviews === 'omit' && review)
+      )
+        continue;
+      const title = key(
+        review ? fact.title.slice(review[0].length) : fact.title,
+      );
+      const body = (review ? fact.body.split('\n')[0] : fact.body)
+        .normalize('NFKC')
+        .toLowerCase();
       const titleWords = context ? new Set(words(title)) : undefined;
       const bodyWords = context ? new Set(words(body)) : undefined;
       const rank = (queryTerms: string[]) => {
@@ -317,15 +343,17 @@ export class MemoryStore {
         return context && queryTerms.length > 1 && score === 1 ? 0 : score;
       };
       const score = rank(terms);
-      if (score) scored.push({ score, fact });
+      const reviewDay = review?.[1];
+      if (score) scored.push({ score, fact, reviewDay });
       else if (!scored.length && previous.length) {
         const prior = rank(previous);
-        if (prior) fallback.push({ score: prior, fact });
+        if (prior) fallback.push({ score: prior, fact, reviewDay });
       }
     }
     return (scored.length ? scored : fallback)
       .sort(
         (a, b) =>
+          (b.reviewDay ?? '').localeCompare(a.reviewDay ?? '') ||
           b.score - a.score ||
           `${a.fact.category}:${a.fact.id}`.localeCompare(
             `${b.fact.category}:${b.fact.id}`,

@@ -29,6 +29,24 @@ export const stores = [
   'scratchpads',
 ] as const;
 export type StoreName = (typeof stores)[number];
+// Knowledge is a library, not one pile: the v1 collections keep a large corpus
+// navigable by hand, and the folder mirrors this field. `notes` is the default for
+// hand-written material and for records written before collections existed.
+export const knowledgeCollections = [
+  'articles',
+  'books',
+  'docs',
+  'notes',
+] as const;
+export type KnowledgeCollection = (typeof knowledgeCollections)[number];
+export const defaultCollection: KnowledgeCollection = 'notes';
+export const collectionOf = (
+  value: unknown,
+): KnowledgeCollection | undefined =>
+  typeof value === 'string' &&
+  (knowledgeCollections as readonly string[]).includes(value)
+    ? (value as KnowledgeCollection)
+    : undefined;
 
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
@@ -53,6 +71,7 @@ export interface Item {
   id: string;
   title: string;
   type?: string;
+  collection?: KnowledgeCollection;
   frontmatter: string;
   header: string;
   body: string;
@@ -79,6 +98,7 @@ export function record(raw: Buffer): Item {
     id: meta.id,
     title: meta.title,
     type: typeof meta.type === 'string' ? meta.type : undefined,
+    collection: collectionOf(meta.collection),
     frontmatter: match[2],
     header: match[1],
     body: match[3],
@@ -184,6 +204,8 @@ export function compose(
     id: string;
     title: string;
     type?: string;
+    collection?: string;
+    journal?: string;
     provenance?: string[];
     due?: string;
     priority?: string;
@@ -195,6 +217,10 @@ export function compose(
     title: fields.title,
   };
   if (fields.type) meta.type = fields.type;
+  if (fields.collection) meta.collection = fields.collection;
+  // Quoted so the frontmatter stays valid YAML while Obsidian still renders the
+  // day as a wikilink to that day's journal entry.
+  if (fields.journal) meta.journal = `[[${fields.journal}]]`;
   if (fields.due !== undefined) meta.due = fields.due;
   if (fields.priority !== undefined) meta.priority = fields.priority;
   if (fields.provenance?.length)
@@ -267,16 +293,34 @@ export function allocate(dir: string, title: string) {
   return join(dir, name);
 }
 
-export function scan(dir: string) {
+// Records are found by frontmatter ID, never by path. `depth` is the number of
+// folder levels to descend: knowledge uses its collections, other stores stay flat
+// so a hand-made subfolder cannot resurrect a record the owner meant to retire.
+// Dot-directories are skipped everywhere, keeping a .trash or .archive out of view.
+export function scan(dir: string, depth = 0) {
   const rows: {
     record: ReturnType<typeof record>;
     path: string;
     name: string;
   }[] = [];
   if (!stat(dir)) return rows;
-  for (const name of readdirSync(folder(dir)).sort().filter(filename)) {
-    const path = join(dir, name);
-    rows.push({ record: record(bytes(path)!), path, name });
-  }
+  const walk = (at: string, prefix: string, left: number) => {
+    for (const name of readdirSync(folder(at)).sort()) {
+      if (name.startsWith('.')) continue;
+      const path = join(at, name);
+      const info = stat(path);
+      if (info?.isDirectory()) {
+        if (left > 0) walk(path, join(prefix, name), left - 1);
+        continue;
+      }
+      if (!info || !filename(name)) continue;
+      rows.push({
+        record: record(bytes(path)!),
+        path,
+        name: prefix ? join(prefix, name) : name,
+      });
+    }
+  };
+  walk(dir, '', depth);
   return rows;
 }

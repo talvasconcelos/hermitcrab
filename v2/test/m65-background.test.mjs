@@ -456,7 +456,7 @@ test('named memory jobs use their exact models after restart and never fall back
             role: 'assistant',
             content:
               body.model === 'reflection-fixture'
-                ? '{"skip":true,"insights":[]}'
+                ? '{"lesson":null,"facts":[]}'
                 : 'Synthetic summary.',
           },
           finish_reason: 'stop',
@@ -519,4 +519,100 @@ test('named memory jobs use their exact models after restart and never fall back
       ({ host, model }) => host === 'localhost' && model === 'lfm3:1.7b',
     ),
   );
+});
+
+test('background extraction retains complete English and CJK evidence without admitting fragments or quotes', async (t) => {
+  for (const [source, evidence, accepted] of [
+    [
+      'It will rain tomorrow. I always prefer concise replies.',
+      'I always prefer concise replies.',
+      true,
+    ],
+    [
+      '明日は雨です。私はいつも短い回答を好みます。',
+      '私はいつも短い回答を好みます。',
+      true,
+    ],
+    [
+      '明日は雨です。私はいつも短い回答を好みます。',
+      '短い回答を好みます。',
+      false,
+    ],
+    [
+      '> 私はいつも短い回答を好みます。',
+      '私はいつも短い回答を好みます。',
+      false,
+    ],
+  ])
+    await t.test(source + ' => ' + evidence, async (t) => {
+      const store = fixture(t);
+      const seed = await openRuntime(store, scriptedRef, clock);
+      await seed.turn({ request: 'sentence-source', prompt: source });
+      await seed.close();
+      const local = { provider: 'ollama', modelId: 'lfm3:1.7b' };
+      t.mock.method(globalThis, 'fetch', async (_url, init) => {
+        const payload = JSON.parse(init.body);
+        const input = JSON.parse(
+          payload.messages.findLast((m) => m.role === 'user').content,
+        );
+        const last = payload.messages.at(-1);
+        let call;
+        let content = 'No accepted memory.';
+        if (input.task && last.role !== 'tool')
+          call = payload.tools.some(
+            (tool) => tool.function.name === 'memory_save',
+          )
+            ? [
+                'memory_save',
+                {
+                  category: 'facts',
+                  title: 'Reply preference',
+                  body: evidence,
+                  entry: '1',
+                },
+              ]
+            : ['tool_search', { query: 'memory_save', limit: 1 }];
+        else if (input.task && last.name === 'tool_search')
+          call = [
+            'memory_save',
+            {
+              category: 'facts',
+              title: 'Reply preference',
+              body: evidence,
+              entry: '1',
+            },
+          ];
+
+        const delta = call
+          ? {
+              role: 'assistant',
+              tool_calls: [
+                {
+                  index: 0,
+                  id: 'sentence-tool-' + payload.messages.length,
+                  type: 'function',
+                  function: {
+                    name: call[0],
+                    arguments: JSON.stringify(call[1]),
+                  },
+                },
+              ],
+            }
+          : { role: 'assistant', content };
+        return new Response(
+          `data: ${JSON.stringify({ id: 'sentence-fixture', object: 'chat.completion.chunk', model: local.modelId, choices: [{ index: 0, delta, finish_reason: call ? 'tool_calls' : 'stop' }] })}\n\ndata: [DONE]\n\n`,
+          { headers: { 'content-type': 'text/event-stream' } },
+        );
+      });
+      const result = await tickBackground(store, clock, () => local);
+      assert.equal(result.extraction, 'done');
+      const facts = store.recall(evidence, 'facts');
+      const saved = facts.filter(
+        ({ id }) => store.show(id).body.trim() === evidence,
+      );
+      assert.equal(saved.length, accepted ? 1 : 0, JSON.stringify(result));
+      const profile = join(store.ws.identityRoot, 'USER.md');
+      const text = existsSync(profile) ? readFileSync(profile, 'utf8') : '';
+      assert.ok(!text.includes('- ' + evidence));
+    });
 });

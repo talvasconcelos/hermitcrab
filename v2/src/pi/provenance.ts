@@ -25,3 +25,41 @@ export function userRequest(message: string, request: unknown) {
     (direct.startsWith('`') && direct.endsWith('`'));
   return direct && !quoted && request === direct ? direct : undefined;
 }
+
+const sentences = new Intl.Segmenter('und', { granularity: 'sentence' });
+
+// Resolve a model's near-copy to the one complete sentence it identifies, so a
+// transcription slip cannot change what is stored. The host stores the original.
+export function resolvedSentence(source: string, claim: string) {
+  const direct = directUserText(source).trim();
+  if (!userRequest(source, direct)) return undefined;
+  const normalize = (value: string) =>
+    value.normalize('NFKC').replace(/\s+/gu, ' ').trim().toLowerCase();
+  const wanted = normalize(claim);
+  if (!wanted) return undefined;
+  const matches = [
+    ...new Set(
+      [...sentences.segment(direct)]
+        .map(({ segment }) => segment.trim())
+        .filter((text) => {
+          const normalized = normalize(text);
+          return normalized === wanted || normalized.includes(wanted);
+        }),
+    ),
+  ];
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+// Match complete original sentences, including scripts without spaces after punctuation.
+export function sourceSentence(source: string, evidence: string) {
+  const direct = directUserText(source).trim();
+  const text = evidence.trim();
+  return (
+    Boolean(text) &&
+    Boolean(userRequest(source, direct)) &&
+    (direct === text ||
+      [...sentences.segment(direct)].some(
+        ({ segment }) => segment.trim() === text,
+      ))
+  );
+}

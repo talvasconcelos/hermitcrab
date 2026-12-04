@@ -8,9 +8,9 @@ import {
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { Audit } from './audit.js';
-import { consume } from './approvals.js';
+import { archiveLimit as bundleLimit, consume } from './approvals.js';
 import { zone } from './policy.js';
-import { categories, record, stores } from './records.js';
+import { categories, collectionOf, record, stores } from './records.js';
 import {
   validateMemory,
   type Boundary,
@@ -39,7 +39,6 @@ import {
 import type { Harness } from '@earendil-works/pi-durable';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 
-const bundleLimit = 32 * 1024 * 1024;
 const memoryLimit = 12 * 1024 * 1024;
 const fileLimit = 512 * 1024;
 const maxFiles = 2_000;
@@ -48,7 +47,7 @@ const supportedPath = new RegExp(
   'u',
 );
 const storePath = new RegExp(
-  `^(?:(?:${stores.join('|')})/[^/]+\\.md|journal/[0-9]{4}-[0-9]{2}-[0-9]{2}\\.md)$`,
+  `^(?:(?:${stores.join('|')})/[^/]+\\.md|knowledge/(?:articles|books|docs|notes)/[^/]+\\.md|journal/[0-9]{4}-[0-9]{2}-[0-9]{2}\\.md)$`,
   'u',
 );
 const storeVersionPath = new RegExp(
@@ -119,10 +118,28 @@ function readMemory(root: string, state: string) {
 function readStores(root: string, state: string) {
   const files = new Map<string, Buffer>();
   let size = 0;
+  // Knowledge records live one folder deeper, in their collections; every other
+  // store stays flat. A collection folder and a loose record never collide.
+  const storeFiles = (dir: string, name: string) => {
+    const rows: string[] = [];
+    for (const file of stat(dir) ? readdirSync(folder(dir)).sort() : []) {
+      if (file.startsWith('.')) continue;
+      const path = join(dir, file);
+      if (stat(path)?.isDirectory()) {
+        if (name !== 'knowledge' || !collectionOf(file)) continue;
+        for (const nested of readdirSync(folder(path)).sort()) {
+          if (nested.startsWith('.') || !nested.endsWith('.md')) continue;
+          rows.push(`${file}/${nested}`);
+        }
+        continue;
+      }
+      if (file.endsWith('.md')) rows.push(file);
+    }
+    return rows;
+  };
   for (const name of [...stores, 'journal']) {
     const dir = join(root, name);
-    for (const file of stat(dir) ? readdirSync(folder(dir)).sort() : []) {
-      if (file.startsWith('.') || !file.endsWith('.md')) continue;
+    for (const file of storeFiles(dir, name)) {
       const path = `${name}/${file}`;
       if (!storePath.test(path)) refuse('unsupported store record');
       const raw = boundedBytes(join(dir, file), fileLimit);
@@ -284,6 +301,7 @@ export async function archive(
 
   const raw = boundedBytes(path, bundleLimit);
   if (!raw) refuse('archive not found');
+  const approvalArgs = [path, sha(raw)];
   let value: unknown;
   try {
     value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw));
@@ -394,17 +412,21 @@ export async function archive(
     }
     const saved = boundedBytes(join(ws.state, historyFile), historyBytes);
     const existingHistory = saved ? decodeHistory(saved, ws.identity) : [];
-    const byRef = new Map(
-      existingHistory.map((row) => [row.ref, JSON.stringify(row)]),
-    );
+    const byRef = new Map(existingHistory.map((row) => [row.ref, row]));
     for (const row of rows) {
       const old = byRef.get(row.ref);
       const incoming = JSON.stringify(row);
-      if (old && old !== incoming)
+      if (old && JSON.stringify(old) !== incoming)
         refuse(
-          `archive conflict session ${row.ref}: existing ${sha(old)}, incoming ${sha(incoming)}`,
+          `archive conflict session ${row.ref}: existing ${sha(JSON.stringify(old))}, incoming ${sha(incoming)}`,
         );
+      if (!old) byRef.set(row.ref, row);
     }
+    const mergedHistory = Buffer.from(JSON.stringify([...byRef.values()]));
+    if (mergedHistory.length > historyBytes)
+      refuse('archive history exceeds limits');
+    decodeHistory(mergedHistory, ws.identity);
+    const newHistory = !saved || byRef.size !== existingHistory.length;
     const additions = new Map<string, Buffer>();
     const current = readStores(ws.identityRoot, ws.state);
     for (const [file, incoming] of extras) {
@@ -416,20 +438,12 @@ export async function archive(
       if (!old) additions.set(file, incoming);
     }
     const newMemory = [...keys.keys()].some((key) => !existing.has(key));
-    if (
-      existing.size === keys.size &&
-      [...keys].every(([key, bytes]) => existing.get(key)?.equals(bytes)) &&
-      saved &&
-      byRef.size === rows.length &&
-      rows.every((row) => byRef.get(row.ref) === JSON.stringify(row)) &&
-      !newMemory &&
-      !additions.size
-    ) {
+    if (!newMemory && !additions.size && !newHistory) {
       return { status: 'unchanged', ...counts, ...report };
     }
     if (!token)
       refuse('archive destination is not empty; owner approval is required');
-    consume(ws, audit, 'import', [path], token);
+    consume(ws, audit, 'import', approvalArgs, token);
     let imported = 0;
     const written: string[] = [];
     try {
@@ -449,14 +463,14 @@ export async function archive(
         written.push(target);
         imported++;
       }
-      if (!saved) {
-        const target = join(ws.state, historyFile);
-        publish(target, Buffer.from(JSON.stringify(rows)), true);
-        written.push(target);
+      if (newHistory) {
+        // Publish last, atomically: a failed or interrupted replacement leaves the
+        // previous history intact, and no later write can trigger its rollback.
+        publish(join(ws.state, historyFile), mergedHistory, !saved);
         imported++;
       }
     } catch {
-      // Additions are new files only, so the merge can be undone exactly. The token
+      // Other additions are new files only, so they can be undone exactly. The token
       // stays spent; a retry recomputes the same plan from the untouched bundle.
       for (const target of written) {
         try {
@@ -474,6 +488,7 @@ export async function archive(
       .length
   )
     refuse('archive destination has live sessions');
+  if (token) consume(ws, audit, 'import', approvalArgs, token);
   ws.authorize();
   folder(ws.state);
   const stage = join(ws.state, 'archive-stage');

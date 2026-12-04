@@ -1,3 +1,5 @@
+import { MODEL_THINKING_LEVELS } from '@earendil-works/pi-ai/providers/model-schema';
+import type { ModelThinkingLevel } from '@earendil-works/pi-ai';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -124,6 +126,10 @@ export interface RegistryModel {
   maxTokens?: number;
   api?: (typeof modelApis)[number];
 }
+export interface ModelTuning {
+  reasoningEffort?: ModelThinkingLevel;
+  outputTokens?: number;
+}
 export interface Identity {
   active: boolean;
   archived?: boolean;
@@ -142,6 +148,7 @@ export interface WorkspacePolicy {
   policy: Identity;
   owner?: string;
   models: Record<string, RegistryModel>;
+  modelTuning?: Record<string, ModelTuning>;
   defaultModel?: string;
   interactiveMaxTurns?: number;
 }
@@ -207,6 +214,47 @@ export function validateWorkspace(value: unknown): WorkspacePolicy {
     for (const [name, spec] of Object.entries(value.models)) {
       if (!registryName.test(name)) refuse('invalid models registry key');
       models[name] = modelSpec(spec);
+    }
+  }
+  let modelTuning: WorkspacePolicy['modelTuning'];
+  if (value.modelTuning !== undefined) {
+    if (
+      !object(value.modelTuning) ||
+      Object.keys(value.modelTuning).length > 64
+    )
+      refuse('invalid model tuning');
+    modelTuning = {};
+    for (const [key, tuning] of Object.entries(value.modelTuning)) {
+      const slash = key.indexOf('/');
+      if (
+        slash < 1 ||
+        !registryName.test(key.slice(0, slash)) ||
+        !registryModelId.test(key.slice(slash + 1)) ||
+        !object(tuning) ||
+        Object.keys(tuning).some(
+          (field) => field !== 'reasoningEffort' && field !== 'outputTokens',
+        )
+      )
+        refuse('invalid model tuning');
+      const { reasoningEffort, outputTokens } = tuning;
+      if (
+        reasoningEffort !== undefined &&
+        !MODEL_THINKING_LEVELS.includes(reasoningEffort as ModelThinkingLevel)
+      )
+        refuse('invalid reasoning effort');
+      if (
+        outputTokens !== undefined &&
+        (typeof outputTokens !== 'number' ||
+          !Number.isSafeInteger(outputTokens) ||
+          outputTokens < 1)
+      )
+        refuse('invalid output tokens (expected a positive integer)');
+      modelTuning[key] = {
+        ...(reasoningEffort === undefined
+          ? {}
+          : { reasoningEffort: reasoningEffort as ModelThinkingLevel }),
+        ...(outputTokens === undefined ? {} : { outputTokens }),
+      };
     }
   }
   if (value.defaultModel !== undefined) {
@@ -287,6 +335,7 @@ export function validateWorkspace(value: unknown): WorkspacePolicy {
     policy: {} as Identity,
     owner: typeof value.owner === 'string' ? value.owner : undefined,
     models,
+    ...(modelTuning ? { modelTuning } : {}),
     ...(typeof value.defaultModel === 'string'
       ? { defaultModel: value.defaultModel }
       : {}),
