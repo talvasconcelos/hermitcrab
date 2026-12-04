@@ -688,8 +688,31 @@ test('Ollama inspect/correct uses only loopback with hosted consent disabled; re
     assert.deepEqual(
       request.tools.map((tool) => tool.function.name).sort(),
       requests.length === 1
-        ? ['assistant_name', 'tool_search']
-        : ['assistant_name', 'memory_correct', 'memory_inspect', 'tool_search'],
+        ? [
+            'assistant_name',
+            'list_items',
+            'memory_inspect',
+            'memory_recall',
+            'profile_manage',
+            'remember',
+            'reminder_list',
+            'session_search',
+            'tool_search',
+            'whats_left',
+          ]
+        : [
+            'assistant_name',
+            'list_items',
+            'memory_correct',
+            'memory_inspect',
+            'memory_recall',
+            'profile_manage',
+            'remember',
+            'reminder_list',
+            'session_search',
+            'tool_search',
+            'whats_left',
+          ],
     );
     const last = request.messages.at(-1);
     const inspected =
@@ -700,7 +723,7 @@ test('Ollama inspect/correct uses only loopback with hosted consent disabled; re
       requests.length === 1
         ? {
             name: 'tool_search',
-            arguments: { query: 'memory_inspect memory_correct', limit: 2 },
+            arguments: { query: 'memory_correct', limit: 1 },
           }
         : requests.length === 2
           ? { name: 'memory_inspect', arguments: { id } }
@@ -751,7 +774,7 @@ test('Ollama inspect/correct uses only loopback with hosted consent disabled; re
   try {
     result = await runtime.turn({
       request: 'ollama-fixture',
-      prompt: 'Inspect and explicitly correct the tea fact.',
+      prompt: `Inspect and explicitly correct the tea fact to: ${body}`,
     });
   } finally {
     await runtime.close();

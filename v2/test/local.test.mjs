@@ -88,7 +88,7 @@ const run = (root, args, options = {}) =>
     },
   );
 
-async function gateway(t, root) {
+async function gateway(t, root, gatewayEnv = {}) {
   const child = spawn(
     process.execPath,
     [
@@ -100,12 +100,12 @@ async function gateway(t, root) {
       'alpha',
       'gateway',
     ],
-    { env, stdio: ['ignore', 'ignore', 'pipe'] },
+    { env: { ...env, ...gatewayEnv }, stdio: ['ignore', 'ignore', 'pipe'] },
   );
   let stderr = '';
   child.stderr.on('data', (chunk) => (stderr += chunk));
   t.after(async () => {
-    if (child.exitCode !== null) return;
+    if (child.exitCode !== null || child.signalCode !== null) return;
     child.kill('SIGTERM');
     await new Promise((resolve) => child.once('exit', resolve));
   });
@@ -691,6 +691,180 @@ test('local gateway owns writes while inspection stays available', async (t) => 
   assert.equal(stop.status, 0, stop.stderr);
   await new Promise((resolve) => running.child.once('exit', resolve));
   assert.equal(existsSync(running.socket), false);
+});
+
+test('gateway lifecycle never signals a persisted PID and rejects stale or unrelated sockets', async (t) => {
+  const root = workspace(t);
+  const ws = new Workspace(root, 'alpha');
+  const running = await gateway(t, root);
+  const exited = once(running.child, 'exit');
+  running.child.kill('SIGKILL');
+  await exited;
+  assert.equal(existsSync(running.socket), true);
+  const pid = join(ws.state, 'gateway', 'local.pid');
+  const trace = join(root, 'signals.jsonl');
+  const spy = join(root, 'signal-spy.mjs');
+  writeFileSync(
+    spy,
+    `import { appendFileSync } from 'node:fs';
+process.kill = (pid, signal) => {
+  appendFileSync(${JSON.stringify(trace)}, JSON.stringify({pid, signal}) + '\\n');
+  return true;
+};`,
+  );
+  const options = { env: { NODE_OPTIONS: `--import=${spy}` } };
+  writeFileSync(pid, String(process.pid) + '\n');
+  t.after(() => run(root, ['gateway', 'stop'], options));
+  for (const socketPresent of [true, false]) {
+    if (!socketPresent) rmSync(running.socket);
+    const status = run(root, ['gateway', 'status', '--json'], options);
+    assert.equal(status.status, 0, status.stderr);
+    assert.deepEqual(JSON.parse(status.stdout), {
+      running: false,
+      socket: running.socket,
+      pid: null,
+    });
+    const stopped = run(root, ['gateway', 'stop'], options);
+    assert.equal(stopped.status, 1);
+    assert.match(stopped.stderr, /no local gateway is running/);
+    assert.equal(
+      existsSync(trace),
+      false,
+      'stop must not send even a probe signal',
+    );
+  }
+
+  // A listener at the right path is not enough: it must answer our protocol.
+  const mode = join(root, 'socket-mode');
+  const foreign = spawn(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `import { createServer } from 'node:net';
+import { readFileSync } from 'node:fs';
+createServer(s => { s.on('error', () => {}); s.on('data', () => {
+  const mode = readFileSync(${JSON.stringify(mode)}, 'utf8');
+  if (mode === 'silent') return;
+  s.write(JSON.stringify(mode === 'denied' ? {type:'error',message:'synthetic status denial'} :
+    mode === 'unrelated' ? {type:'status',pid:${process.pid}} :
+    {type:'status',pid:${process.pid},gateway:'hermitcrab',workspace:${JSON.stringify(root)},identity:'beta'}) + '\\n');
+}); }).listen(${JSON.stringify(running.socket)}, () => console.log('ready'));`,
+    ],
+    { env, stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  t.after(() => foreign.kill('SIGKILL'));
+  await once(foreign.stdout, 'data');
+  for (const [value, message] of [
+    ['unrelated', /invalid local gateway status/],
+    ['foreign-identity', /invalid local gateway status/],
+    ['silent', /local gateway did not answer/],
+    ['denied', /synthetic status denial/],
+  ]) {
+    writeFileSync(mode, value);
+    for (const command of ['status', 'stop']) {
+      const result = run(root, ['gateway', command], options);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, message);
+      assert.equal(result.stdout, '');
+    }
+    assert.equal(existsSync(trace), false);
+  }
+});
+
+test('gateway lifecycle recovers stale state under the writer lease and shuts down through its live socket', async (t) => {
+  const root = workspace(t);
+  const ws = new Workspace(root, 'alpha');
+  const crashed = await gateway(t, root);
+  const exited = once(crashed.child, 'exit');
+  crashed.child.kill('SIGKILL');
+  await exited;
+  const stale = statSync(crashed.socket).ino;
+  const lease = lockWorkspace(root);
+  try {
+    const blocked = run(root, ['gateway']);
+    assert.equal(blocked.status, 1);
+    assert.match(blocked.stderr, /workspace already has a writer/);
+    assert.equal(statSync(crashed.socket).ino, stale);
+  } finally {
+    lease.close();
+  }
+  t.after(() => run(root, ['gateway', 'stop']));
+  const chats = await Promise.all(
+    [1, 2].map(async (n) => {
+      const child = spawn(
+        process.execPath,
+        [cli, '--workspace', root, '--identity', 'alpha', 'chat'],
+        { env },
+      );
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (chunk) => (stdout += chunk));
+      child.stderr.on('data', (chunk) => (stderr += chunk));
+      child.stdin.end(`synthetic recovery ${n}\n`);
+      const [code] = await once(child, 'exit');
+      assert.equal(code, 0, stderr);
+      assert.match(stdout, /No fixture action requested/);
+    }),
+  );
+  assert.equal(chats.length, 2);
+  assert.equal(sessions(root).length, 2);
+  const healthy = JSON.parse(run(root, ['gateway', 'status']).stdout);
+  assert.equal(healthy.running, true);
+  assert.ok(Number.isSafeInteger(healthy.pid) && healthy.pid > 0);
+  assert.equal(run(root, ['gateway', 'start']).status, 0);
+  assert.equal(
+    JSON.parse(run(root, ['gateway', 'status']).stdout).pid,
+    healthy.pid,
+  );
+  assert.match(run(root, ['tick']).stderr, /workspace already has a writer/);
+  assert.equal(
+    run(root, ['gateway', 'status'], { identity: 'beta' }).status,
+    1,
+  );
+  assert.equal(run(root, ['gateway', 'stop'], { identity: 'beta' }).status, 1);
+  assert.equal(
+    JSON.parse(run(root, ['gateway', 'status']).stdout).pid,
+    healthy.pid,
+  );
+
+  const control = await connectLocal(ws);
+  await assert.rejects(
+    control.command('gateway-stop', ['0']),
+    /changed before shutdown/,
+  );
+  control.close();
+  rmSync(join(ws.state, 'gateway', 'local.pid'));
+  assert.equal(
+    JSON.parse(run(root, ['gateway', 'status']).stdout).pid,
+    healthy.pid,
+  );
+  // A stale/reused PID must not redirect an otherwise healthy shutdown.
+  writeFileSync(
+    join(ws.state, 'gateway', 'local.pid'),
+    String(process.pid) + '\n',
+  );
+  const guard = join(root, 'no-signals.mjs');
+  writeFileSync(
+    guard,
+    `process.kill = () => { throw new Error('PID signalling forbidden'); };`,
+  );
+  const stopped = run(root, ['gateway', 'stop'], {
+    env: { NODE_OPTIONS: `--import=${guard}` },
+  });
+  assert.equal(stopped.status, 0, stopped.stderr);
+  assert.deepEqual(JSON.parse(stopped.stdout), {
+    status: 'stopped',
+    pid: healthy.pid,
+  });
+  assert.equal(existsSync(crashed.socket), false);
+  assert.equal(existsSync(join(ws.state, 'gateway', 'local.pid')), false);
+  assert.equal(
+    JSON.parse(run(root, ['gateway', 'status']).stdout).running,
+    false,
+  );
+  const released = lockWorkspace(root);
+  released.close();
 });
 
 test('chat starts fresh on reconnect and restart; explicit session refs resume', async (t) => {
@@ -2339,4 +2513,64 @@ test('settings add a second local connection without overwriting the first or ch
   assert.match(jobs.stderr, /extraction: local\/memory-model \(local\)/);
   assert.match(jobs.stderr, /journal: openai\/gpt-4.1-mini \(online\)/);
   assert.equal(running.child.exitCode, null);
+});
+
+test('Telegram authentication outage leaves real local chat and due reminders available', async (t) => {
+  const root = workspace(t);
+  writeFileSync(
+    join(root, 'gateway.json'),
+    JSON.stringify({
+      telegram: { botId: '900' },
+      bindings: [
+        {
+          channel: 'telegram',
+          account: '900',
+          sender: '123',
+          chat: '123',
+          identity: 'alpha',
+        },
+      ],
+    }),
+  );
+  const preload = join(root, 'telegram-outage.mjs');
+  writeFileSync(
+    preload,
+    `globalThis.fetch = async () => { throw new Error('Synthetic Telegram outage'); };`,
+  );
+  await gateway(t, root, {
+    NODE_OPTIONS: `--import=${preload}`,
+    HERMITCRAB_TELEGRAM_TOKEN: '900:' + 'x'.repeat(32),
+  });
+  const ws = new Workspace(root, 'alpha');
+  const connection = await connectLocal(ws);
+  t.after(() => connection.close());
+  const status = await connection.command('gateway-status', []);
+  assert.match(status.transports.join(' '), /Telegram unavailable/);
+  const chat = run(root, ['chat'], {
+    input: 'Local chat during Telegram outage\n',
+  });
+  assert.equal(chat.status, 0, chat.stderr);
+  assert.match(chat.stdout, /No fixture action requested/);
+  let reminder;
+  connection.onReminder((e) => {
+    reminder = e;
+  });
+  const fixed = Date.parse('2026-01-01T00:00:00Z');
+  const { Reminders } = await import('../dist/reminders.js');
+  const { localRoute } = await import('../dist/channel.js');
+  new Reminders(ws, () => fixed).create({
+    title: 'Outage reminder',
+    body: 'LOCAL_OUTAGE_CANARY',
+    kind: 'at',
+    at: new Date(fixed + 1000).toISOString(),
+    source: 'owner:fixture',
+    destination: localRoute(ws),
+  });
+  await connection.turn(
+    '51111111-1111-4111-8111-111111111111',
+    'Deliver due local work',
+  );
+  const deadline = Date.now() + 5000;
+  while (!reminder && Date.now() < deadline) await sleep(25);
+  assert.equal(reminder?.body, 'LOCAL_OUTAGE_CANARY');
 });

@@ -217,7 +217,7 @@ for (const identity of ['alpha', 'beta'])
         assert.match(guide, /one short paragraph/);
         assert.match(guide, /distinct validation modes/);
         assert.match(guide, /Cite only inspected evidence/);
-        assert.match(guide, /exit steps, fees, timelocks and expiry/);
+        assert.doesNotMatch(guide, /custody, exit steps|timelocks and expiry/);
         const discovery =
           /call tool_search with (\{"query":"web_search","limit":1\})/u.exec(
             guide,
@@ -227,7 +227,18 @@ for (const identity of ['alpha', 'beta'])
         const last = payload.messages.at(-1);
         let call;
         if (calls.length === 0) {
-          assert.deepEqual(offered, ['assistant_name', 'tool_search']);
+          assert.deepEqual(offered, [
+            'assistant_name',
+            'profile_manage',
+            'whats_left',
+            'memory_inspect',
+            'memory_recall',
+            'session_search',
+            'remember',
+            'list_items',
+            'reminder_list',
+            'tool_search',
+          ]);
           call = [
             'tool_search',
             scenario === 'catalog miss'
@@ -308,11 +319,16 @@ for (const identity of ['alpha', 'beta'])
       assert.ok(webResult);
     });
 
-test('stored research sources retain validation and exit qualifications with evidence-only summary guidance', async (t) => {
+test('research guidance remains general and summaries cite only inspected sources across topics', async (t) => {
   const root = fixture(t);
   const { pages, unfetched } = JSON.parse(
     readFileSync(new URL('./research-source.json', import.meta.url)),
   );
+  pages.push({
+    url: 'https://example.com/home-compost',
+    title: 'Home compost guidance',
+    text: 'Synthetic garden guidance: mix dry leaves with vegetable scraps and keep the pile moist. Meat scraps are excluded. The linked product page has not been inspected.',
+  });
   const inspected = [];
   t.mock.method(dns, 'lookup', async () => [
     { address: '93.184.216.34', family: 4 },
@@ -355,8 +371,10 @@ test('stored research sources retain validation and exit qualifications with evi
     assert.match(guide, /one short paragraph/);
     assert.match(guide, /distinct validation modes/);
     assert.match(guide, /Cite only inspected evidence/);
-    assert.match(guide, /Distinguish base-protocol outputs from issued assets/);
-    assert.match(guide, /exit steps, fees, timelocks and expiry/);
+    assert.doesNotMatch(
+      guide,
+      /base-protocol outputs|issued assets|custody, exit steps|timelocks and expiry/,
+    );
     const last = payload.messages.at(-1);
     let call;
     if (!payload.tools.some((tool) => tool.function.name === 'web_fetch'))
@@ -370,7 +388,9 @@ test('stored research sources retain validation and exit qualifications with evi
     const summary =
       current === 0
         ? `Arkade Assets adds issued assets to Arkade. The article says offchain operations use signer validation without an external asset indexer; onchain asset transitions require indexers. [ArkLabs](${pages[0].url})`
-        : `A VTXO is a virtual Bitcoin output, distinct from issued assets. Unilateral exit requires transaction data, broadcasting and confirmations, fees and timelocks, before batch expiry. The documented presigned BTC-only helper excludes asset-bearing VTXOs. [SDK](${pages[1].url})`;
+        : current === 1
+          ? `A VTXO is a virtual Bitcoin output, distinct from issued assets. Unilateral exit requires transaction data, broadcasting and confirmations, fees and timelocks, before batch expiry. The documented presigned BTC-only helper excludes asset-bearing VTXOs. [SDK](${pages[1].url})`
+          : `Mix dry leaves and vegetable scraps, keep the pile moist and exclude meat scraps. [Garden guidance](${pages[2].url})`;
     const delta = call
       ? {
           role: 'assistant',
@@ -397,7 +417,7 @@ test('stored research sources retain validation and exit qualifications with evi
     for (current = 0; current < pages.length; current++) {
       const turn = await runtime.turn({
         request: `source-${current}`,
-        prompt: `Inspect ${pages[current].url} and ${current ? 'explain VTXOs and unilateral exit constraints briefly' : 'give a brief summary of Arkade Assets'}.`,
+        prompt: `Inspect ${pages[current].url} and ${current === 2 ? 'summarize home compost advice briefly' : current ? 'explain VTXOs and unilateral exit constraints briefly' : 'give a brief summary of Arkade Assets'}.`,
       });
       assert.equal(turn.status, 'done');
       const answer = turn.answer
@@ -410,7 +430,11 @@ test('stored research sources retain validation and exit qualifications with evi
       assert.ok(!answer.includes(unfetched));
       assert.match(
         answer,
-        current ? /fees and timelocks/ : /offchain.*onchain/,
+        current === 2
+          ? /exclude meat scraps/
+          : current
+            ? /fees and timelocks/
+            : /offchain.*onchain/,
       );
     }
   } finally {

@@ -401,6 +401,7 @@ export async function ingestPage(
   ws: Workspace,
   input: string,
   fetcher: (url: string) => Promise<Page> = fetchPage,
+  collection = 'articles',
 ) {
   const page = await fetcher(input);
   const source = `url:${page.url}`;
@@ -432,6 +433,7 @@ export async function ingestPage(
     title: page.title.slice(0, 200),
     body: page.text,
     source,
+    collection,
   });
   return {
     status: created.status === 'unchanged' ? 'unchanged' : 'ingested',

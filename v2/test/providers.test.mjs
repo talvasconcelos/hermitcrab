@@ -17,6 +17,7 @@ import { test } from 'node:test';
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all';
 import { FileCredentialStore } from '../dist/auth.js';
 import { MemoryStore } from '../dist/memory/store.js';
+import { initOnboarding } from '../dist/onboarding.js';
 import { openRuntime } from '../dist/pi/runtime.js';
 import { Workspace } from '../dist/workspace.js';
 
@@ -213,6 +214,95 @@ test('OpenRouter uses a bounded native reply budget and keeps reported cache acc
   } finally {
     await runtime.close();
   }
+});
+
+test('named model tuning applies to interactive requests and clears on the same session', async (t) => {
+  const root = fixture(t);
+  const ws = new Workspace(root, 'alpha');
+  const selected = {
+    provider: 'openrouter',
+    modelId: 'thinkingmachines/inkling-2-mini',
+  };
+  const clock = () => Date.parse('2026-03-08T09:00:00Z');
+  initOnboarding(ws.state, clock());
+  json(root, ['model', 'add', 'inkling', selected.provider, selected.modelId]);
+  json(root, [
+    'config',
+    'set',
+    'hosted',
+    `${selected.provider}/${selected.modelId}`,
+  ]);
+  json(root, ['model', 'tune', 'inkling', 'reasoning-effort', 'low']);
+  json(root, ['model', 'tune', 'inkling', 'output-tokens', '8192']);
+  assert.equal(
+    run(root, ['model', 'tune', 'inkling', 'output-tokens', '0']).status,
+    1,
+  );
+  assert.deepEqual(json(root, ['model', 'show', 'inkling']).tuning, {
+    reasoningEffort: 'low',
+    outputTokens: 8192,
+  });
+
+  const old = process.env.OPENROUTER_API_KEY;
+  process.env.OPENROUTER_API_KEY = 'synthetic-not-a-real-credential';
+  t.after(() => {
+    if (old === undefined) delete process.env.OPENROUTER_API_KEY;
+    else process.env.OPENROUTER_API_KEY = old;
+  });
+  const seen = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(new URL(url).hostname, 'openrouter.ai');
+    const body = JSON.parse(init.body);
+    const learning = body.messages[0].content.startsWith('Extract only');
+    seen.push([
+      learning,
+      body.reasoning?.effort,
+      body.max_tokens ?? body.max_completion_tokens,
+    ]);
+    const chunk = {
+      id: 'tuning',
+      object: 'chat.completion.chunk',
+      created: 0,
+      model: selected.modelId,
+      choices: [
+        {
+          index: 0,
+          delta: {
+            role: 'assistant',
+            content: learning ? '{"skip":true,"insights":[]}' : 'OK',
+          },
+          finish_reason: 'stop',
+        },
+      ],
+    };
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  });
+  const turn = async (id) => {
+    const runtime = await openRuntime(new MemoryStore(ws), selected, clock);
+    try {
+      const result = await runtime.turn({
+        request: `tuning-${id}`,
+        prompt: 'Answer briefly.',
+      });
+      assert.equal(result.status, 'done');
+      await runtime.afterReply();
+    } finally {
+      await runtime.close();
+    }
+  };
+  for (const id of [1, 2, 3]) await turn(id);
+  json(root, ['model', 'tune', 'inkling', 'reasoning-effort', '--clear']);
+  json(root, ['model', 'tune', 'inkling', 'output-tokens', '--clear']);
+  assert.equal(json(root, ['model', 'show', 'inkling']).tuning, undefined);
+  await turn(4);
+  assert.deepEqual(seen, [
+    [false, 'low', 8192],
+    [false, 'low', 8192],
+    [false, 'low', 8192],
+    [false, 'none', 2048],
+  ]);
 });
 
 test('Codex identifies HermitCrab through the guarded native SSE adapter', async (t) => {

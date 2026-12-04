@@ -12,7 +12,6 @@ import { join } from 'node:path';
 import { MemoryStore } from './memory/store.js';
 import { record, withSource } from './records.js';
 import { allow } from './policy.js';
-import { directUserText } from './pi/provenance.js';
 import {
   boundedBytes,
   folder,
@@ -28,11 +27,12 @@ import {
 const stateLimit = 4096;
 const auditLimit = 512 * 1024;
 const profileLimit = 64 * 1024;
-const maxTurns = 12;
-const maxSessions = 3;
-const extractEvery = 3;
-// Live free-router extraction exhausted 1,024 tokens and then the five-second deadline.
-export const extractionTimeout = 10_000;
+// Onboarding phases out instead of stopping cold: a normal user needs weeks of
+// ordinary conversations before the assistant has met them properly.
+const maxTurns = 300;
+const maxSessions = 30;
+// Keep validating legacy counters in existing onboarding state.
+const recoveryLimit = 2;
 export const profileFiles = ['USER.md', 'IDENTITY.md'] as const;
 type Target = (typeof profileFiles)[number];
 type State = {
@@ -44,14 +44,11 @@ type State = {
   sessions: number;
   last_conversation: string | null;
   last_extraction_turn: number;
+  learning_retry?: number;
   last_submission?: number;
 };
-type ChatText = { role: 'user' | 'assistant'; text: string };
 const section = '## Onboarding Insights';
-// One admission rule for onboarding and reflection: an always-loaded profile
-// holds only explicit cross-topic defaults, never contextual facts.
-export const profileAdmission =
-  'Admit an insight to a profile only under this rule: it must be an explicit cross-topic default — a standing preference about how the assistant should reply or what applies across topics, stated by the user in their own words. Contextual or topic-specific claims (for example recipe units, one project, one document, or the current request) are not profile insights; they stay in retrievable memory. USER.md receives only those cross-topic defaults. IDENTITY.md receives only the assistant\'s chosen name, role, or standing persona that the user explicitly set. Mark every insight with "scope":"cross-topic" or "scope":"contextual"; a contextual entry is refused.';
+const about = '## About the person';
 const normalize = (text: string) =>
   text.normalize('NFKC').replace(/\s+/gu, ' ').trim();
 const key = (text: string) => normalize(text).toLowerCase();
@@ -73,6 +70,7 @@ const fresh = (now: string): State => ({
   sessions: 1,
   last_conversation: null,
   last_extraction_turn: 0,
+  learning_retry: 0,
 });
 
 export function initOnboarding(root: string, now: number) {
@@ -124,9 +122,9 @@ function bullet(value: unknown) {
   if (body && printable(body) && [...body].length <= 198) return '- ' + body;
 }
 
-function managed(text: string) {
+function managed(text: string, heading = section) {
   const lines = text.split(/\r?\n/u);
-  const start = lines.indexOf(section);
+  const start = lines.indexOf(heading);
   if (start === -1) return { lines, start, end: -1, bullets: [] as string[] };
   const next = lines.findIndex(
     (line, i) => i > start && /^#{1,2}\s/u.test(line),
@@ -142,15 +140,15 @@ function managed(text: string) {
   };
 }
 
-function replaceManaged(text: string, values: string[]) {
-  const { lines, start, end, bullets } = managed(text);
+function replaceManaged(text: string, values: string[], heading = section) {
+  const { lines, start, end, bullets } = managed(text, heading);
   if (start === -1)
     return (
       (text ? text.replace(/\n*$/u, '') + '\n\n' : '') +
-      [section, ...values, ''].join('\n')
+      [heading, ...values, ''].join('\n')
     );
   if (
-    lines.lastIndexOf(section) !== start ||
+    lines.lastIndexOf(heading) !== start ||
     lines
       .slice(start + 1, end)
       .some((line) => line.trim() && !bullets.includes(line))
@@ -161,12 +159,16 @@ function replaceManaged(text: string, values: string[]) {
   const eol = raw[start]?.endsWith('\r\n') ? '\r\n' : '\n';
   return (
     raw.slice(0, start).join('') +
-    [section, ...values, ''].join(eol) +
+    [heading, ...values, ''].join(eol) +
     (end < raw.length ? eol + raw.slice(end).join('') : '')
   );
 }
 
-type Removed = { status: 'rejected' | 'forgotten'; line?: string };
+type Removed = {
+  status: 'rejected' | 'forgotten';
+  line?: string;
+  heading?: typeof about;
+};
 const digest = /^[a-f0-9]{64}$/u;
 
 export class Onboarding {
@@ -254,6 +256,7 @@ export class Onboarding {
         !count(s.turns, 0, maxTurns) ||
         !count(s.sessions, 1, maxSessions) ||
         !count(s.last_extraction_turn, 0, s.turns) ||
+        !count(s.learning_retry ?? 0, 0, recoveryLimit) ||
         (s.last_conversation !== null &&
           (typeof s.last_conversation !== 'string' ||
             !/^[1-9][0-9]{0,15}$/u.test(s.last_conversation) ||
@@ -290,6 +293,7 @@ export class Onboarding {
         sessions: 1,
         last_conversation: null,
         last_extraction_turn: 0,
+        learning_retry: 0,
       });
     else if (action === 'pause') next.status = 'paused';
     else if (action === 'complete') next.status = 'completed';
@@ -347,6 +351,8 @@ export class Onboarding {
           !(
             (row.status === 'rejected' && row.line === undefined) ||
             (row.status === 'forgotten' &&
+              (row.heading === undefined ||
+                (target === 'USER.md' && row.heading === about)) &&
               typeof row.line === 'string' &&
               bullet(displayLine(row.line)) === displayLine(row.line) &&
               this.id(target, row.line) === id)
@@ -618,13 +624,16 @@ export class Onboarding {
     const { raw, text } = this.read(target);
     const removed = this.removed(target);
     const revision = sha(JSON.stringify([sha(raw ?? ''), removed]));
-    const items = managed(text).bullets;
-    const visible = items
-      .map((line) => ({
-        id: this.id(target, line),
-        line,
-        bullet: this.visibleLine(line),
-      }))
+    const headings = target === 'USER.md' ? [section, about] : [section];
+    const visible = headings
+      .flatMap((heading) =>
+        managed(text, heading).bullets.map((line) => ({
+          id: this.id(target, line),
+          heading,
+          line,
+          bullet: this.visibleLine(line),
+        })),
+      )
       .filter(
         ({ id, bullet }) => bullet !== undefined && !Object.hasOwn(removed, id),
       );
@@ -644,8 +653,11 @@ export class Onboarding {
       refuse('stale profile revision; inspect this target again');
     const id = args.id;
     if (!id || !digest.test(id)) refuse('profile insight not found');
-    let next = items;
     const tombstone = removed[id];
+    const item = visible.find((entry) => entry.id === id);
+    const heading = tombstone?.heading ?? item?.heading ?? section;
+    const items = managed(text, heading).bullets;
+    let next = items;
     const store = new MemoryStore(this.ws);
     let sourceChange:
       | {
@@ -674,7 +686,6 @@ export class Onboarding {
       if (!items.includes(tombstone.line)) next = [...items, tombstone.line];
       delete removed[id];
     } else {
-      const item = visible.find((i) => i.id === id);
       if (!item) refuse('profile insight not found');
       const replacement =
         args.action === 'correct' ? bullet(args.bullet) : undefined;
@@ -690,8 +701,10 @@ export class Onboarding {
       next = items.filter((line) => this.id(target, line) !== id);
       if (
         replacement &&
-        !next.some(
-          (line) => this.id(target, line) === this.id(target, replacement),
+        !headings.some((h) =>
+          managed(text, h).bullets.some(
+            (line) => this.id(target, line) === this.id(target, replacement),
+          ),
         )
       )
         next.push(replacement);
@@ -731,7 +744,11 @@ export class Onboarding {
       }
       removed[id] =
         args.action === 'forget'
-          ? { status: 'forgotten', line: item.line }
+          ? {
+              status: 'forgotten',
+              line: item.line,
+              ...(heading === about ? { heading: about } : {}),
+            }
           : { status: 'rejected' };
     }
     if (
@@ -747,7 +764,7 @@ export class Onboarding {
           binding: this.ws.binding,
           target,
           before: raw?.toString() ?? null,
-          next: replaceManaged(text, next),
+          next: replaceManaged(text, next, heading),
           ledgerBefore: JSON.stringify(this.removed(target)),
           ledgerAfter: JSON.stringify(removed),
           source: sourceChange,
@@ -757,23 +774,14 @@ export class Onboarding {
       this.boundary?.('profile-intent');
       await this.recover(target);
     } else
-      this.write(target, raw, replaceManaged(text, next), () =>
+      this.write(target, raw, replaceManaged(text, next, heading), () =>
         publish(this.removalPath(target, true)!, JSON.stringify(removed)),
       );
     this.audit('written', `explicit profile ${args.action}`, target);
     return { status: args.action, id };
   }
 
-  async settle(
-    conversation: string,
-    submission: number,
-    prepare: () => Promise<ChatText[]>,
-    beforeModel: () => Promise<boolean>,
-    model: (messages: ChatText[]) => Promise<string>,
-    allows: (text: string) => boolean,
-  ) {
-    const started = this.clock();
-    let phase = 'state';
+  settle(conversation: string, submission: number) {
     try {
       const state = this.state();
       if (
@@ -793,9 +801,7 @@ export class Onboarding {
           ),
       );
       const faded = turns >= maxTurns || sessions >= maxSessions;
-      const extract =
-        !faded && turns - state.last_extraction_turn >= extractEvery;
-      const next: State = {
+      this.save({
         ...state,
         turns,
         sessions,
@@ -803,195 +809,10 @@ export class Onboarding {
         last_submission: submission,
         last_updated_at: this.now(),
         status: faded ? 'completed' : 'active',
-        last_extraction_turn: extract ? turns : state.last_extraction_turn,
-      };
-      // Claim before any optional work; never replay an attempted provider call.
-      this.save(next);
+      });
       if (faded) this.audit('faded', 'turn or session threshold reached');
-      if (!extract) return;
-      phase = 'priority';
-      if (!(await beforeModel())) {
-        this.audit('skipped', 'reminder priority or shutdown');
-        return;
-      }
-      phase = 'evidence';
-      const messages = await prepare();
-      if (!messages.some(({ role }) => role === 'user')) {
-        this.audit('skipped', 'no eligible user evidence');
-        return;
-      }
-      phase = 'model';
-      const output = await model(messages);
-      phase = 'apply';
-      this.apply(output, messages, allows);
-    } catch (error) {
-      const category =
-        error instanceof Error &&
-        ['TimeoutError', 'AbortError', 'ProviderError', 'LengthError'].includes(
-          error.name,
-        )
-          ? error.name
-          : error instanceof Refusal
-            ? 'Refusal'
-            : 'Error';
-      this.safeAudit(
-        'failed',
-        `optional learning failed: phase=${phase}; category=${category}; duration_ms=${Math.max(0, this.clock() - started)}`,
-      );
-    }
-  }
-
-  promotePreferences(
-    output: string,
-    facts: readonly { id: string; text: string }[],
-    allows: (text: string) => boolean,
-  ) {
-    const grounded = new Map(
-      facts.map(({ id, text }) => [normalize(text), id]),
-    );
-    this.apply(output, [], allows, grounded);
-  }
-
-  private apply(
-    output: string,
-    messages: ChatText[],
-    allows: (text: string) => boolean,
-    grounded?: ReadonlyMap<string, string>,
-  ) {
-    let value: unknown;
-    try {
-      if (output.length <= 8000) value = JSON.parse(output);
     } catch {
-      /* Refuse below. */
-    }
-    if (
-      !object(value) ||
-      typeof value.skip !== 'boolean' ||
-      !Array.isArray(value.insights) ||
-      Object.keys(value).some((k) => k !== 'skip' && k !== 'insights') ||
-      value.insights.length > 12 ||
-      (value.skip && value.insights.length)
-    ) {
-      this.audit('validation_failed', 'invalid extraction payload');
-      return;
-    }
-    if (value.skip || !value.insights.length) {
-      this.audit('skipped', 'no insight');
-      return;
-    }
-    const user = messages
-      .filter(({ role }) => role === 'user')
-      .map(({ text }) => normalize(directUserText(text)));
-    for (const row of value.insights) {
-      const target =
-        object(row) &&
-        (row.target === 'IDENTITY.md' || row.target === 'USER.md')
-          ? row.target
-          : undefined;
-      let line = object(row) ? bullet(row.bullet) : undefined;
-      const evidence =
-        object(row) &&
-        typeof row.evidence === 'string' &&
-        row.evidence.length <= 3000
-          ? normalize(row.evidence)
-          : '';
-      const source = grounded?.get(evidence);
-      if (
-        !target ||
-        !line ||
-        !evidence ||
-        !object(row) ||
-        Object.keys(row).length !== 6 ||
-        (row.scope !== 'cross-topic' && row.scope !== 'contextual') ||
-        typeof row.reason !== 'string' ||
-        row.reason.length > 300 ||
-        typeof row.confidence !== 'number' ||
-        row.confidence < 0.75 ||
-        row.confidence > 1 ||
-        (grounded
-          ? !source || target !== 'USER.md' || line !== bullet(evidence)
-          : !user.some((text) => text.includes(evidence))) ||
-        !allows(evidence) ||
-        !allows(line)
-      ) {
-        this.audit(
-          'validation_failed',
-          'claim declined by schema, confidence, or evidence gate',
-          target,
-          evidence || undefined,
-        );
-        continue;
-      }
-      if (object(row) && row.scope === 'contextual') {
-        this.audit(
-          'skipped',
-          'contextual claim stays in retrievable memory',
-          target,
-          evidence,
-        );
-        continue;
-      }
-      if (target === 'USER.md' && !grounded) {
-        if (Object.hasOwn(this.removed(target), this.id(target, line))) {
-          this.audit('skipped', 'suppressed profile insight', target, evidence);
-          continue;
-        }
-        // New preferences use the same evidence text as memory extraction/reflection.
-        line = bullet(evidence);
-        if (
-          !line ||
-          !user.some(
-            (text) =>
-              text === evidence ||
-              text.split(/(?<=[.!?])\s+/u).includes(evidence),
-          )
-        ) {
-          this.audit(
-            'validation_failed',
-            'preference requires a complete evidence sentence',
-            target,
-            evidence,
-          );
-          continue;
-        }
-      }
-      try {
-        const { raw, text } = this.read(target);
-        const items = managed(text).bullets;
-        if (Object.hasOwn(this.removed(target), this.id(target, line)))
-          this.audit('skipped', 'suppressed profile insight', target, evidence);
-        else if (
-          items.some((item) => this.id(target, item) === this.id(target, line))
-        ) {
-          if (source) {
-            const linked = `${line} <!-- memory:${source} -->`;
-            const next = items.map((item) =>
-              this.id(target, item) === this.id(target, line) ? linked : item,
-            );
-            if (next.some((item, i) => item !== items[i]))
-              this.write(target, raw, replaceManaged(text, next));
-          }
-          this.audit(
-            'duplicate',
-            'profile insight already exists',
-            target,
-            evidence,
-          );
-        } else if (items.length >= 6)
-          this.audit('skipped', 'profile section full', target, evidence);
-        else {
-          const linked = source ? `${line} <!-- memory:${source} -->` : line;
-          this.write(target, raw, replaceManaged(text, [...items, linked]));
-          this.audit('written', 'grounded profile insight', target, evidence);
-        }
-      } catch {
-        this.safeAudit(
-          'failed',
-          'profile write refused or requires review',
-          target,
-          evidence,
-        );
-      }
+      this.safeAudit('failed', 'onboarding turn count could not be saved');
     }
   }
 }
