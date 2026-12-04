@@ -43,6 +43,28 @@ const facts = (root, slug = 'alpha') =>
   join(identity(root, slug), 'memory', 'facts');
 const versions = (root, factId = id) =>
   join(root, 'system/hermitcrab-v2/alpha/memory/versions', factId);
+// Everyday commands print human text; --json keeps the exact data for tests.
+const dataCommand = (args) =>
+  [
+    'list',
+    'show',
+    'recall',
+    'whats-left',
+    'journal',
+    'session',
+    'store',
+    'reminder',
+    'save',
+    'correct',
+    'undo',
+    'forget',
+    'restore',
+    'ingest',
+    'tick',
+  ].includes(args[0] ?? '') ||
+  (args[0] === 'status' && args.length > 1);
+const scripting = (args) => (dataCommand(args) ? [...args, '--json'] : args);
+
 const run = (root, slug, args, options = {}) =>
   spawnSync(
     process.execPath,
@@ -53,7 +75,7 @@ const run = (root, slug, args, options = {}) =>
       root,
       '--identity',
       slug,
-      ...args,
+      ...scripting(args),
     ],
     { encoding: 'utf8', timeout: 20000, env, ...options },
   );

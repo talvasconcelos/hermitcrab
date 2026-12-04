@@ -246,6 +246,107 @@ test('a clean home can resume setup, pick an installed model and chat without st
   );
 });
 
+test('a bare hc sets up a fresh home and reaches the first reply in one command', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'hc-first-'));
+  const root = join(home, '.hermitcrab');
+  mkdirSync(root, { recursive: true });
+  const server = createHttpServer(async (request, response) => {
+    if (request.url === '/v1/models') {
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({ data: [{ id: 'tiny' }] }));
+      return;
+    }
+    if (request.url === '/v1/chat/completions') {
+      for await (const chunk of request) void chunk;
+      const chunk = {
+        id: 'first-reply',
+        object: 'chat.completion.chunk',
+        created: 0,
+        model: 'tiny',
+        choices: [
+          {
+            index: 0,
+            delta: { role: 'assistant', content: 'PTY_SETUP_REPLY ready.' },
+            finish_reason: 'stop',
+          },
+        ],
+      };
+      response.setHeader('content-type', 'text/event-stream');
+      response.end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  t.after(() => {
+    if (
+      existsSync(
+        localSocket({ state: join(root, 'system', 'hermitcrab-v2', 'alpha') }),
+      )
+    )
+      run(root, ['gateway', 'stop']);
+    server.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const url = `http://127.0.0.1:${server.address().port}/v1`;
+  const child = spawn(
+    'python3',
+    [pty, process.execPath, cli, root, 'alpha', 'bare', url, 'Help me start.'],
+    { env: { ...env, HOME: home }, signal: AbortSignal.timeout(60_000) },
+  );
+  let output = '';
+  child.stdout.setEncoding('utf8').on('data', (chunk) => (output += chunk));
+  child.stderr.setEncoding('utf8').on('data', (chunk) => (output += chunk));
+  const [status] = await once(child, 'close');
+  assert.equal(status, 0, output.slice(-2000));
+  assert.match(output, /Choose an installed local model/);
+  assert.match(output, /PTY_SETUP_REPLY/);
+  assert.doesNotMatch(output, /Usage: hc/);
+});
+
+test('chat without a model walks through setup instead of refusing', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'hc-chat-setup-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const server = createHttpServer(async (request, response) => {
+    if (request.url === '/v1/models') {
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({ data: [{ id: 'tiny' }] }));
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  t.after(() => server.close());
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const input = `1\nhttp://127.0.0.1:${server.address().port}/v1\nyes\n1\n`;
+  // Async, so this process can answer the model-catalog request setup makes.
+  const child = spawn(
+    process.execPath,
+    [
+      '--disable-warning=ExperimentalWarning',
+      cli,
+      '--workspace',
+      root,
+      '--identity',
+      'alpha',
+      'chat',
+    ],
+    { env: { ...env }, cwd: root, signal: AbortSignal.timeout(30_000) },
+  );
+  let stdout = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8').on('data', (chunk) => (stdout += chunk));
+  child.stderr.setEncoding('utf8').on('data', (chunk) => (stderr += chunk));
+  child.stdin.end(input);
+  const [status] = await once(child, 'close');
+  assert.equal(status, 0, stderr);
+  assert.doesNotMatch(stderr, /no model configured/);
+  assert.match(stderr, /Where should your assistant run its model/);
+  assert.match(stdout, /Workspace setup for alpha uses local\/tiny/);
+  assert.doesNotMatch(stdout, /Usage: hc/);
+});
+
 test('hosted setup requires credentials and exact consent before selecting the default', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'hc-setup-hosted-'));
   t.after(() => {
@@ -1359,8 +1460,9 @@ test(
     );
     release.resolve();
     assert.deepEqual(transportAborts, [...held.keys()]);
+    // reminder_create is core, so each held prompt costs one tool call and one answer.
     for (const prompt of held.keys())
-      assert.equal(providerCalls.filter((call) => call === prompt).length, 3);
+      assert.equal(providerCalls.filter((call) => call === prompt).length, 2);
     assert.ok(!providerCalls.some((prompt) => prompt.includes('queued')));
     assert.deepEqual(
       JSON.parse(run(root, ['reminder', 'list', '--json']).stdout)
@@ -2339,7 +2441,11 @@ test('sandboxed Bash stages reads and requires owner approval only for destructi
         JSON.stringify({ call: { name, arguments: args } }),
       )
     ).text;
-  assert.match(await call('tool_search', { query: 'bash', limit: 1 }), /bash/);
+  // Phase A offers bash in the first request; another file tool still needs discovery.
+  assert.match(
+    await call('tool_search', { query: 'list_dir', limit: 1 }),
+    /list_dir/,
+  );
   const bash = (args) => call('bash', args);
   const denied = await bash({
     command: 'cat /inputs/USER.md',

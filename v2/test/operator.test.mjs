@@ -567,3 +567,61 @@ test('status counts receipt filenames without parsing bodies and distinguishes u
   assert.equal(json(root, ['channels', 'status']).receipts, 'unavailable');
   assert.equal(json(root, ['status']).gateway.receipts, 'unavailable');
 });
+
+test('everyday records, lists, reminders and the journal read as plain text and still script as JSON', (t) => {
+  const root = fixture(t);
+  ok(root, [
+    'save',
+    'tasks',
+    'Buy stamps',
+    'Buy stamps on Saturday.',
+    '--due',
+    '2026-12-06',
+  ]);
+  const saved = json(root, ['list', 'tasks']);
+  assert.equal(saved.length, 1);
+  const id = saved[0].id;
+
+  const listed = ok(root, ['list']).stdout;
+  assert.match(listed, /^3 records$/mu);
+  assert.match(listed, /Buy stamps/u);
+  assert.ok(listed.includes(id));
+  assert.doesNotMatch(listed, /^\s*[[{]/u);
+
+  const shown = ok(root, ['show', id]).stdout;
+  assert.match(shown, /Buy stamps on Saturday\./u);
+  assert.match(shown, /due 2026-12-06/u);
+  assert.match(ok(root, ['whats-left']).stdout, /Outstanding tasks \(1\)/u);
+  assert.match(ok(root, ['recall', 'stamps']).stdout, /1 match for "stamps"/u);
+
+  ok(root, [
+    'reminder',
+    'add',
+    'at',
+    '2026-12-06T09:00:00.000Z',
+    'Call Ada',
+    'Call Ada at nine.',
+  ]);
+  const reminded = ok(root, ['reminder', 'list']).stdout;
+  assert.match(reminded, /1 reminder/u);
+  assert.match(reminded, /Call Ada/u);
+  assert.match(reminded, /2026-12-06 09:00:00 UTC/u);
+
+  ok(root, ['store', 'lists', 'save', 'Groceries', '- [ ] milk']);
+  const stores = ok(root, ['store', 'lists', 'list']).stdout;
+  assert.match(stores, /1 lists record/u);
+  assert.match(stores, /1 remaining/u);
+  assert.match(ok(root, ['list', 'show', 'Groceries']).stdout, /\[ \] milk/u);
+  ok(root, ['list', 'check', 'Groceries', 'milk']);
+  assert.match(ok(root, ['list', 'show', 'Groceries']).stdout, /\[x\] milk/u);
+
+  ok(root, ['journal', 'append', 'Quiet day of settled work.']);
+  assert.match(ok(root, ['journal', 'list']).stdout, /^\d{4}-\d\d-\d\d$/mu);
+
+  // The same commands keep an exact machine form for scripts.
+  assert.equal(json(root, ['list']).length, 3);
+  assert.equal(json(root, ['reminder', 'list']).length, 1);
+  assert.equal(json(root, ['store', 'lists', 'list']).length, 1);
+  assert.equal(json(root, ['journal', 'list']).length, 1);
+  assert.equal(json(root, ['whats-left']).tasks.length, 1);
+});

@@ -23,6 +23,28 @@ import { Workspace } from '../dist/workspace.js';
 const self = fileURLToPath(import.meta.url);
 const now = Date.parse('2026-11-20T12:00:00Z');
 const date = (ms) => new Date(ms).toISOString();
+// Everyday commands print human text; --json keeps the exact data for tests.
+const dataCommand = (args) =>
+  [
+    'list',
+    'show',
+    'recall',
+    'whats-left',
+    'journal',
+    'session',
+    'store',
+    'reminder',
+    'save',
+    'correct',
+    'undo',
+    'forget',
+    'restore',
+    'ingest',
+    'tick',
+  ].includes(args[0] ?? '') ||
+  (args[0] === 'status' && args.length > 1);
+const scripting = (args) => (dataCommand(args) ? [...args, '--json'] : args);
+
 const run = (root, args, { time = now, identity = 'alpha', kill } = {}) =>
   spawnSync(
     process.execPath,
@@ -34,7 +56,7 @@ const run = (root, args, { time = now, identity = 'alpha', kill } = {}) =>
       root,
       '--identity',
       identity,
-      ...args,
+      ...scripting(args),
     ],
     {
       encoding: 'utf8',

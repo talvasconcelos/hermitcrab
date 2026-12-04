@@ -18,7 +18,12 @@ import {
   setDefaultModel,
   setIdentityModel,
 } from './models.js';
-import { Onboarding, initOnboarding, profileFiles } from './onboarding.js';
+import {
+  Onboarding,
+  initOnboarding,
+  initProfiles,
+  profileFiles,
+} from './onboarding.js';
 import { FileCredentialStore } from './auth.js';
 import {
   hostedAllowed,
@@ -70,6 +75,311 @@ const table = (headers: string[], rows: string[][]) => {
   return [line(headers), ...rows.map(line)].join('\n');
 };
 const yes = (value: boolean) => (value ? 'yes' : 'no');
+
+// Human CLI output for the everyday records, lists, recall, journal, sessions
+// and reminders commands. `--json` keeps the exact data for scripting.
+const field = (row: unknown, key: string) => {
+  const value = object(row) ? (row as Record<string, unknown>)[key] : undefined;
+  return typeof value === 'string' && value ? value : undefined;
+};
+const count = (row: unknown, key: string) => {
+  const value = object(row) ? (row as Record<string, unknown>)[key] : undefined;
+  return typeof value === 'number' ? value : undefined;
+};
+const rowsOf = (value: unknown) => (Array.isArray(value) ? value : []);
+const facts = (...values: (string | undefined)[]) =>
+  values.filter((value): value is string => Boolean(value)).join(' · ');
+const when = (value: string | undefined) =>
+  value ? value.replace(/T/u, ' ').replace(/\.000Z$/u, ' UTC') : undefined;
+
+function recordView(row: unknown) {
+  const lines = [field(row, 'title') ?? 'Untitled'];
+  const meta = facts(
+    field(row, 'category') ?? field(row, 'store'),
+    field(row, 'status'),
+    field(row, 'due') && `due ${when(field(row, 'due'))}`,
+    field(row, 'priority') && `priority ${field(row, 'priority')}`,
+    count(row, 'remainingCount') !== undefined
+      ? `${count(row, 'remainingCount')} remaining`
+      : undefined,
+  );
+  if (meta) lines.push(`  ${meta}`);
+  const id = field(row, 'id');
+  if (id) lines.push(`  ${id}`);
+  return lines.join('\n');
+}
+
+function recordsView(value: unknown, label: string) {
+  const rows = rowsOf(value);
+  if (!rows.length) return `No ${label} yet.`;
+  const noun = rows.length === 1 ? label : `${label}s`;
+  return [`${rows.length} ${noun}`, ...rows.map(recordView)].join('\n\n');
+}
+
+function recordDetail(value: unknown) {
+  const body = field(value, 'body');
+  const lines = [
+    field(value, 'title') ?? 'Record',
+    `  ${facts(
+      field(value, 'category') ?? field(value, 'store'),
+      field(value, 'status'),
+      field(value, 'due') && `due ${when(field(value, 'due'))}`,
+      field(value, 'priority') && `priority ${field(value, 'priority')}`,
+      field(value, 'id'),
+    )}`,
+  ];
+  if (body) lines.push('', body.trimEnd());
+  const items = rowsOf(
+    object(value) ? (value as Record<string, unknown>).items : undefined,
+  );
+  if (items.length) lines.push('');
+  for (const item of items)
+    lines.push(
+      `${object(item) && item.done === true ? '[x]' : '[ ]'} ${field(item, 'text') ?? ''}`,
+    );
+  return lines.join('\n');
+}
+
+function matchesView(query: string, value: unknown) {
+  const rows = rowsOf(value);
+  if (!rows.length) return `No records match "${query}".`;
+  return [
+    `${rows.length} ${rows.length === 1 ? 'match' : 'matches'} for "${query}"`,
+    ...rows.map((row) =>
+      [
+        `[${field(row, 'category') ?? 'record'}] ${field(row, 'title') ?? 'Untitled'}`,
+        field(row, 'excerpt') ? `  ${field(row, 'excerpt')}` : undefined,
+        field(row, 'id') ? `  ${field(row, 'id')}` : undefined,
+      ]
+        .filter((line): line is string => Boolean(line))
+        .join('\n'),
+    ),
+  ].join('\n\n');
+}
+
+function outstandingView(value: unknown) {
+  const get = (key: string) =>
+    object(value) ? rowsOf((value as Record<string, unknown>)[key]) : [];
+  const items = (row: unknown) =>
+    rowsOf(object(row) ? (row as Record<string, unknown>).items : undefined)
+      .map((item) => field(item, 'text') ?? '')
+      .join('; ');
+  const section = (
+    heading: string,
+    rows: unknown[],
+    line: (row: unknown) => string,
+  ) =>
+    rows.length
+      ? `${heading} (${rows.length})\n${rows.map((row) => `- ${line(row)}`).join('\n')}`
+      : undefined;
+  const parts = [
+    section(
+      'Outstanding tasks',
+      get('tasks'),
+      (row) =>
+        `${field(row, 'title') ?? 'Untitled'} (${facts(field(row, 'status') ?? 'open', field(row, 'due') && `due ${when(field(row, 'due'))}`)})`,
+    ),
+    section(
+      'Active goals',
+      get('goals'),
+      (row) =>
+        `${field(row, 'title') ?? 'Untitled'} (${field(row, 'status') ?? 'active'})`,
+    ),
+    section(
+      'Checklists with remaining items',
+      get('lists'),
+      (row) =>
+        `${field(row, 'title') ?? 'Untitled'} (${count(row, 'remaining') ?? 0} remaining): ${items(row)}`,
+    ),
+    section(
+      'Project follow-ups',
+      get('projects'),
+      (row) =>
+        `${field(row, 'title') ?? 'Untitled'} (${count(row, 'remaining') ?? 0} remaining): ${items(row)}`,
+    ),
+    section(
+      'Scheduled reminders',
+      get('reminders'),
+      (row) =>
+        `${field(row, 'title') ?? 'Untitled'} (${facts(field(row, 'status') ?? 'active', field(row, 'next_due_at') && `next ${when(field(row, 'next_due_at'))}`)})`,
+    ),
+  ].filter((part): part is string => Boolean(part));
+  return parts.length ? parts.join('\n\n') : 'Nothing outstanding.';
+}
+
+function reminderBlock(row: unknown) {
+  const schedule = object(row)
+    ? (row as Record<string, unknown>).schedule
+    : undefined;
+  const lines = [field(row, 'title') ?? 'Reminder'];
+  lines.push(
+    `  ${facts(
+      object(schedule) && typeof schedule.kind === 'string'
+        ? schedule.kind === 'at'
+          ? `at ${when(field(schedule, 'at'))}`
+          : `every ${count(schedule, 'seconds') ?? '?'}s`
+        : undefined,
+      field(row, 'status'),
+      field(row, 'next_due_at') && `next ${when(field(row, 'next_due_at'))}`,
+    )}`,
+  );
+  const id = field(row, 'id');
+  if (id) lines.push(`  ${id}`);
+  return lines.join('\n');
+}
+
+function remindersView(value: unknown) {
+  const rows = rowsOf(value);
+  if (!rows.length)
+    return 'No reminders yet. Add one with: hc reminder add at TIMESTAMP TITLE BODY';
+  return [
+    `${rows.length} ${rows.length === 1 ? 'reminder' : 'reminders'}`,
+    ...rows.map(reminderBlock),
+  ].join('\n\n');
+}
+
+function journalDates(value: unknown) {
+  const days = rowsOf(value).filter(
+    (day): day is string => typeof day === 'string',
+  );
+  if (!days.length) return 'No journal entries yet.';
+  return [
+    `${days.length} ${days.length === 1 ? 'entry' : 'entries'}`,
+    ...days,
+  ].join('\n');
+}
+
+function sessionEntries(value: unknown) {
+  // A conversation view carries its entries; search and a single entry do not.
+  const container = object(value) ? value : {};
+  const entries = Array.isArray((container as { entries?: unknown }).entries)
+    ? rowsOf((container as { entries: unknown }).entries)
+    : rowsOf(value).length
+      ? rowsOf(value)
+      : [value];
+  const shared = field(value, 'ref');
+  const live = object(value) && (value as { live?: boolean }).live === true;
+  return entries
+    .map((row) => {
+      const body = (field(row, 'text') ?? '').trim();
+      const heading = facts(
+        field(row, 'ref') ?? shared,
+        field(row, 'id') !== undefined ? `#${field(row, 'id')}` : undefined,
+        field(row, 'role'),
+        live || field(row, 'live') === 'live' ? 'live' : undefined,
+      );
+      return heading ? `${heading}\n  ${body}` : body;
+    })
+    .join('\n\n');
+}
+
+function sessionsView(value: unknown) {
+  const rows = rowsOf(value);
+  if (!rows.length) return 'No sessions yet. Start one with: hc chat';
+  return rows
+    .map((row) =>
+      facts(
+        field(row, 'ref'),
+        object(row) && (row as { live?: boolean }).live ? 'live' : 'archived',
+        `${count(row, 'entries') ?? 0} entries`,
+      ),
+    )
+    .join('\n');
+}
+
+function changeView(command: string, args: string[], result: unknown) {
+  const id = field(result, 'id') ?? args[0];
+  const status = field(result, 'status');
+  const title = field(result, 'title');
+  const label = title ? `"${title}"` : id;
+  if (command === 'forget')
+    return `Forgot ${label}. It stays recoverable with: hc restore ${id}`;
+  if (command === 'restore') return `Restored ${label}.`;
+  if (command === 'undo') return `Restored ${label} to an earlier version.`;
+  if (command === 'correct')
+    return `Corrected ${label}${status === 'corrected' ? '' : ` (${status ?? 'done'})`}.`;
+  return `${label}: status ${args[1] ?? status ?? 'changed'}.`;
+}
+
+function listAction(operation: string, args: string[], result: unknown) {
+  const rest = args.slice(1);
+  const item =
+    operation === 'show' || operation === 'undo' ? undefined : rest.at(-1);
+  const named = item ? ` "${item}"` : '';
+  const title = field(result, 'title') ?? rest.join(' ');
+  const what =
+    operation === 'undo'
+      ? `Restored ${title} to an earlier version`
+      : operation === 'add'
+        ? `Added${named} to ${title}`
+        : operation === 'remove'
+          ? `Removed${named} from ${title}`
+          : `${operation === 'check' ? 'Checked' : 'Unchecked'}${named} on ${title}`;
+  return `${what}. Read it with: hc list show ${title}`;
+}
+
+// One place that turns an everyday command's data into terminal text. Unknown
+// shapes keep the JSON form, so nothing is lost while a command is unported.
+export function human(
+  command: string,
+  args: string[],
+  result: unknown,
+): string {
+  const [a, b] = args;
+  if (command === 'whats-left') return outstandingView(result);
+  if (command === 'recall') return matchesView(a ?? '', result);
+  if (
+    command === 'list' &&
+    ['add', 'show', 'check', 'uncheck', 'remove', 'undo'].includes(a ?? '')
+  )
+    return a === 'show' ? recordDetail(result) : listAction(a!, args, result);
+  if (command === 'list') return recordsView(result, 'record');
+  if (command === 'show') return recordDetail(result);
+  if (command === 'save') {
+    const id = field(result, 'id');
+    const category = field(result, 'category') ?? args[0];
+    const title = args[1];
+    return `Saved ${category}${title ? ` "${title}"` : ''}.${id ? `\n  ${id}` : ''}`;
+  }
+  if (['status', 'correct', 'undo', 'forget', 'restore'].includes(command))
+    return changeView(command, args, result);
+  if (command === 'ingest') {
+    const kept = `Kept ${field(result, 'title') ?? a} as knowledge.`;
+    const id = field(result, 'id');
+    return id ? `${kept}\n  ${id}` : kept;
+  }
+  if (command === 'store' && b === 'list')
+    return recordsView(result, `${a} record`);
+  if (command === 'store' && b === 'show') return recordDetail(result);
+  if (command === 'store' && b === 'save') {
+    const id = field(result, 'id');
+    const title = args[2];
+    return `Saved ${a} record${title ? ` "${title}"` : ''}.${id ? `\n  ${id}` : ''}`;
+  }
+  if (command === 'store' && b === 'remove')
+    return `Removed ${args[2]} from ${a} to the trash.`;
+  if (command === 'journal' && a === 'list') return journalDates(result);
+  if (command === 'journal' && a === 'show') {
+    const body = field(result, 'body');
+    return body ? body.trimEnd() : `No journal entry for ${b ?? 'today'}.`;
+  }
+  if (command === 'journal' && a === 'append')
+    return `Journal updated for ${field(result, 'date') ?? 'today'}.`;
+  if (command === 'session' && a === 'list') return sessionsView(result);
+  if (command === 'session' && (a === 'show' || a === 'search'))
+    return sessionEntries(result);
+  if (command === 'reminder' && a === 'list') return remindersView(result);
+  if (
+    command === 'reminder' &&
+    ['show', 'add', 'pause', 'resume', 'cancel'].includes(a ?? '')
+  ) {
+    const body = field(result, 'body');
+    return [reminderBlock(result), ...(body ? ['', body.trimEnd()] : [])].join(
+      '\n',
+    );
+  }
+  return JSON.stringify(result, null, 2);
+}
 
 function modelRows(ws: Workspace) {
   return listModels(ws);
@@ -558,6 +868,7 @@ function initIdentity(ws: Workspace, slug: string, clock: Clock) {
   if (stat(root)) refuse('identity already exists');
   const memory = folder(join(folder(root, true), 'memory'), true);
   folder(join(memory, 'facts'), true);
+  initProfiles(root);
   initOnboarding(folder(join(ws.system, slug), true), clock());
   return root;
 }

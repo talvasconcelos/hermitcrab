@@ -8,7 +8,7 @@ import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable';
 import { npubEncode } from 'nostr-tools/nip19';
 import { MemoryStore, memoryCategory, type Boundary } from './memory/store.js';
-import { initOnboarding, Onboarding } from './onboarding.js';
+import { initOnboarding, initProfiles, Onboarding } from './onboarding.js';
 import { allow } from './policy.js';
 import { Audit } from './audit.js';
 import { archive } from './archive.js';
@@ -40,8 +40,8 @@ import {
   storeName,
 } from './stores.js';
 import { openRuntime } from './pi/runtime.js';
-import { configuredModel, namedModel } from './models.js';
-import { operator } from './operator.js';
+import { configuredModel, identityModel, namedModel } from './models.js';
+import { human, operator } from './operator.js';
 import { setup } from './setup.js';
 import { FileCredentialStore } from './auth.js';
 import {
@@ -68,6 +68,7 @@ import {
   refuse,
   Refusal,
   stat,
+  uuid,
   Workspace,
 } from './workspace.js';
 
@@ -117,7 +118,7 @@ Runtime
   gateway start|status|stop|receipts    tick
   archive export|import           approve ACTION ARGS | purge ...
 
-Output is human-readable for operator commands; pass --json for scripting.
+Output is human-readable; pass --json for scripting.
 Pass --help after a command, for example: hermitcrab model add --help.`;
 
 const commandHelp = new Map(
@@ -224,6 +225,18 @@ async function chat(
   }
 }
 
+// A missing or model-less workspace is a first run; a malformed selection is
+// still an error, so only construction is tolerated here.
+const storedModel = (root: string, identity: string) => {
+  let ws: Workspace;
+  try {
+    ws = new Workspace(root, identity);
+  } catch {
+    return undefined;
+  }
+  return identityModel(ws).ref;
+};
+
 // Read-only commands never take the writer lease, so an idle gateway cannot
 // block inspecting facts, sessions or diagnostics. Mutations still serialize.
 export function isReadOnly(command: string, args: string[]) {
@@ -288,6 +301,8 @@ export async function main(
 ) {
   let command: string | undefined;
   let identity: string | undefined;
+  // Set when a bare `hc` chose setup: a terminal continues into the first chat.
+  let firstRun = false;
   let audit: Audit | undefined;
   try {
     const json = argv.includes('--json');
@@ -309,8 +324,16 @@ export async function main(
     const helpTopic = topic[0] === 'help' ? topic.slice(1) : topic.slice(0, -1);
     const commandGroup =
       /^(model|provider|config|session|list|store|backup|archive|journal|reminder|audit|users|profile|onboarding|gateway|channels|approve)$/u;
+    // A bare `hc` is the first thing someone types: set up a fresh home, then
+    // talk. A configured workspace goes straight to chat.
+    if (!topic.length) {
+      const bareRoot =
+        workspaceArg ?? join(realpathSync(homedir()), '.hermitcrab');
+      const configured = Boolean(storedModel(bareRoot, identityArg ?? 'owner'));
+      firstRun = !configured;
+      topic.push(configured ? 'chat' : 'setup');
+    }
     if (
-      !topic.length ||
       topic[0] === 'help' ||
       (helpFlag &&
         (topic.length <= 2 ||
@@ -333,6 +356,12 @@ export async function main(
     const slug = identityArg ?? 'owner';
     command = selected;
     identity = slug;
+    // `hc chat` in a home with no model walks through setup instead of
+    // refusing, so the first conversation is the setup's reward.
+    if (command === 'chat' && !args.length && !storedModel(path, slug)) {
+      command = 'setup';
+      firstRun = true;
+    }
     if (command === 'setup' || command === 'init') {
       const options =
         command === 'setup' ? ['--nostr', '--telegram'] : ['--empty'];
@@ -376,7 +405,12 @@ export async function main(
     // Model/config edits take their short settings lease in mutateWorkspace,
     // independently of the gateway's long-lived runtime lease.
     const settingsOnly =
-      command === 'settings' || command === 'model' || command === 'config';
+      command === 'settings' ||
+      command === 'model' ||
+      command === 'config' ||
+      // A first run set up its own short leases, then hands off to chat, which
+      // must not fight the gateway for the writer lease.
+      firstRun;
     const lock =
       isReadOnly(selected, args) || settingsOnly
         ? undefined
@@ -417,6 +451,7 @@ export async function main(
           const memory = folder(join(root, 'memory'), true);
           for (const category of categories)
             folder(join(memory, category), true);
+          initProfiles(root);
         }
         initOnboarding(
           folder(
@@ -480,6 +515,8 @@ export async function main(
           command === 'settings',
           args.includes('--telegram'),
         );
+        if (firstRun && process.stdin.isTTY && storedModel(rootPath, slug))
+          return await chat(ws, {});
         console.log(json ? JSON.stringify(rendered.json) : rendered.text);
         return 0;
       }
@@ -891,55 +928,72 @@ export async function main(
         result = a ? store.memoryList(memoryCategory(a)) : store.list();
       } else if (
         command === 'list' &&
-        ['add', 'show', 'check', 'uncheck', 'remove', 'undo'].includes(a) &&
-        (args.length === 2 || args.length === 3) &&
-        b
+        ['add', 'show', 'check', 'uncheck', 'remove', 'undo'].includes(
+          a ?? '',
+        ) &&
+        args.length >= 2
       ) {
-        const operation = a;
+        // A checklist is addressed by a title, which may contain spaces.
+        const operation = a!;
+        const rest = args.slice(1);
+        let version: string | undefined;
+        if (operation === 'undo' && rest.length > 1) {
+          // An exact ID leaves one optional version; a title may contain spaces.
+          if (/^[1-9][0-9]{0,11}$/u.test(rest.at(-1)!)) version = rest.pop();
+          else if (uuid.test(rest[0] ?? '')) refuse('invalid snapshot order');
+        }
+        const item =
+          operation === 'show' || operation === 'undo' ? undefined : rest.pop();
+        const ref = rest.join(' ').trim();
+        if (!ref || (!item && operation !== 'show' && operation !== 'undo'))
+          refuse(
+            'usage: list add REF ITEM|show REF|check REF ITEM|uncheck REF ITEM|remove REF ITEM|undo REF [VERSION]',
+          );
         const lists = new RecordStore(ws, 'lists');
-        const found = lists.checklistRecord(b);
+        const found = lists.checklistRecord(ref);
         if (!found) refuse('checklist not found');
         const row = {
           identity: ws.identity,
           command: `list.${operation}`,
           id: found.id,
         };
-        if (operation === 'show' && args.length === 2) {
+        if (operation === 'show') {
           result = {
             id: found.id,
             title: found.title,
             revision: found.revision,
             ...checklistView(found.body),
           };
-        } else if (
-          operation === 'undo' &&
-          (args.length === 2 || args.length === 3)
-        ) {
-          if (args.length === 3 && !/^[1-9][0-9]{0,11}$/u.test(c))
-            refuse('invalid snapshot order');
+        } else if (operation === 'undo') {
           await idle();
           trail.record('owner.attempt', row);
-          result = await lists.undo(found.id, c ? Number(c) : undefined);
+          result = {
+            ...(await lists.undo(
+              found.id,
+              version ? Number(version) : undefined,
+            )),
+            title: found.title,
+          };
           trail.record('owner.result', { ...row, status: 'restored' });
-        } else if (operation !== 'show' && args.length === 3) {
+        } else {
           await idle();
           trail.record('owner.attempt', row);
-          result = await lists.update(
-            found.id,
-            found.revision,
-            operation === 'add'
-              ? addItems(found.body, [c])
-              : editItem(
-                  found.body,
-                  operation as 'check' | 'uncheck' | 'remove',
-                  c,
-                ),
-          );
+          result = {
+            ...(await lists.update(
+              found.id,
+              found.revision,
+              operation === 'add'
+                ? addItems(found.body, [item!])
+                : editItem(
+                    found.body,
+                    operation as 'check' | 'uncheck' | 'remove',
+                    item!,
+                  ),
+            )),
+            title: found.title,
+          };
           trail.record('owner.result', { ...row, status: 'changed' });
-        } else
-          refuse(
-            'usage: list add REF ITEM|show REF|check REF ITEM|uncheck REF ITEM|remove REF ITEM|undo REF [VERSION]',
-          );
+        }
       } else if (command === 'status' && args.length === 2) {
         await idle();
         const row = { identity: ws.identity, command: 'status', id: a };
@@ -975,7 +1029,7 @@ export async function main(
               : undefined,
         });
       } else refuse('invalid command or arguments');
-      console.log(JSON.stringify(result));
+      console.log(json ? JSON.stringify(result) : human(command, args, result));
       await turnRuntime?.afterReply();
       return typeof result === 'object' &&
         result !== null &&

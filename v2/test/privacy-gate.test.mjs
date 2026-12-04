@@ -188,7 +188,24 @@ const run = (root, args, options = {}) =>
       root,
       '--identity',
       options.identity ?? 'alpha',
-      ...args,
+      ...([
+        'list',
+        'show',
+        'recall',
+        'whats-left',
+        'journal',
+        'session',
+        'store',
+        'reminder',
+        'save',
+        'correct',
+        'undo',
+        'forget',
+        'restore',
+        'ingest',
+      ].includes(args[0] ?? '')
+        ? [...args, '--json']
+        : args),
     ],
     {
       encoding: 'utf8',

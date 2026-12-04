@@ -54,7 +54,7 @@ const defaultText = 'Reply directly unless I ask for detail.';
 const ownerPreamble =
   '# Owner notes\n\nKeep answers short and honest. Never pad a reply.\n\n';
 
-async function fixture(t) {
+async function fixture(t, initOptions = ['--empty']) {
   const root = mkdtempSync(join(tmpdir(), 'hc-profiles-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const out = t.mock.method(console, 'log', () => {});
@@ -76,7 +76,7 @@ async function fixture(t) {
       error: err.mock.calls.flatMap((call) => call.arguments).join('\n'),
     };
   };
-  assert.equal((await cli(['init', '--empty'])).code, 0);
+  assert.equal((await cli(['init', ...initOptions])).code, 0);
   const config = join(root, 'workspace.json');
   const value = JSON.parse(readFileSync(config, 'utf8'));
   value.identities.alpha.model = { provider: 'scripted', modelId: 'fixture' };
@@ -100,6 +100,48 @@ const auditEvents = (ws) => {
     return [];
   }
 };
+
+test('init and users add seed a private personality with legacy fallback only for missing identity files', async (t) => {
+  const { root } = await fixture(t, []);
+  assert.equal(
+    await main([
+      '--workspace',
+      root,
+      '--identity',
+      'alpha',
+      'users',
+      'add',
+      'gamma',
+    ]),
+    0,
+  );
+  const alpha = new Workspace(root, 'alpha');
+  const gamma = new Workspace(root, 'gamma');
+  for (const ws of [alpha, gamma]) {
+    const read = (file) => readFileSync(join(ws.identityRoot, file), 'utf8');
+    assert.match(read('USER.md'), /## About the person/);
+    assert.match(read('GUIDANCE.md'), /# Guidance/);
+    const seed = read('IDENTITY.md');
+    assert.match(seed, /^Name:.*\nStyle:/m);
+    for (const heading of ['Voice', 'Values', 'Operating principles'])
+      assert.ok(seed.includes(`## ${heading}\n`));
+  }
+  const prompt = (ws) => instructions(ws, clock).fixed;
+  const fallback = /Help first\. Be warm, direct, and curious/;
+  const soul = join(alpha.identityRoot, 'IDENTITY.md');
+  writeFileSync(soul, '');
+  assert.doesNotMatch(prompt(alpha), fallback);
+  rmSync(soul);
+  assert.match(prompt(alpha), fallback);
+  writeFileSync(soul, '## Voice\nSpeak with the ORCHID_PERSONA cadence.\n');
+  assert.match(prompt(alpha), /Speak with the ORCHID_PERSONA cadence/);
+  assert.doesNotMatch(prompt(alpha), fallback);
+  assert.doesNotMatch(prompt(gamma), /ORCHID_PERSONA/);
+  assert.match(
+    prompt(alpha),
+    /only the current user request and runtime policy do/,
+  );
+});
 
 test('legacy sourced personal facts carry into a fresh session and follow profile corrections', async (t) => {
   const { root } = await fixture(t);
@@ -183,7 +225,7 @@ test('legacy sourced personal facts carry into a fresh session and follow profil
   onboarding.control('complete');
   const normal = guide();
   assert.match(normal.fixed, /work mornings/);
-  assert.match(normal.fixed, /Have a take when the facts support one/);
+  assert.match(normal.fixed, /Help first\. Be warm, direct, and curious/);
   assert.doesNotMatch(
     normal.turn,
     /Get to know the person while helping|stay lightly curious/,
@@ -310,7 +352,7 @@ test('one cross-topic default stays always-loaded while ten contextual facts rem
   assert.match(user, /Reply directly unless I ask for detail\./);
   assert.match(user, /Keep answers short and honest\./);
   assert.ok(Buffer.byteLength(user) <= 2048);
-  if (identity) assert.ok(Buffer.byteLength(identity) <= 1024);
+  assert.equal(identity, undefined);
   assert.match(unrelated.fixed, /The user calls you "Cove"/);
   for (const recipe of recipes)
     assert.doesNotMatch(unrelated.fixed, new RegExp(recipe));
@@ -375,7 +417,7 @@ test(
     );
     assert.ok(Buffer.byteLength(section(prompt.fixed, 'User profile')) <= 2048);
     assert.ok(
-      Buffer.byteLength(section(prompt.fixed, 'Assistant profile')) <= 1024,
+      Buffer.byteLength(section(prompt.fixed, 'Assistant profile')) <= 4096,
     );
   },
 );

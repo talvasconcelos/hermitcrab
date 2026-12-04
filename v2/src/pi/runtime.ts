@@ -119,6 +119,26 @@ import {
 
 export const prefixFor = (identity: string) =>
   `hc_${sha(identity).slice(0, 32)}_`;
+
+// Release phase A is owner dogfood on this host. B and C carry the same core
+// without shell access, which stays discoverable rather than preloaded.
+export const releasePhase: 'A' | 'B' | 'C' = 'A';
+
+// The first request carries the everyday loop: capture, recall, correction,
+// reminders, lists, research and transcript search.
+export function coreTools(phase: 'A' | 'B' | 'C' = releasePhase) {
+  return new Set([
+    'remember',
+    'memory_recall',
+    'memory_save',
+    'memory_correct',
+    'reminder_create',
+    'list_add',
+    'web_search',
+    'session_search',
+    ...(phase === 'A' ? ['bash'] : []),
+  ]);
+}
 const text = (value: string) => [{ type: 'text' as const, text: value }];
 const fileTools = new Set([
   'knowledge_keep',
@@ -1278,7 +1298,7 @@ export async function openRuntime(
         defineTool({
           name: 'store_save',
           description:
-            'Save one record to an everyday store. Knowledge is a library: pass the collection that fits the material, and notes when uncertain. To create a named checklist, save a lists record whose body has one "- [ ] item" line per item, then use list_add only to append to that existing checklist. Removals and irreversible changes are owner-only and have no model tool.',
+            'Save one record to an everyday store. Knowledge is a library: pass the collection that fits the material, and notes when uncertain. For a named checklist, list_add creates one by name and appends to it later. Removals and irreversible changes are owner-only and have no model tool.',
           parameters: obj({
             store: storeField,
             title: str(),
@@ -1309,7 +1329,7 @@ export async function openRuntime(
         defineTool({
           name: 'list_add',
           description:
-            'Append unticked items to one existing checklist in the lists store, by exact ID or unique title. Do not use this for a one-off commitment (use memory_save category=tasks) or before the checklist exists (create it with store_save store=lists). Returns the updated checklist with per-item state. Items already on the list are skipped.',
+            'Add unticked items to a checklist in the lists store, by exact ID or title. Creates the checklist when no list has that name yet, so "add milk to my shopping list" needs only this call. Do not use this for a one-off commitment (use memory_save category=tasks). Returns the checklist with per-item state. Items already on the list are skipped.',
           parameters: obj({ list: str(), items: arr(str(), { maxItems: 20 }) }),
           replay: 'safe',
           execute: (args, api) =>
@@ -1318,15 +1338,22 @@ export async function openRuntime(
               args,
               api.conversationId,
               String(api.taskId),
-              () => {
+              async () => {
                 const store = lists();
                 const item = store.checklistRecord(args.list);
-                if (!item) refuse('checklist not found');
-                return store.update(
-                  item.id,
-                  item.revision,
-                  addItems(item.body, args.items),
-                );
+                if (!item && uuid.test(args.list))
+                  refuse('checklist not found');
+                if (item)
+                  return store.update(
+                    item.id,
+                    item.revision,
+                    addItems(item.body, args.items),
+                  );
+                return store.create({
+                  title: args.list,
+                  body: addItems('', args.items),
+                  source: await save(api),
+                });
               },
             ),
         }),
@@ -2276,23 +2303,18 @@ export async function openRuntime(
         if (maintenance.toolFree || !allowed.has(tools[i].name))
           tools.splice(i, 1);
     }
-    // Basic tools stay in the first request: discovery costs a small model a
-    // whole extra round trip, and these cover everyday reading and saving.
-    const basic = new Set([
-      'assistant_name',
-      'remember',
-      'memory_recall',
-      'memory_inspect',
-      'session_search',
-      'profile_manage',
-      'whats_left',
-      'reminder_list',
-      'list_items',
-    ]);
+    // Core tools stay in the first request: discovery costs a small model a
+    // whole extra round trip, and these cover the everyday loop.
+    const basic = coreTools();
     if (!maintenance && tools.length) {
-      for (let i = 0; i < tools.length; i++)
-        if (!basic.has(tools[i].name))
-          tools[i] = { ...tools[i], deferred: true };
+      // Core membership decides what the first request offers, so a core tool
+      // stays visible even when its definition marks it discoverable.
+      for (let [index, tool] of tools.entries()) {
+        const { deferred: _deferred, ...offered } = tool;
+        tools[index] = basic.has(tool.name)
+          ? offered
+          : { ...offered, deferred: true };
+      }
       const search = createToolSearchTool();
       const guardedSearch: typeof search = {
         ...search,

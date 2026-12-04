@@ -23,7 +23,7 @@ import { npubEncode } from 'nostr-tools/nip19';
 import { MemoryStore } from '../dist/memory/store.js';
 import { instructions } from '../dist/pi/guidance.js';
 import { initOnboarding, Onboarding } from '../dist/onboarding.js';
-import { openRuntime } from '../dist/pi/runtime.js';
+import { coreTools, openRuntime, releasePhase } from '../dist/pi/runtime.js';
 import { RecordStore } from '../dist/stores.js';
 import { Workspace } from '../dist/workspace.js';
 
@@ -417,12 +417,25 @@ test('automatic recall follows the latest user turn within the active session an
   assert.match(await ask('after-restore', direct), /TEA-LANTERN/);
 });
 
-test('fresh gateway chat discovers one task tool and retains it on restart', async (t) => {
+test('fresh gateway chat saves a task with a core tool and keeps the same tools on restart', async (t) => {
   const root = fixture(t);
   const store = new MemoryStore(new Workspace(root, 'alpha'));
   const model = { provider: 'ollama', modelId: 'lfm3:1.7b' };
   const requests = [];
   let mode = 'greeting';
+  // The first request carries the everyday loop; everything else is discoverable.
+  const core = [
+    'bash',
+    'list_add',
+    'memory_correct',
+    'memory_recall',
+    'memory_save',
+    'remember',
+    'reminder_create',
+    'session_search',
+    'tool_search',
+    'web_search',
+  ];
   const draft = {
     category: 'tasks',
     title: 'Call Rita',
@@ -431,20 +444,10 @@ test('fresh gateway chat discovers one task tool and retains it on restart', asy
   t.mock.method(globalThis, 'fetch', async (_url, init) => {
     const payload = JSON.parse(init.body);
     requests.push(payload);
-    const offered = payload.tools.map(({ function: tool }) => tool.name);
     const last = payload.messages.at(-1);
     let name;
     let args;
     if (mode === 'task' && last.role !== 'tool') {
-      name = offered.includes('memory_save') ? 'memory_save' : 'tool_search';
-      args =
-        name === 'memory_save'
-          ? draft
-          : { query: 'Save commitments and things to do tasks', limit: 1 };
-    } else if (
-      mode === 'task' &&
-      payload.messages.at(-2)?.tool_calls?.[0]?.function.name === 'tool_search'
-    ) {
       name = 'memory_save';
       args = draft;
     }
@@ -497,23 +500,12 @@ test('fresh gateway chat discovers one task tool and retains it on restart', asy
   }
   await chat('00000000-0000-4000-8000-000000000001', 'Good morning');
   t.diagnostic(
-    `fresh schemas: ${requests[0].tools.length} tools, ${Buffer.byteLength(JSON.stringify(requests[0].tools))} bytes`,
+    `first request: ${requests[0].tools.length} tools, ${Buffer.byteLength(JSON.stringify(requests[0].tools))} bytes`,
   );
   assert.equal(requests.length, 1);
   assert.deepEqual(
-    requests[0].tools.map(({ function: tool }) => tool.name),
-    [
-      'assistant_name',
-      'profile_manage',
-      'whats_left',
-      'memory_inspect',
-      'memory_recall',
-      'session_search',
-      'remember',
-      'list_items',
-      'reminder_list',
-      'tool_search',
-    ],
+    requests[0].tools.map(({ function: tool }) => tool.name).sort(),
+    core,
   );
   assert.ok(
     JSON.stringify(requests[0].messages).includes(
@@ -529,22 +521,10 @@ test('fresh gateway chat discovers one task tool and retains it on restart', asy
   t.diagnostic(
     `task: ${requests.length - 1} model calls, ${Math.round(performance.now() - start)} ms (offline fixture)`,
   );
-  assert.equal(requests.length, 4);
+  assert.equal(requests.length, 3);
   assert.deepEqual(
     requests[2].tools.map(({ function: tool }) => tool.name).sort(),
-    [
-      'assistant_name',
-      'list_items',
-      'memory_inspect',
-      'memory_recall',
-      'memory_save',
-      'profile_manage',
-      'remember',
-      'reminder_list',
-      'session_search',
-      'tool_search',
-      'whats_left',
-    ],
+    core,
   );
   assert.equal(store.list('tasks').length, 1);
   mode = 'resume';
@@ -554,21 +534,135 @@ test('fresh gateway chat discovers one task tool and retains it on restart', asy
       .at(-1)
       .tools.map(({ function: tool }) => tool.name)
       .sort(),
-    [
-      'assistant_name',
-      'list_items',
-      'memory_inspect',
-      'memory_recall',
-      'memory_save',
-      'profile_manage',
-      'remember',
-      'reminder_list',
-      'session_search',
-      'tool_search',
-      'whats_left',
-    ],
+    core,
   );
   assert.equal(store.list('tasks').length, 1);
+});
+
+test('the core tool set follows the release phase', () => {
+  const a = [...coreTools('A')];
+  const b = [...coreTools('B')];
+  assert.equal(releasePhase, 'A');
+  assert.deepEqual(a, [
+    'remember',
+    'memory_recall',
+    'memory_save',
+    'memory_correct',
+    'reminder_create',
+    'list_add',
+    'web_search',
+    'session_search',
+    'bash',
+  ]);
+  assert.deepEqual(b, a.slice(0, -1));
+  assert.deepEqual([...coreTools('C')], b);
+});
+
+test('a fresh profile adds milk to a new shopping list with a core tool', async (t) => {
+  const root = fixture(t);
+  const store = new MemoryStore(new Workspace(root, 'alpha'));
+  const model = { provider: 'ollama', modelId: 'lfm3:1.7b' };
+  let pending;
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    assert.equal(init.redirect, 'error');
+    const payload = JSON.parse(init.body);
+    let delta;
+    if (!pending.sent) {
+      pending.sent = true;
+      pending.offered = payload.tools.map(({ function: tool }) => tool.name);
+      delta = {
+        role: 'assistant',
+        tool_calls: [
+          {
+            index: 0,
+            id: 'list-call',
+            type: 'function',
+            function: {
+              name: pending.name,
+              arguments: JSON.stringify(pending.args),
+            },
+          },
+        ],
+      };
+    } else {
+      delta = { role: 'assistant', content: payload.messages.at(-1).content };
+    }
+    const chunk = {
+      id: 'list-fixture',
+      object: 'chat.completion.chunk',
+      created: 0,
+      model: model.modelId,
+      choices: [
+        {
+          index: 0,
+          delta,
+          finish_reason: delta.tool_calls ? 'tool_calls' : 'stop',
+        },
+      ],
+    };
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  });
+  const chat = async (id, text, name, args) => {
+    pending = { name, args, sent: false, offered: [] };
+    const controller = new AbortController();
+    const running = runGateway(
+      store,
+      [],
+      () => Date.UTC(2026, 10, 20),
+      () => model,
+      controller.signal,
+    );
+    let client;
+    try {
+      for (let i = 0; i < 100 && !existsSync(localSocket(store.ws)); i++)
+        await sleep(20);
+      client = await connectLocal(store.ws);
+      const turn = await client.turn(id, text);
+      assert.equal(turn.text.length > 0, true);
+      return pending;
+    } finally {
+      client?.close();
+      controller.abort();
+      await running;
+    }
+  };
+  const lists = () => new RecordStore(store.ws, 'lists');
+  const first = await chat(
+    '00000000-0000-4000-8000-00000000000a',
+    'Add milk to my shopping list.',
+    'list_add',
+    { list: 'shopping list', items: ['milk'] },
+  );
+  assert.ok(
+    first.offered.includes('list_add'),
+    'a fresh profile offers list_add in the first request',
+  );
+  assert.deepEqual(
+    lists().checklistRecord('shopping list').body.trim(),
+    '- [ ] milk',
+  );
+  const second = await chat(
+    '00000000-0000-4000-8000-00000000000b',
+    'Also add bread.',
+    'list_add',
+    { list: 'shopping list', items: ['bread', 'milk'] },
+  );
+  assert.ok(second.offered.includes('list_add'));
+  assert.equal(lists().search('shopping list').length, 1);
+  assert.deepEqual(
+    lists().checklistRecord('shopping list').body.trim(),
+    '- [ ] milk\n- [ ] bread',
+  );
+  const missing = await chat(
+    '00000000-0000-4000-8000-00000000000c',
+    'Add eggs to the list I deleted.',
+    'list_add',
+    { list: '11111111-1111-4111-8111-111111111111', items: ['eggs'] },
+  );
+  assert.match(missing.offered.join(' '), /list_add/);
+  assert.equal(lists().search('eggs').length, 0);
 });
 
 test('Pi discovery loads scoped people and scratchpad tools across restarts', async (t) => {
@@ -1185,11 +1279,13 @@ test('first contact greets warmly, a name is the user’s to give, and the greet
   assert.match(first, /first thing they have said to you/);
   assert.match(first, /meeting your person/);
   assert.match(first, /Never argue about identity/);
-  assert.match(first, /A name they give you is a standing fact/);
+  assert.match(
+    first,
+    /A statement establishing what they call you is a standing fact/,
+  );
   assert.match(first, /never ask the user to name you/i);
-  assert.match(first, /greet someone you are glad to hear from/i);
-  assert.match(first, /Help first/);
-  assert.match(first, /Warmth is engagement/);
+  assert.match(first, /Greet them once, warmly and briefly/);
+  assert.match(first, /Help first\. Be warm, direct, and curious/);
   await new Onboarding(ws, clock).settle(
     '1',
     1,

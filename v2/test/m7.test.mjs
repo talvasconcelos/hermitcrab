@@ -151,11 +151,32 @@ async function fixture(t) {
   const audit = join(dir, 'audit.jsonl');
   const out = t.mock.method(console, 'log', () => {});
   const err = t.mock.method(console, 'error', () => {});
+  // Everyday commands print human text; --json keeps the data for assertions.
+  const dataCommand = (args) =>
+    [
+      'list',
+      'show',
+      'recall',
+      'whats-left',
+      'journal',
+      'session',
+      'store',
+      'reminder',
+      'save',
+      'correct',
+      'undo',
+      'forget',
+      'restore',
+      'ingest',
+      'tick',
+    ].includes(args[0] ?? '') ||
+    (args[0] === 'status' && args.length > 1);
+  const scripting = (args) => (dataCommand(args) ? [...args, '--json'] : args);
   const cli = async (args, slug = 'alpha') => {
     out.mock.resetCalls();
     err.mock.resetCalls();
     const code = await main(
-      ['--workspace', root, '--identity', slug, ...args],
+      ['--workspace', root, '--identity', slug, ...scripting(args)],
       undefined,
       clock,
     );
@@ -334,6 +355,7 @@ test('S7.0: fresh/legacy/off, owner controls, invalid state and bounded audit', 
 test('onboarding counts replies without a follow-up model call and keeps prompt budgets', async (t) => {
   const f = await fixture(t);
   writeFileSync(join(f.alpha, 'USER.md'), '# Local profile\n');
+  writeFileSync(join(f.alpha, 'GUIDANCE.md'), '# Owner guidance\n');
   writeFileSync(join(f.alpha, 'SOUL.md'), 'LEGACY_PRIVATE');
   writeFileSync(join(f.beta, 'USER.md'), 'BETA_PRIVATE');
   let current;
@@ -368,8 +390,10 @@ test('onboarding counts replies without a follow-up model call and keeps prompt 
   );
   writeFileSync(
     join(f.alpha, 'IDENTITY.md'),
-    'Name: Pebble\nStyle: Concise\n' +
-      ('- ' + 'é'.repeat(60) + '\n').repeat(14) +
+    'Name: Pebble\nStyle: Concise\n\n## Voice\n\n' +
+      ('é'.repeat(60) + '\n').repeat(12) +
+      'Use SHORT_PROSE when explaining a decision.\n' +
+      ('é'.repeat(60) + '\n').repeat(30) +
       'TRUNCATED_IDENTITY',
   );
   await run(f, 'budget', 'Use my current preference, not stale notes');
@@ -381,24 +405,23 @@ test('onboarding counts replies without a follow-up model call and keeps prompt 
   );
   const header = sections.find((part) => part.startsWith('Time:'));
   const user = sections.find((section) => section.startsWith('User profile'));
-  const identity = sections.find((section) =>
-    section.startsWith('Assistant profile'),
-  );
+  const identity =
+    /Assistant profile:\n([\s\S]*?)\n\nOwner workspace guidance:/u.exec(
+      current,
+    )?.[1];
   const context = sections.find((part) =>
     part.startsWith('Persistent context:'),
   );
   assert.ok(user);
   assert.match(capture, /Before answering, check each sentence/);
-  assert.match(base, /Have a take when the facts support one/);
   assert.match(base, /only the current user request and runtime policy do/);
   assert.ok(Buffer.byteLength(header) <= 256);
   assert.match(header, /America\/New_York, local 03:01/);
   assert.match(user, /Prefers oolong/);
   assert.ok(Buffer.byteLength(user.slice(user.indexOf('\n') + 1)) <= 2048);
-  if (identity)
-    assert.ok(
-      Buffer.byteLength(identity.slice(identity.indexOf('\n') + 1)) <= 1024,
-    );
+  assert.ok(identity);
+  assert.match(identity, /SHORT_PROSE/);
+  assert.ok(Buffer.byteLength(identity) <= 4096);
   assert.ok(context);
   assert.ok(
     Buffer.byteLength(context.slice(context.indexOf('\n') + 1)) <= 2600,

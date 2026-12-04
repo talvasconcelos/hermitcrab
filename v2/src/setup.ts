@@ -280,9 +280,11 @@ export async function setup(
         });
         const local = registerAll(models, ws);
         const path = join(ws.root, 'models.json');
+        // Only chat models: an image or classifier entry cannot run this
+        // assistant's tool-using loop.
         const compatible = (provider: string) =>
           models
-            .getModels(provider)
+            .getModelsOfType('chat', provider)
             .filter(({ api }) => supportsGuardedTransport(api));
         if (mode === 'local') {
           const provider = local.size
@@ -385,9 +387,9 @@ export async function setup(
               'Sign-in saved locally. If you cancel, setup can reuse it next time.\n',
             );
           }
-          const available = (await models.getAvailable(provider)).filter(
-            ({ api }) => supportsGuardedTransport(api),
-          );
+          const available = (
+            await models.getAvailableOfType('chat', provider)
+          ).filter(({ api }) => supportsGuardedTransport(api));
           if (!available.length)
             refuse(
               'No supported models are available with this sign-in. Run setup again to pick another provider.',

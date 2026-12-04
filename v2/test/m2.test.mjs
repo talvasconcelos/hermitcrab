@@ -67,6 +67,28 @@ const temp = (t, source) => {
   if (source) cpSync(source, dir, { recursive: true });
   return dir;
 };
+// Everyday commands print human text; --json keeps the exact data for tests.
+const dataCommand = (args) =>
+  [
+    'list',
+    'show',
+    'recall',
+    'whats-left',
+    'journal',
+    'session',
+    'store',
+    'reminder',
+    'save',
+    'correct',
+    'undo',
+    'forget',
+    'restore',
+    'ingest',
+    'tick',
+  ].includes(args[0] ?? '') ||
+  (args[0] === 'status' && args.length > 1);
+const scripting = (args) => (dataCommand(args) ? [...args, '--json'] : args);
+
 const argv = (root, slug, args) => [
   '--disable-warning=ExperimentalWarning',
   childHost,
@@ -74,7 +96,7 @@ const argv = (root, slug, args) => [
   root,
   '--identity',
   slug,
-  ...args,
+  ...scripting(args),
 ];
 function runAt(root, slug, ...args) {
   const r = spawnSync(process.execPath, argv(root, slug, args), {
@@ -258,7 +280,11 @@ test('chat rejects absent and malformed defaults; explicit sessions accept confi
   const root = temp(t, fixture);
   const config = join(root, 'workspace.json');
   const settings = readJson(config);
-  refused(runAt(root, 'alpha', 'chat'), /no model configured/);
+  // No model yet: chat walks through setup instead of refusing.
+  const bare = runAt(root, 'alpha', 'chat');
+  assert.equal(bare.status, 1);
+  assert.match(bare.stderr, /Where should your assistant run its model/);
+  assert.doesNotMatch(bare.stderr, /no model configured/);
   settings.identities.alpha.model = {
     provider: 'scripted',
     modelId: 'fixture',
@@ -1130,15 +1156,15 @@ test(
       assert.deepEqual(
         request.tools.map((tool) => tool.function.name),
         [
-          'assistant_name',
-          'profile_manage',
-          'whats_left',
-          'memory_inspect',
           'memory_recall',
           'session_search',
           'remember',
-          'list_items',
-          'reminder_list',
+          'memory_save',
+          'memory_correct',
+          'list_add',
+          'web_search',
+          'reminder_create',
+          'bash',
           'tool_search',
         ],
       );
