@@ -1674,6 +1674,45 @@ test('daily review promotes sourced preferences and preserves owner changes thro
   assert.equal(store().recall('month name')[0].excerpt, extra);
 });
 
+test('recall gives the model the record to cite and drops it when forgotten before egress', async (t) => {
+  const f = await fixture(t);
+  const store = new MemoryStore(new Workspace(f.root, 'alpha'));
+  const { id } = await store.create({
+    category: 'facts',
+    title: 'Orchard key',
+    body: 'The orchard key is in the left drawer.',
+    source: 'owner:fixture',
+  });
+  let prompt;
+  mockModel(t, (_request, system) => {
+    prompt = system;
+    const cited = /Orchard key[^\n]*\(record ([a-f0-9-]+)\)/u.exec(system)?.[1];
+    return sse(
+      cited
+        ? `Left drawer. Memory used — Orchard key (${cited}).`
+        : 'I could not find a saved location.',
+    );
+  });
+  const question = 'Where is the orchard key?';
+  assert.ok(answer(await run(f, 'cite-orchard-key', question)).includes(id));
+  assert.doesNotMatch(prompt, /<!-- revision:/);
+
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const result = await runtime.turn(
+      { request: 'forget-before-citing', prompt: question },
+      async () => {
+        await store.forget(id);
+      },
+    );
+    assert.equal(result.status, 'done');
+    assert.ok(!prompt.includes(id));
+    assert.doesNotMatch(prompt, /left drawer/);
+  } finally {
+    await runtime.close();
+  }
+});
+
 test('reflection reviews a settled correction, copies missed facts and recalls one forgettable lesson', async (t) => {
   const f = await fixture(t);
   const config = join(f.root, 'workspace.json');

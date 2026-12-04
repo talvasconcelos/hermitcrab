@@ -226,11 +226,23 @@ test('a relevant saved fact is surfaced once in the turn context with attributio
     'the retrieved fact is printed once, not as both title and excerpt',
   );
   assert.match(asked.turn, /Relevant memory records \(saved by the user\):/);
+  assert.match(asked.turn, /"Memory used" note/);
+  assert.ok(asked.turn.includes(`${fact} (record ${record.id})`));
   assert.equal(
     asked.turn.split(spare).length - 1,
     1,
     'a stored sentence is printed once, not as both title and excerpt',
   );
+  await store.forget(record.id);
+  const after = instructions(
+    ws,
+    clock,
+    'planning',
+    store,
+    'Orchid observatory shift',
+  );
+  assert.ok(!after.turn.includes(record.id));
+  assert.doesNotMatch(after.turn, /Orchid observatory/);
 });
 
 async function contextualFacts(store) {
