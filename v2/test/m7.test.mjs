@@ -416,7 +416,7 @@ test('onboarding counts replies without a follow-up model call and keeps prompt 
   assert.match(capture, /Before answering, check each sentence/);
   assert.match(base, /only the current user request and runtime policy do/);
   assert.ok(Buffer.byteLength(header) <= 256);
-  assert.match(header, /America\/New_York, local 03:01/);
+  assert.match(header, /America\/New_York, local 2026-03-08 03:01/);
   assert.match(user, /Prefers oolong/);
   assert.ok(Buffer.byteLength(user.slice(user.indexOf('\n') + 1)) <= 2048);
   assert.ok(identity);
@@ -1171,6 +1171,9 @@ test('settled synthetic day journals and reflects once without forgotten evidenc
   );
 });
 
+const factCaptureInstruction =
+  /lasting first-person fact\. Call remember first/;
+
 test('explicit first-save acknowledges a persisted contextual preference with a source and survives restart', async (t) => {
   const f = await fixture(t);
   const config = join(f.root, 'workspace.json');
@@ -1215,11 +1218,7 @@ test('explicit first-save acknowledges a persisted contextual preference with a 
       return sse('{"lesson":null,"facts":[]}');
     if (phase === 'save') {
       // This scripted model exercises the prompt's routing contract, not model quality.
-      if (
-        !system.includes(
-          'When the user states a durable detail about themselves',
-        )
-      )
+      if (!factCaptureInstruction.test(system))
         return sse('I cannot add a new preference to an existing profile.');
       if (last.role !== 'tool')
         return sse({ tool: 'remember', args: { sentence: own } }, 'tool_calls');
@@ -1363,10 +1362,7 @@ test('a failed explicit preference save never acknowledges a write with learning
   } finally {
     await runtime.close();
   }
-  assert.match(
-    guidance,
-    /When the user states a durable detail about themselves/,
-  );
+  assert.match(guidance, factCaptureInstruction);
   assert.match(
     guidance,
     /Use memory_save for decisions, goals, tasks, and contextual notes/,
@@ -1399,15 +1395,31 @@ test('a contextual preference correction updates one record without re-extractin
   const body = 'I prefer Harbor Finch on my meeting agendas.';
   const prompt = 'Correct my agenda heading preference. ' + body;
   let guidance;
+  let replacementDescription;
   mockModel(t, (request, system) => {
     if (system.includes('Extract only durable')) return sse('Done.');
     guidance ??= system;
-    return request.messages.at(-1).role === 'tool'
-      ? sse('Updated.')
-      : sse(
-          { tool: 'memory_correct', args: { id, revision, body } },
-          'tool_calls',
-        );
+    const last = request.messages.at(-1);
+    if (last.role === 'user')
+      return sse(
+        { tool: 'tool_search', args: { query: 'memory_inspect', limit: 1 } },
+        'tool_calls',
+      );
+    if (last.content.includes('Loaded 1 tool'))
+      return sse({ tool: 'memory_inspect', args: { id } }, 'tool_calls');
+    if (last.content.includes('Cedar Lantern')) {
+      assert.match(last.content, new RegExp(revision));
+      const correction = request.tools.find(
+        ({ function: tool }) => tool.name === 'memory_correct',
+      );
+      replacementDescription =
+        correction.function.parameters.properties.body.description;
+      return sse(
+        { tool: 'memory_correct', args: { id, revision, body } },
+        'tool_calls',
+      );
+    }
+    return sse('Updated.');
   });
 
   const runtime = await openRuntime(store, model, clock);
@@ -1418,6 +1430,7 @@ test('a contextual preference correction updates one record without re-extractin
     await runtime.close();
   }
   assert.equal(store.show(id).body.trim(), body);
+  assert.match(replacementDescription ?? '', /verbatim/);
   const { extraction } = await tickBackground(store, clock, () => model);
   assert.deepEqual(
     {

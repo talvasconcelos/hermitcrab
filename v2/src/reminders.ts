@@ -158,6 +158,8 @@ type Calendar = {
 type ScheduleInput = {
   kind: 'at' | 'every' | 'calendar';
   at?: string;
+  event_at?: unknown;
+  remind_before?: unknown;
   seconds?: number;
   local_time?: string;
   days?: string[];
@@ -186,6 +188,25 @@ function calendarTime(
 }
 function scheduleOf(input: ScheduleInput, tz: string, now: number): Schedule {
   const calendar = input.local_time !== undefined || input.days !== undefined;
+  if (input.event_at !== undefined || input.remind_before !== undefined) {
+    if (
+      input.kind !== 'at' ||
+      input.at !== undefined ||
+      input.seconds !== undefined ||
+      calendar ||
+      typeof input.event_at !== 'string' ||
+      typeof input.remind_before !== 'number' ||
+      !Number.isSafeInteger(input.remind_before) ||
+      input.remind_before < 1
+    )
+      refuse(
+        'use kind at with event_at and positive whole minutes in remind_before, without at or recurrence fields',
+      );
+    return {
+      kind: 'at',
+      at: iso(atTime(input.event_at, tz) - input.remind_before * 60_000),
+    };
+  }
   if (input.kind === 'at' && input.seconds === undefined && !calendar)
     return { kind: 'at', at: iso(atTime(input.at, tz)) };
   if (input.kind === 'every' && input.at === undefined && !calendar) {

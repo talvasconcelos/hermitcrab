@@ -1188,7 +1188,14 @@ export async function openRuntime(
           name: 'memory_correct',
           description:
             'Replace only the Markdown body of an explicitly requested record. Pass its inspected ID and revision. Do not retry unresolved corrections.',
-          parameters: obj({ id: str(), revision: str(), body: str() }),
+          parameters: obj({
+            id: str(),
+            revision: str(),
+            body: str({
+              description:
+                'Copy the complete replacement in the current user message verbatim, including its wording and punctuation.',
+            }),
+          }),
           replay: 'safe',
           execute: (args, api) =>
             call(
@@ -1832,11 +1839,17 @@ export async function openRuntime(
             description:
               name === 'schedule_action'
                 ? 'Schedule explicitly requested work, such as checking open tasks every hour. The assistant runs a bounded read-only workspace check at each due time and reports to this same conversation. Put the instruction to execute in body, never the current results or a prefabricated report. Use reminder_create for a saved message. Recurring actions require at least 300 seconds. Set kind to the JSON string "at" with at a UTC timestamp ending in Z, or "every" with seconds an integer interval. Do not embed extra quote characters in enum values or timestamps; do not supply both schedules. After schema feedback, fix the invalid field before retrying.'
-                : 'Send body. For an ordinary reminder, omit exactBody. Set it only to copy one fenced text block. Use at (UTC ending in Z), every (integer seconds), or calendar (local_time, optional days). Use schedule_action for work. On schema errors, fix the invalid field before retrying.',
+                : 'Send body. For an ordinary reminder, omit exactBody. Set it only to copy one fenced text block. Resolve today and tomorrow using the supplied local date and profile timezone. Schedule a clear request immediately. Use at (ISO time in the profile timezone or UTC ending in Z), every (integer seconds), or calendar (local_time, optional days). To remind before an event, use kind at with event_at and remind_before (whole minutes), omitting at. event_at uses the same timestamp format as at. Convert explicit times in other timezones to UTC. Ask for the event time if unknown. Use schedule_action for work. On schema errors, fix the invalid field before retrying.',
             parameters: obj({
               title: str(),
               body: str(),
-              ...(name === 'reminder_create' ? { exactBody: opt(bool()) } : {}),
+              ...(name === 'reminder_create'
+                ? {
+                    exactBody: opt(bool()),
+                    event_at: opt(str()),
+                    remind_before: opt(int()),
+                  }
+                : {}),
               kind: oneOf(
                 name === 'reminder_create'
                   ? ['at', 'every', 'calendar']
