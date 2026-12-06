@@ -594,14 +594,20 @@ test('everyday records, lists, reminders and the journal read as plain text and 
   assert.match(ok(root, ['whats-left']).stdout, /Outstanding tasks \(1\)/u);
   assert.match(ok(root, ['recall', 'stamps']).stdout, /1 match for "stamps"/u);
 
-  ok(root, [
-    'reminder',
-    'add',
-    'at',
-    '2026-12-06T09:00:00.000Z',
-    'Call Ada',
-    'Call Ada at nine.',
-  ]);
+  const now = Date.parse('2026-12-06T08:00:00Z');
+  const clock = encodeURIComponent(`Date.now = () => ${now}`);
+  ok(
+    root,
+    [
+      'reminder',
+      'add',
+      'at',
+      '2026-12-06T09:00:00.000Z',
+      'Call Ada',
+      'Call Ada at nine.',
+    ],
+    { env: { NODE_OPTIONS: `--import=data:text/javascript,${clock}` } },
+  );
   const reminded = ok(root, ['reminder', 'list']).stdout;
   assert.match(reminded, /1 reminder/u);
   assert.match(reminded, /Call Ada/u);

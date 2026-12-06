@@ -74,7 +74,7 @@ import {
 } from './workspace.js';
 
 const reminderUsage =
-  'reminder add (at TIMESTAMP | every SECONDS | calendar HH:MM daily|weekdays|mon,wed,...) TITLE BODY | list | show ID | pause ID | resume ID | cancel ID | receipts';
+  'reminder add (at TIMESTAMP | before EVENT_AT MINUTES | every SECONDS | calendar HH:MM daily|weekdays|mon,wed,...) TITLE BODY | list | show ID | pause ID | resume ID | cancel ID | receipts';
 
 const usage = `HermitCrab v2
 
@@ -869,7 +869,7 @@ export async function main(
         else if (
           a === 'add' &&
           (((b === 'at' || b === 'every') && args.length === 5) ||
-            (b === 'calendar' && args.length === 6))
+            ((b === 'calendar' || b === 'before') && args.length === 6))
         ) {
           trail.record('owner.attempt', {
             identity: ws.identity,
@@ -877,9 +877,17 @@ export async function main(
           });
           const selection = args[3];
           const value = reminders.create({
-            kind: b,
+            kind: b === 'before' ? 'at' : b,
             at: b === 'at' ? c : undefined,
             seconds: b === 'every' && /^\d+$/.test(c) ? Number(c) : undefined,
+            ...(b === 'before'
+              ? {
+                  event_at: c,
+                  remind_before: /^\d+$/.test(selection)
+                    ? Number(selection)
+                    : undefined,
+                }
+              : {}),
             ...(b === 'calendar'
               ? {
                   local_time: c,

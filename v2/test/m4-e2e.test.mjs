@@ -424,6 +424,73 @@ if (process.argv[2] === '--m4-child') {
     assert.deepEqual(receipts(root), [first]);
   });
 
+  test('a 30-minute lead-time reminder delivers once across restart', (t) => {
+    const root = fixture(t);
+    config(root, (value) => {
+      value.identities.alpha.timezone = 'America/New_York';
+    });
+    const event = '2026-03-08T09:00:00';
+    const due = Date.parse('2026-03-08T12:30:00Z');
+    const title = 'Meeting';
+    const body = 'Get ready for the meeting.';
+    const request = (id, fields = {}) => [
+      'turn',
+      'scripted',
+      'fixture',
+      id,
+      JSON.stringify({
+        call: {
+          name: 'reminder_create',
+          arguments: {
+            kind: 'at',
+            event_at: date(due + 30 * 60_000),
+            remind_before: 30,
+            title,
+            body,
+            ...fields,
+          },
+        },
+      }),
+    ];
+    const denied = json(root, request('lead-mixed', { at: date(due) }));
+    assert.match(denied.answer[0].content[0].text, /without at/);
+    assert.deepEqual(json(root, ['reminder', 'list']), []);
+
+    const cliArgs = ['reminder', 'add', 'before', event, '30', title, body];
+    assert.match(run(root, cliArgs, { time: due + 1 }).stderr, /in the past/);
+    const cli = json(root, cliArgs);
+    assert.equal(cli.next_due_at, date(due));
+    json(root, ['reminder', 'cancel', cli.id]);
+
+    const result = json(root, request('lead-time'));
+    const reminder = JSON.parse(result.answer[0].content[0].text);
+    assert.equal(reminder.next_due_at, date(due));
+    assert.equal(
+      run(root, ['reminder', 'show', reminder.id], { identity: 'beta' }).status,
+      1,
+    );
+    json(root, ['tick'], { time: due - 1 });
+    assert.deepEqual(receipts(root), []);
+    const interrupted = run(root, ['tick'], { time: due, kill: 'delivered' });
+    assert.equal(interrupted.signal, 'SIGKILL', interrupted.stderr);
+    json(root, ['tick'], { time: due });
+    json(root, ['tick'], { time: due + 30 * 60_000 });
+    assert.deepEqual(
+      receipts(root).map(({ status, due, title, body }) => ({
+        status,
+        due,
+        title,
+        body,
+      })),
+      [{ status: 'delivered', due: date(due), title, body }],
+    );
+    assert.equal(
+      json(root, ['reminder', 'show', reminder.id]).status,
+      'completed',
+    );
+    assert.deepEqual(receipts(root, { identity: 'beta' }), []);
+  });
+
   test('weekday calendar reminders survive restart and retain 09:00 across DST', (t) => {
     const root = fixture(t);
     config(root, (value) => {
