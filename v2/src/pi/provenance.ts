@@ -28,6 +28,14 @@ export function userRequest(message: string, request: unknown) {
 
 const sentences = new Intl.Segmenter('und', { granularity: 'sentence' });
 
+export function sourceSentences(source: string) {
+  const direct = directUserText(source).trim();
+  if (!userRequest(source, direct)) return [];
+  return [...sentences.segment(direct)]
+    .map(({ segment }) => segment.trim())
+    .filter(Boolean);
+}
+
 // Resolve a model's near-copy to the one complete sentence it identifies, so a
 // transcription slip cannot change what is stored. The host stores the original.
 export function resolvedSentence(source: string, claim: string) {

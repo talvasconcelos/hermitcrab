@@ -305,6 +305,113 @@ test('named model tuning applies to interactive requests and clears on the same 
   ]);
 });
 
+test('a refused correction exposes only current source sentences and accepts an exact retry', async (t) => {
+  const root = fixture(t);
+  const ws = new Workspace(root, 'alpha');
+  const store = new MemoryStore(ws);
+  const otherStore = new MemoryStore(new Workspace(root, 'beta'));
+  const selected = {
+    provider: 'openrouter',
+    modelId: 'thinkingmachines/inkling-2-mini',
+  };
+  json(root, [
+    'config',
+    'set',
+    'hosted',
+    `${selected.provider}/${selected.modelId}`,
+  ]);
+  await new FileCredentialStore(ws).modify('openrouter', async () => ({
+    type: 'api_key',
+    key: 'synthetic-not-a-real-credential',
+  }));
+  const original = await store.create({
+    category: 'facts',
+    title: 'Hallway paint',
+    body: 'Hallway paint: Mist-21.',
+    source: 'owner:cli',
+  });
+  const foreign = await otherStore.create({
+    category: 'facts',
+    title: 'Hallway paint',
+    body: 'Hallway paint: Foreign-66.',
+    source: 'owner:cli',
+  });
+  const updated = 'My hallway paint is the Dune-48 shade.';
+  const prompt = `Please correct my hallway paint note. ${updated}\n> The quote says Quoted-99.\n\n\`\`\`text\nThe fenced text says Fenced-99.\n\`\`\``;
+  const correct = (body) => ({
+    name: 'memory_correct',
+    arguments: JSON.stringify({
+      id: original.id,
+      revision: original.revision,
+      body,
+    }),
+  });
+  const calls = [
+    {
+      name: 'memory_recall',
+      arguments: JSON.stringify({ query: 'hallway paint' }),
+    },
+    correct('Hallway paint: Dune-48.'),
+    correct(updated),
+  ];
+  let step = 0;
+  const seen = [];
+  let revisionAtRefusal;
+  const requests = t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    const body = JSON.parse(init.body);
+    seen.push(body.messages);
+    if (step === 2) revisionAtRefusal = store.show(original.id).revision;
+    const call = calls[step++];
+    const delta = call
+      ? {
+          role: 'assistant',
+          tool_calls: [
+            {
+              index: 0,
+              id: `correction-${step}`,
+              type: 'function',
+              function: call,
+            },
+          ],
+        }
+      : { role: 'assistant', content: 'Corrected.' };
+    const chunk = {
+      id: 'correction',
+      object: 'chat.completion.chunk',
+      model: selected.modelId,
+      choices: [
+        { index: 0, delta, finish_reason: call ? 'tool_calls' : 'stop' },
+      ],
+    };
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  });
+  const runtime = await openRuntime(store, selected);
+  try {
+    const result = await runtime.turn({
+      request: 'correction-feedback',
+      prompt,
+    });
+    assert.equal(result.status, 'done');
+    assert.equal(requests.mock.callCount(), 4);
+    const feedback = seen[2].at(-1).content;
+    assert.match(feedback, /This turn read untrusted content/);
+    assert.ok(
+      feedback.includes(
+        JSON.stringify(['Please correct my hallway paint note.', updated]),
+      ),
+    );
+    assert.doesNotMatch(feedback, /Quoted-99|Fenced-99/);
+    assert.doesNotMatch(JSON.stringify(seen), /Foreign-66/);
+    assert.equal(revisionAtRefusal, original.revision);
+    assert.equal(store.show(original.id).body, updated);
+    assert.equal(otherStore.show(foreign.id).revision, foreign.revision);
+  } finally {
+    await runtime.close();
+  }
+});
+
 test('Codex identifies HermitCrab through the guarded native SSE adapter', async (t) => {
   const root = fixture(t);
   const ws = new Workspace(root, 'alpha');
