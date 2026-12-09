@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   copyFileSync,
   existsSync,
@@ -12,6 +13,65 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+
+test(
+  'HTTPS installation requires a matching digest before invoking npm',
+  { skip: process.platform !== 'linux' },
+  (t) => {
+    const home = mkdtempSync(join(tmpdir(), 'hc-install-digest-'));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const record = join(home, 'npm-package');
+    const archive = 'synthetic archive bytes';
+    writeFileSync(
+      join(home, 'curl'),
+      `#!/bin/sh
+while [ "$1" != --output ]; do shift; done
+printf '%s' '${archive}' > "$2"
+`,
+      { mode: 0o700 },
+    );
+    writeFileSync(
+      join(home, 'npm'),
+      '#!/bin/sh\nfor package do :; done\ncat "$package" > "$INSTALL_RECORD"\n',
+      { mode: 0o700 },
+    );
+    const installer = fileURLToPath(new URL('../install.sh', import.meta.url));
+    const noHome = spawnSync('sh', [installer, join(home, 'fixture.tgz')], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        HOME: undefined,
+        HERMITCRAB_INSTALL_PREFIX: undefined,
+      },
+    });
+    assert.equal(noHome.status, 1);
+    assert.match(noHome.stderr, /Set HOME or HERMITCRAB_INSTALL_PREFIX/);
+    const run = (...args) =>
+      spawnSync(
+        'sh',
+        [installer, 'https://example.invalid/fixture.tgz', ...args],
+        {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${home}:${process.env.PATH}`,
+            HERMITCRAB_INSTALL_PREFIX: home,
+            INSTALL_RECORD: record,
+          },
+        },
+      );
+    const absent = run();
+    assert.equal(absent.status, 1);
+    assert.match(absent.stderr, /EXPECTED_SHA512/);
+    const mismatch = run('0'.repeat(128));
+    assert.equal(mismatch.status, 1);
+    assert.match(mismatch.stderr, /SHA-512 digest does not match/);
+    assert.equal(existsSync(record), false);
+    const valid = run(createHash('sha512').update(archive).digest('hex'));
+    assert.equal(valid.status, 0, valid.stderr);
+    assert.equal(readFileSync(record, 'utf8'), archive);
+  },
+);
 
 test('standalone Linux package installs offline, completes setup and starts/stops its gateway without a checkout', (t) => {
   if (process.platform !== 'linux') {
@@ -40,9 +100,14 @@ test('standalone Linux package installs offline, completes setup and starts/stop
       'bwrap',
       [
         '--unshare-net',
+        '--ro-bind',
+        '/',
+        '/',
+        '--tmpfs',
+        '/tmp',
         '--bind',
-        '/',
-        '/',
+        home,
+        home,
         '--dev-bind',
         '/dev',
         '/dev',
