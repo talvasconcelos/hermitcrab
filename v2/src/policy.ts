@@ -62,9 +62,11 @@ export function zone(ws: Workspace, path: string) {
   if (critical.some((root) => target === root || target.startsWith(root + sep)))
     refuse('path is outside every allowed root');
   const inner = relative(ws.identityRoot, target);
-  if (!inner.startsWith('..') && !isAbsolute(inner)) return 'identity';
+  if (inner !== '..' && !inner.startsWith('..' + sep) && !isAbsolute(inner))
+    return 'identity';
   if (!isOwner(ws)) refuse('path is outside this identity workspace');
   const outer = relative(ws.root, target);
-  if (!outer.startsWith('..') && !isAbsolute(outer)) return 'workspace';
+  if (outer !== '..' && !outer.startsWith('..' + sep) && !isAbsolute(outer))
+    return 'workspace';
   return 'outside';
 }

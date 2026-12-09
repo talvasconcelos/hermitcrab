@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { scripting } from './cli-fixture.mjs';
 import { spawnSync } from 'node:child_process';
 import {
   cpSync,
@@ -29,27 +30,6 @@ const fixture = (t, empty = false) => {
     });
   return root;
 };
-// Everyday commands print human text; --json keeps the exact data for tests.
-const dataCommand = (args) =>
-  [
-    'list',
-    'show',
-    'recall',
-    'whats-left',
-    'journal',
-    'session',
-    'store',
-    'reminder',
-    'save',
-    'correct',
-    'undo',
-    'forget',
-    'restore',
-    'ingest',
-    'tick',
-  ].includes(args[0] ?? '') ||
-  (args[0] === 'status' && args.length > 1);
-const scripting = (args) => (dataCommand(args) ? [...args, '--json'] : args);
 
 const run = (root, args, { kill = false, time = now } = {}) =>
   spawnSync(

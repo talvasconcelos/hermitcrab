@@ -75,7 +75,7 @@ export function interaction(output: Writable = process.stdout) {
         if (prompt.type === 'select') {
           const options = prompt.options ?? [];
           for (const [index, option] of options.entries())
-            process.stdout.write(
+            output.write(
               `${index + 1}. ${option.label}${option.description ? ` — ${option.description}` : ''}\n`,
             );
           const answer = await ask(
@@ -97,19 +97,19 @@ export function interaction(output: Writable = process.stdout) {
         links?: readonly { url: string; label?: string }[];
       }) => {
         if (event.type === 'auth_url') {
-          process.stdout.write(
+          output.write(
             `${event.message ?? 'Open this URL to sign in'}\n${event.url}\n${event.instructions ?? ''}\n`,
           );
         } else if (event.type === 'device_code') {
-          process.stdout.write(
+          output.write(
             `Open ${event.verificationUri} and enter code ${event.userCode}\n`,
           );
         } else if (event.type === 'info') {
-          process.stdout.write(`${event.message ?? ''}\n`);
+          output.write(`${event.message ?? ''}\n`);
           for (const link of event.links ?? [])
-            process.stdout.write(`${link.label ?? link.url}: ${link.url}\n`);
+            output.write(`${link.label ?? link.url}: ${link.url}\n`);
         } else if (event.type === 'progress') {
-          process.stdout.write(`${event.message ?? ''}\n`);
+          output.write(`${event.message ?? ''}\n`);
         }
       },
     },

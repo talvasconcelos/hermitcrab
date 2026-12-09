@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { scripting } from './cli-fixture.mjs';
 import { spawnSync } from 'node:child_process';
 import {
   cpSync,
@@ -28,27 +29,6 @@ function fixture(t) {
   cpSync(source, root, { recursive: true });
   return root;
 }
-// Everyday commands print human text; --json keeps the exact data for tests.
-const dataCommand = (args) =>
-  [
-    'list',
-    'show',
-    'recall',
-    'whats-left',
-    'journal',
-    'session',
-    'store',
-    'reminder',
-    'save',
-    'correct',
-    'undo',
-    'forget',
-    'restore',
-    'ingest',
-    'tick',
-  ].includes(args[0] ?? '') ||
-  (args[0] === 'status' && args.length > 1);
-const scripting = (args) => (dataCommand(args) ? [...args, '--json'] : args);
 
 const run = (root, args) =>
   spawnSync(
@@ -201,7 +181,7 @@ test('restore refuses a non-empty target and a bad bundle', (t) => {
   t.after(() => rmSync(empty, { recursive: true, force: true }));
   const bad = run(empty, ['backup', 'restore', root]);
   assert.equal(bad.status, 1);
-  assert.match(bad.stderr, /manifest|backup/);
+  assert.match(bad.stderr, /invalid backup manifest/);
   writeFileSync(
     join(bundle, 'identities', 'alpha', 'memory', 'facts', 'tea.md'),
     'damaged',
@@ -213,6 +193,10 @@ test('restore refuses a non-empty target and a bad bundle', (t) => {
 });
 
 test('an encrypted backup restores only with the passphrase and publishes a verified copy', async (t) => {
+  if (spawnSync('python3', ['--version']).error?.code === 'ENOENT') {
+    t.skip('python3 is not available for the encrypted backup test');
+    return;
+  }
   const root = fixture(t);
   const out = mkdtempSync(join(tmpdir(), 'hc-encrypted-'));
   t.after(() => rmSync(out, { recursive: true, force: true }));
@@ -234,7 +218,7 @@ test('an encrypted backup restores only with the passphrase and publishes a veri
   const created = runSecret(root, 'create');
   assert.equal(created.encrypted, true);
   assert.equal(statSync(file).mode & 0o777, 0o600);
-  assert.deepEqual(readdirSync(out), ['bundle.tar.age', 'restored']);
+  assert.deepEqual(readdirSync(out).sort(), ['bundle.tar.age', 'restored']);
   assert.equal(readFileSync(file).includes(original), false);
   await assert.rejects(
     restoreBackup(
@@ -246,7 +230,7 @@ test('an encrypted backup restores only with the passphrase and publishes a veri
     /check the passphrase/,
   );
   assert.deepEqual(readdirSync(target), []);
-  assert.deepEqual(readdirSync(out), ['bundle.tar.age', 'restored']);
+  assert.deepEqual(readdirSync(out).sort(), ['bundle.tar.age', 'restored']);
   const result = runSecret(target, 'restore');
   assert.equal(result.verified, true);
   assert.equal(result.digest, created.digest);

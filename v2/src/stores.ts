@@ -119,11 +119,12 @@ export function checklist(body: string) {
       fence = marker[1];
       continue;
     }
-    const item = /^[-*+] \[([ xX])\][ \t]+(.+)$/u.exec(text);
-    if (item && itemKey(item[2])) {
+    const item = /^([ \t]*)[-*+][ \t]+\[([ xX])\][ \t]+(.+)$/u.exec(text);
+    if (item && itemKey(item[3])) {
+      if (item[1]) continue;
       entries.push({
-        text: item[2].trim(),
-        done: item[1] !== ' ',
+        text: item[3].trim(),
+        done: item[2] !== ' ',
         start: line.index,
         end: line.index + line[0].length,
       });
@@ -559,7 +560,10 @@ export class RecordStore {
       join(folder(join(this.ws.system, 'trash'), true), this.ws.identity),
       true,
     );
-    renameSync(item.path, join(trash, `${this.name}-${id}-${item.name}`));
+    renameSync(
+      item.path,
+      join(trash, `${this.name}-${id}-${item.name.replaceAll('/', '-')}`),
+    );
     return { status: 'removed', id, store: this.name, name: item.name };
   }
   purge(id: string) {

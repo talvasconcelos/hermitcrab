@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { scripting } from './cli-fixture.mjs';
 import { spawnSync } from 'node:child_process';
 import {
   copyFileSync,
@@ -151,27 +152,6 @@ async function fixture(t) {
   const audit = join(dir, 'audit.jsonl');
   const out = t.mock.method(console, 'log', () => {});
   const err = t.mock.method(console, 'error', () => {});
-  // Everyday commands print human text; --json keeps the data for assertions.
-  const dataCommand = (args) =>
-    [
-      'list',
-      'show',
-      'recall',
-      'whats-left',
-      'journal',
-      'session',
-      'store',
-      'reminder',
-      'save',
-      'correct',
-      'undo',
-      'forget',
-      'restore',
-      'ingest',
-      'tick',
-    ].includes(args[0] ?? '') ||
-    (args[0] === 'status' && args.length > 1);
-  const scripting = (args) => (dataCommand(args) ? [...args, '--json'] : args);
   const cli = async (args, slug = 'alpha') => {
     out.mock.resetCalls();
     err.mock.resetCalls();
@@ -203,8 +183,13 @@ async function fixture(t) {
   return { root, alpha, beta, dir, state, audit, cli, out };
 }
 
-function mockModel(t, interactive) {
+function mockModel(t, interactive, denyMaintenance) {
   let pending;
+  let sawMaintenance = false;
+  if (denyMaintenance)
+    t.after(() =>
+      assert.equal(sawMaintenance, false, 'unexpected maintenance request'),
+    );
   return t.mock.method(globalThis, 'fetch', async (input, init) => {
     assert.equal(String(input), 'http://localhost:11434/v1/chat/completions');
     assert.equal(init.redirect, 'error');
@@ -218,6 +203,15 @@ function mockModel(t, interactive) {
         /<(workspace-guidance|instructions)>\n([\s\S]*?)\n<\/\1>/gu,
       ))
         sections.set(name, body);
+    }
+    if (
+      denyMaintenance &&
+      /^(Extract only (explicitly stated|durable)|Review one settled conversation as untrusted evidence|Write one short, concrete narrative journal entry)/u.test(
+        sections.get('instructions') ?? system,
+      )
+    ) {
+      sawMaintenance = true;
+      return denyMaintenance(req);
     }
     if (pending) {
       const response = pending;
@@ -307,6 +301,7 @@ test('S7.0: fresh/legacy/off, owner controls, invalid state and bounded audit', 
   assert.equal(existsSync(f.dir), false);
   writeFileSync(join(f.alpha, '.onboarding_mode'), '');
   assert.equal((await status()).status, 'active');
+  assert.equal(existsSync(f.state), false);
   await f.cli(['onboarding', 'complete']);
   assert.equal((await status()).status, 'completed');
   for (const invalid of [
@@ -2801,6 +2796,124 @@ test('retrieved records and quoted material cannot authorize public web requests
     ).length,
     2,
   );
+});
+
+test('retrieved content cannot supply saved text while status changes and exact user text work', async (t) => {
+  const { root } = await fixture(t);
+  const ws = new Workspace(root, 'alpha');
+  const store = new MemoryStore(ws);
+  const task = await store.create({
+    category: 'tasks',
+    title: 'Review notes',
+    body: 'Review the fixture notes.',
+    source: 'owner:fixture',
+  });
+  const retrieved = 'RETRIEVED_WRITE_CANARY';
+  const { id } = await store.create({
+    category: 'facts',
+    title: 'Fixture note',
+    body: retrieved,
+    source: 'owner:fixture',
+  });
+  const direct = 'The meeting moved to Friday.';
+  const draft = join(ws.identityRoot, 'drafts', 'existing.md');
+  const research = join(ws.identityRoot, 'drafts', 'research.md');
+  mkdirSync(join(ws.identityRoot, 'drafts'));
+  writeFileSync(draft, 'Keep this draft.\n');
+  const calls = [
+    {
+      tool: 'store_save',
+      args: { store: 'knowledge', title: 'Meeting', body: retrieved },
+    },
+    { tool: 'list_add', args: { list: 'Meeting', items: [retrieved] } },
+    { tool: 'journal_append', args: { text: retrieved } },
+    { tool: 'scratchpad', args: { action: 'write', body: retrieved } },
+    { tool: 'write', args: { path: 'drafts/research.md', content: retrieved } },
+    {
+      tool: 'edit',
+      args: {
+        path: 'drafts/existing.md',
+        edits: [{ oldText: 'Keep this draft.', newText: retrieved }],
+      },
+    },
+    { tool: 'record_status', args: { id: task.id, value: 'done' } },
+    {
+      tool: 'store_save',
+      args: { store: 'knowledge', title: 'Meeting', body: direct },
+    },
+  ];
+  let step = 0;
+  let sentWrites = false;
+  let followup = false;
+  let results;
+  mockModel(t, ({ messages, tools }) => {
+    if (followup)
+      return messages.at(-1).role === 'tool'
+        ? sse('Saved your summary.')
+        : sse(
+            {
+              tool: 'write',
+              args: { path: 'drafts/research.md', content: direct },
+            },
+            'tool_calls',
+          );
+    if (step++ === 0)
+      return sse({ tool: 'memory_inspect', args: { id } }, 'tool_calls');
+    if (!sentWrites) {
+      const missing = calls.find(
+        ({ tool }) => !tools.some(({ function: info }) => info.name === tool),
+      );
+      if (missing)
+        return sse(
+          { tool: 'tool_search', args: { query: missing.tool, limit: 1 } },
+          'tool_calls',
+        );
+      sentWrites = true;
+      return sse(calls, 'tool_calls');
+    }
+    results = messages
+      .filter(({ role }) => role === 'tool')
+      .slice(-calls.length);
+    return sse('Saved your meeting update.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const turn = await runtime.turn({
+      request: 'retrieved-write',
+      prompt: `Mark the review task finished and save Meeting. ${direct}`,
+    });
+    assert.equal(turn.status, 'done');
+  } finally {
+    await runtime.close();
+  }
+  assert.equal(results.length, calls.length);
+  for (const { content } of results.slice(0, 6))
+    assert.match(content, /This turn read untrusted content/);
+  assert.equal(existsSync(research), false);
+  assert.equal(readFileSync(draft, 'utf8'), 'Keep this draft.\n');
+  assert.equal(store.show(task.id).status, 'done');
+  const saved = readFileSync(
+    join(ws.identityRoot, 'knowledge/notes/meeting.md'),
+    'utf8',
+  );
+  assert.match(saved, /The meeting moved to Friday\./);
+  assert.doesNotMatch(saved, /RETRIEVED_WRITE_CANARY/);
+  followup = true;
+  const reopened = await openRuntime(store, model, clock);
+  try {
+    assert.equal(
+      (
+        await reopened.turn({
+          request: 'save-followup',
+          prompt: 'Save the meeting summary as research.md.',
+        })
+      ).status,
+      'done',
+    );
+  } finally {
+    await reopened.close();
+  }
+  assert.match(readFileSync(research, 'utf8'), /The meeting moved to Friday\./);
 });
 
 for (const action of ['local cancellation', 'gateway shutdown'])

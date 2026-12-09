@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { scripting } from './cli-fixture.mjs';
 import { spawnSync } from 'node:child_process';
 import {
   cpSync,
@@ -13,27 +14,13 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
-// Everyday commands print human text; --json keeps the exact data for tests.
-const dataCommand = (args) =>
-  [
-    'list',
-    'show',
-    'recall',
-    'whats-left',
-    'journal',
-    'session',
-    'store',
-    'reminder',
-    'save',
-    'correct',
-    'undo',
-    'forget',
-    'restore',
-    'ingest',
-    'tick',
-  ].includes(args[0] ?? '') ||
-  (args[0] === 'status' && args.length > 1);
-const scripting = (args) => (dataCommand(args) ? [...args, '--json'] : args);
+const env = {
+  ...process.env,
+  OPENROUTER_API_KEY: '',
+  HERMITCRAB_TELEGRAM_TOKEN: '',
+  HERMITCRAB_NOSTR_KEY_FILE: '',
+  NODE_OPTIONS: '',
+};
 
 const run = (root, identity, args) => {
   const result = spawnSync(
@@ -42,13 +29,7 @@ const run = (root, identity, args) => {
     {
       encoding: 'utf8',
       timeout: 15_000,
-      env: {
-        ...process.env,
-        OPENROUTER_API_KEY: '',
-        HERMITCRAB_TELEGRAM_TOKEN: '',
-        HERMITCRAB_NOSTR_KEY_FILE: '',
-        NODE_OPTIONS: '',
-      },
+      env,
     },
   );
   assert.equal(result.status, 0, result.stderr);
@@ -176,7 +157,7 @@ test('chat lists every outstanding task/goal after restart, scoped and suppressi
       'list-revoked',
       JSON.stringify({ call: { name: 'whats_left', arguments: {} } }),
     ],
-    { encoding: 'utf8', timeout: 15_000 },
+    { encoding: 'utf8', timeout: 15_000, env },
   );
   assert.equal(denied.status, 1);
   assert.ok(!denied.stdout.includes('Commitment'));

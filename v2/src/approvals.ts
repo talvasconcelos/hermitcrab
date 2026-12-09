@@ -5,7 +5,6 @@ import { Audit } from './audit.js';
 import { allow } from './policy.js';
 import {
   boundedBytes,
-  bytes,
   digest,
   folder,
   object,
@@ -98,7 +97,7 @@ export function consume(
   if (!uuid.test(token)) refuse('invalid approval token');
   const dir = folder(join(ws.system, 'approvals'), true);
   const path = join(dir, `${token}.json`);
-  const raw = bytes(path);
+  const raw = boundedBytes(path, 8192);
   if (!raw) refuse('approval not found or already used');
   let value: unknown;
   try {

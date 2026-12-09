@@ -38,7 +38,7 @@ import {
 } from './workspace.js';
 
 type Kind = Maintenance['kind'];
-export class BackgroundUnavailable extends Error {}
+export class BackgroundUnavailable extends Refusal {}
 type Input = { ref: string; text: string };
 type ReviewTurn = Input & {
   sentences: string[];
@@ -728,7 +728,13 @@ async function runBatch(
         for (const item of Object.values(value)) check(item, depth + 1);
       }
     };
-    check(JSON.parse(body));
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      refuse('invalid background request');
+    }
+    check(parsed);
   };
   const timeout = review ? AbortSignal.timeout(reviewTimeout) : undefined;
   const runtimeOptions = {
@@ -948,10 +954,12 @@ export async function tickBackground(
   const ws = store.ws;
   const enabled = settings(ws);
   const result: Partial<Record<Kind, string>> = {};
+  let unavailable: BackgroundUnavailable | undefined;
   for (const kind of memoryJobs) {
     if (signal?.aborted) break;
     const setting = enabled[kind];
-    if (setting)
+    if (!setting) continue;
+    try {
       result[kind] = await runBatch(
         store,
         kind,
@@ -959,6 +967,13 @@ export async function tickBackground(
         () => (typeof setting === 'string' ? namedModel(ws, setting) : model()),
         signal,
       );
+    } catch (error) {
+      if (!(error instanceof Refusal)) throw error;
+      unavailable ??= new BackgroundUnavailable(`${kind}: ${error.message}`, {
+        cause: error,
+      });
+    }
   }
+  if (unavailable) throw unavailable;
   return result;
 }

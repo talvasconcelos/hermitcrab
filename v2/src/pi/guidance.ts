@@ -5,6 +5,7 @@ import {
   boundedBytes,
   folder,
   refuse,
+  Refusal,
   stat,
   type Workspace,
 } from '../workspace.js';
@@ -106,12 +107,13 @@ export function instructions(
   }
   const turn = [clipLines(header, 256, true)];
   const tier = onboarding.tier(conversation);
-  const scaffold =
-    tier === 'full'
-      ? 'Get to know the person while helping with the immediate request. Ask at most one natural question when it fits what they are doing and would help now or reveal a useful routine. If they ignore the question, follow their lead. Keep this implicit: never mention onboarding, setup, profiling, or an interview as a stage. “Now what?” can start with one thing they need to get done today. While planning a week, “Are Tuesdays usually packed, or is that just this week?” can distinguish a routine from a one-off. Skip such a question when the request is clear and the answer already helps.'
-      : tier === 'brief'
-        ? 'Help first; stay lightly curious and ask at most one natural question when useful.'
-        : '';
+  let scaffold = '';
+  if (tier === 'full')
+    scaffold =
+      'Get to know the person while helping with the immediate request. Ask at most one natural question when it fits what they are doing and would help now or reveal a useful routine. If they ignore the question, follow their lead. Keep this implicit: never mention onboarding, setup, profiling, or an interview as a stage. “Now what?” can start with one thing they need to get done today. While planning a week, “Are Tuesdays usually packed, or is that just this week?” can distinguish a routine from a one-off. Skip such a question when the request is clear and the answer already helps.';
+  else if (tier === 'brief')
+    scaffold =
+      'Help first; stay lightly curious and ask at most one natural question when useful.';
   if (scaffold) turn.push(scaffold);
   // First contact is a relationship, not a form: say hello once, warmly, and then do
   // the work. Later turns fall back to the baseline instead of repeating a greeting.
@@ -150,35 +152,61 @@ export function instructions(
     }
     return refuse('invalid guidance or skill text');
   };
-  const guidance = read(join(ws.identityRoot, 'GUIDANCE.md'), 8_192)?.trimEnd();
+  const warnings: string[] = [];
+  const optional = <T>(label: string, load: () => T) => {
+    try {
+      return load();
+    } catch (error) {
+      if (
+        !(error instanceof Refusal) &&
+        !(error instanceof Error && 'code' in error)
+      )
+        throw error;
+      warnings.push(
+        `Could not load ${label}. Chat is using the remaining guidance.`,
+      );
+    }
+  };
+  const guidance = optional('GUIDANCE.md', () =>
+    read(join(ws.identityRoot, 'GUIDANCE.md'), 8_192)?.trimEnd(),
+  );
   if (guidance) fixed.push('Owner workspace guidance:\n' + guidance);
   // Volatile retrieval and wall time must not invalidate the stable prompt prefix.
-  const prompt = () => ({ fixed: fixed.join('\n\n'), turn: turn.join('\n\n') });
+  const prompt = () => ({
+    fixed: fixed.join('\n\n'),
+    turn: turn.join('\n\n'),
+    warnings,
+  });
   const root = join(ws.identityRoot, 'skills');
-  if (!stat(root)) return prompt();
-  const manifest = read(join(folder(root), 'enabled.json'), 4_096);
-  if (manifest === undefined) return prompt();
-  let enabled: unknown;
-  try {
-    enabled = JSON.parse(manifest);
-  } catch {
-    refuse('invalid skills/enabled.json');
-  }
-  if (
-    !Array.isArray(enabled) ||
-    enabled.length > 8 ||
-    new Set(enabled).size !== enabled.length ||
-    enabled.some(
-      (name) =>
-        typeof name !== 'string' || !/^[a-z0-9][a-z0-9-]{0,47}$/.test(name),
+  const enabled = optional('skills/enabled.json', () => {
+    if (!stat(root)) return;
+    const manifest = read(join(folder(root), 'enabled.json'), 4_096);
+    if (manifest === undefined) return;
+    let names: unknown;
+    try {
+      names = JSON.parse(manifest);
+    } catch {
+      refuse('invalid skills/enabled.json');
+    }
+    if (
+      !Array.isArray(names) ||
+      names.length > 8 ||
+      new Set(names).size !== names.length ||
+      names.some(
+        (name) =>
+          typeof name !== 'string' || !/^[a-z0-9][a-z0-9-]{0,47}$/.test(name),
+      )
     )
-  ) {
-    refuse('invalid skills/enabled.json');
-  }
-  for (const name of enabled) {
-    const skill = read(join(folder(join(root, name)), 'SKILL.md'), 4_096);
-    if (!skill?.trim()) refuse('enabled skill is missing or blank');
-    fixed.push(`Owner-selected skill (${name}):\n${skill}`);
+      refuse('invalid skills/enabled.json');
+    return names as string[];
+  });
+  for (const name of enabled ?? []) {
+    const skill = optional(`enabled skill ${name}`, () => {
+      const text = read(join(folder(join(root, name)), 'SKILL.md'), 4_096);
+      if (!text?.trim()) refuse('enabled skill is missing or blank');
+      return text;
+    });
+    if (skill) fixed.push(`Owner-selected skill (${name}):\n${skill}`);
   }
   return prompt();
 }

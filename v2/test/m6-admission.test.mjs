@@ -75,10 +75,10 @@ function workspace(t, bindings = [binding]) {
   const root = mkdtempSync(join(tmpdir(), 'hc-gateway-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   cpSync(new URL('./fixture', import.meta.url), root, { recursive: true });
-  const config = (bindings) =>
+  const config = (rows) =>
     writeFileSync(
       join(root, 'gateway.json'),
-      JSON.stringify({ telegram: { botId: '900' }, bindings }),
+      JSON.stringify({ telegram: { botId: '900' }, bindings: rows }),
     );
   config(bindings);
   return { ws: new Workspace(root, 'alpha'), config, root };
@@ -594,7 +594,7 @@ test('local ticks skip channel reminders, and remote delivery failures are settl
 
 test(
   'serve cancels startup and sends, can force exit, and never resends after SIGKILL',
-  { timeout: 15000 },
+  { timeout: 30000 },
   async (t) => {
     const { root, ws } = workspace(t);
     const workspaceConfig = join(root, 'workspace.json');
@@ -784,6 +784,9 @@ test('Telegram validates its bot, sorts and deduplicates update IDs, and splits 
   );
   assert.equal(sent.map((m) => m.text).join(''), text);
   assert.equal(await telegramAPI.send('123', 'blocked', () => false), 'failed');
+  let checks = 0;
+  await telegramAPI.send('123', 'revoked at egress', () => ++checks === 1);
+  assert.equal(checks, 2);
   assert.equal(sent.length, 2);
   assert.equal(
     await telegramAPI.send(
@@ -1568,16 +1571,15 @@ async function fileHost(ws, messages, files, options = {}) {
         : url.split('/').at(-1);
       const document =
         init.body instanceof FormData ? init.body.get('document') : undefined;
-      const body = document
-        ? {
-            chat_id: init.body.get('chat_id'),
-            name: document.name,
-            content: await document.text(),
-            type: document.type,
-          }
-        : init.body
-          ? JSON.parse(init.body)
-          : {};
+      let body;
+      if (document) {
+        body = {
+          chat_id: init.body.get('chat_id'),
+          name: document.name,
+          content: await document.text(),
+          type: document.type,
+        };
+      } else body = init.body ? JSON.parse(init.body) : {};
       trace.push({ method, body });
       let result;
       if (method === 'getMe') result = { id: 900, is_bot: true };

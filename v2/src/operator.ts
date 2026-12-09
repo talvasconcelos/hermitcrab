@@ -43,6 +43,7 @@ import {
   object,
   refuse,
   stat,
+  validateWorkspace,
   type Identity,
   type Workspace,
 } from './workspace.js';
@@ -837,13 +838,17 @@ function auditRows(ws: Workspace, limit: number) {
 
 function users(ws: Workspace) {
   const config = ws.config();
-  return Object.entries(
-    (
-      JSON.parse(bytes(join(ws.root, 'workspace.json'))!.toString()) as {
-        identities: Record<string, Identity>;
-      }
-    ).identities,
-  ).map(([slug, identity]) => {
+  let value: unknown;
+  try {
+    value = JSON.parse(
+      bytes(join(ws.root, 'workspace.json'))?.toString() ?? '',
+    );
+  } catch {
+    refuse('invalid workspace.json');
+  }
+  validateWorkspace(value);
+  const { identities } = value as { identities: Record<string, Identity> };
+  return Object.entries(identities).map(([slug, identity]) => {
     const selected =
       typeof identity.model === 'string'
         ? identity.model
@@ -1041,10 +1046,7 @@ export async function operator(
         text: `${value.default ? `Default model set to ${value.default}. ` : 'Default model cleared. '}${value.affects}.`,
       };
     }
-    if (
-      action === 'test' &&
-      (args.length === 2 || (args.length === 3 && rest[0] === '--live'))
-    ) {
+    if (action === 'test' && args.length === 2) {
       const spec = (() => {
         for (const row of modelRows(ws)) if (row.name === name) return row;
         return undefined;
@@ -1370,7 +1372,7 @@ export async function operator(
   if (command === 'channels') {
     if (!(args[0] === 'status' && args.length === 1))
       return fail('usage: channels status');
-    const rows = providerRows(ws);
+    const rows = await providerRows(ws);
     let remote: ReturnType<typeof gatewayConfig> | undefined;
     let note: string | undefined;
     try {
@@ -1574,7 +1576,11 @@ export async function operator(
     if (action === 'review' && args.length <= 2) {
       const results = await Promise.all(
         (target ? [target] : profileFiles).map((file) =>
-          onboarding.profile({ target: file, action: 'review' }),
+          onboarding.profile({
+            target: file,
+            action: 'review',
+            readOnly: true,
+          }),
         ),
       );
       const reviews = results.filter((result) => 'items' in result);
@@ -1605,6 +1611,7 @@ export async function operator(
       const value = await onboarding.profile({
         target: target ?? 'USER.md',
         action: 'inspect',
+        readOnly: true,
       });
       return {
         json: value,

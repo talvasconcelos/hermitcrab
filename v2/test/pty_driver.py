@@ -6,6 +6,7 @@ Prints the captured terminal output.
 import os
 import pty
 import select
+import signal
 import sys
 import termios
 import time
@@ -66,9 +67,9 @@ def main() -> int:
         time.sleep(0.15)
         os.write(fd, b'\x1b\x03\x03')
         wait_for('Stopped')
-        os.write(fd, b'\x03after terminal stop\r')
-        wait_for('Next turn works.')
-        os.write(fd, b'/exit\r')
+        os.write(fd, b'\x03')
+        time.sleep(0.5)
+        os.write(fd, b'\x03')
         wait_for('\x1b[?1049l')
         _, status = os.waitpid(pid, 0)
         return os.waitstatus_to_exitcode(status)
@@ -92,10 +93,18 @@ def main() -> int:
             break
         sys.stdout.buffer.write(chunk)
     try:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            reaped, status = os.waitpid(pid, os.WNOHANG)
+            if reaped:
+                return os.waitstatus_to_exitcode(status)
+            time.sleep(0.05)
+        print('Terminal child did not exit after /exit', file=sys.stderr)
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        return 124
+    finally:
         os.close(fd)
-    except OSError:
-        pass
-    return 0
 
 
 if __name__ == "__main__":

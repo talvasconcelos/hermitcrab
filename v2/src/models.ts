@@ -48,9 +48,9 @@ export function identityModel(ws: Workspace): {
 
 export function namedModel(ws: Workspace, name: string): ModelRef {
   const config = ws.config();
-  const spec = config.models[name];
-  if (!spec) refuse(`unknown model name ${name}; run model list`);
-  return modelRef(spec);
+  if (!Object.hasOwn(config.models, name))
+    refuse(`unknown model name ${name}; run model list`);
+  return modelRef(config.models[name]);
 }
 
 export function configuredModel(ws: Workspace): ModelRef {
@@ -112,7 +112,11 @@ export function listModels(ws: Workspace) {
       maxTokens: spec.maxTokens,
       api: spec.api,
       default: config.defaultModel === name,
-      selected: selected.name === name,
+      selected:
+        selected.name !== undefined
+          ? selected.name === name
+          : selected.ref?.provider === spec.provider &&
+            selected.ref?.modelId === spec.modelId,
     }));
 }
 
@@ -180,7 +184,9 @@ export function setIdentityModel(
 ) {
   mutateWorkspace(ws, (value) => {
     const identities = (value.identities ?? {}) as Record<string, unknown>;
-    const identity = identities[slug];
+    const identity = Object.hasOwn(identities, slug)
+      ? identities[slug]
+      : undefined;
     if (!object(identity)) refuse('unknown identity');
     if (name === undefined) delete identity.model;
     else {

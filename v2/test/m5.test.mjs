@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { scripting } from './cli-fixture.mjs';
 import { spawnSync } from 'node:child_process';
 import {
   appendFileSync,
@@ -42,27 +43,6 @@ const identity = (root, slug = 'alpha') => join(root, 'identities', slug);
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 // Ordinary commands run the built CLI. Only a mocked chat turn needs this file as
 // the child, so a mis-set argument can never re-enter the test blocks below.
-// Everyday commands print human text; --json keeps the exact data for tests.
-const dataCommand = (args) =>
-  [
-    'list',
-    'show',
-    'recall',
-    'whats-left',
-    'journal',
-    'session',
-    'store',
-    'reminder',
-    'save',
-    'correct',
-    'undo',
-    'forget',
-    'restore',
-    'ingest',
-    'tick',
-  ].includes(args[0] ?? '') ||
-  (args[0] === 'status' && args.length > 1);
-const scripting = (args) => (dataCommand(args) ? [...args, '--json'] : args);
 
 const run = (root, slug, args, options = {}) =>
   spawnSync(
@@ -219,6 +199,7 @@ if (process.argv[2] === '--m5-child') {
     const body = [
       'Kitchen restock',
       '- [ ] milk',
+      '  - [ ] nested note',
       '- [x] eggs',
       '- Bullet prose',
       '* [ ] starred',
@@ -247,6 +228,10 @@ if (process.argv[2] === '--m5-child') {
 
     const added = addItems(body, ['milk', 'Bread', 'bread']);
     assert.equal(added.endsWith('- [ ] Bread\n'), true);
+    assert.ok(added.includes('  - [ ] nested note\n'));
+    const edited = editItem(body, 'check', 'starred');
+    assert.match(edited, /^\* \[x\] starred$/mu);
+    assert.ok(edited.includes('  - [ ] nested note\n'));
     assert.equal(added.match(/- \[ \] milk/g).length, 2);
     assert.equal(addItems(body, ['MILK']), body, 'duplicates are skipped');
 
@@ -362,7 +347,7 @@ if (process.argv[2] === '--m5-child') {
 
     const events = audit(root).map((row) => row.event);
     assert.equal(events.filter((name) => name === 'tool.attempt').length, 0);
-    for (let n = 0; n < 2; n++) assert.ok(events.includes('owner.attempt'));
+    assert.ok(events.filter((name) => name === 'owner.attempt').length >= 2);
     refused(root, 'beta', ['list', 'show', 'Groceries'], /not found/);
   });
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
-import { once } from 'node:events';
+import { pauseChild, scripting } from './cli-fixture.mjs';
+import { spawnSync } from 'node:child_process';
 import fs, {
   cpSync,
   linkSync,
@@ -17,7 +17,6 @@ import fs, {
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
@@ -57,27 +56,6 @@ const env = {
   NODE_OPTIONS: '',
   HC_TEST_NETWORK: 'deny',
 };
-// Everyday commands print human text; --json keeps the exact data for tests.
-const dataCommand = (args) =>
-  [
-    'list',
-    'show',
-    'recall',
-    'whats-left',
-    'journal',
-    'session',
-    'store',
-    'reminder',
-    'save',
-    'correct',
-    'undo',
-    'forget',
-    'restore',
-    'ingest',
-    'tick',
-  ].includes(args[0] ?? '') ||
-  (args[0] === 'status' && args.length > 1);
-const scripting = (args) => (dataCommand(args) ? [...args, '--json'] : args);
 
 const run = (
   root,
@@ -146,9 +124,9 @@ async function inspect(root, identity = 'alpha') {
   }
 }
 
-async function paused(t, root, step, args = turn({ id, body }), extraEnv = {}) {
-  const child = spawn(
-    process.execPath,
+function paused(t, root, step, args = turn({ id, body }), extraEnv = {}) {
+  return pauseChild(
+    t,
     [
       '--disable-warning=ExperimentalWarning',
       join(base, 'child.mjs'),
@@ -156,33 +134,11 @@ async function paused(t, root, step, args = turn({ id, body }), extraEnv = {}) {
       root,
       '--identity',
       'alpha',
-      ...args,
+      ...scripting(args),
     ],
-    {
-      env: { ...env, ...extraEnv, HC_TEST_PAUSE: step },
-      stdio: ['pipe', 'pipe', 'pipe'],
-    },
+    { ...env, ...extraEnv },
+    step,
   );
-  const exit = once(child, 'exit');
-  t.after(async () => {
-    child.kill('SIGKILL');
-    await exit;
-  });
-  let stderr = '';
-  child.stderr.on('data', (data) => {
-    stderr += data;
-  });
-  const lines = createInterface({ input: child.stdout });
-  const marker = await Promise.race([
-    once(lines, 'line').then(([line]) => line),
-    exit.then(([code]) => `exit ${code}: ${stderr}`),
-  ]);
-  lines.close();
-  assert.equal(marker, `BOUNDARY ${step}`);
-  return async () => {
-    child.kill('SIGKILL');
-    assert.deepEqual(await exit, [null, 'SIGKILL']);
-  };
 }
 const tokenFor = (root, submission) =>
   `${JSON.parse(readFileSync(join(root, config))).id}:alpha:${submission.id}`;
@@ -730,20 +686,19 @@ test('Ollama inspect/correct uses only loopback with hosted consent disabled; re
       last.role === 'tool' && requests.length === 3
         ? JSON.parse(last.content)
         : undefined;
-    const call =
-      requests.length === 1
-        ? {
-            name: 'tool_search',
-            arguments: { query: 'memory_inspect', limit: 1 },
-          }
-        : requests.length === 2
-          ? { name: 'memory_inspect', arguments: { id } }
-          : requests.length === 3
-            ? {
-                name: 'memory_correct',
-                arguments: { id, revision: inspected.revision, body },
-              }
-            : undefined;
+    let call;
+    if (requests.length === 1)
+      call = {
+        name: 'tool_search',
+        arguments: { query: 'memory_inspect', limit: 1 },
+      };
+    else if (requests.length === 2)
+      call = { name: 'memory_inspect', arguments: { id } };
+    else if (requests.length === 3)
+      call = {
+        name: 'memory_correct',
+        arguments: { id, revision: inspected.revision, body },
+      };
     const chunk = {
       id: `chatcmpl-fixture-${requests.length}`,
       object: 'chat.completion.chunk',

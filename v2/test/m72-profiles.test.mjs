@@ -355,7 +355,10 @@ test('one cross-topic default stays always-loaded while ten contextual facts rem
   assert.equal(identity, undefined);
   assert.match(unrelated.fixed, /The user calls you "Cove"/);
   for (const recipe of recipes)
-    assert.doesNotMatch(unrelated.fixed, new RegExp(recipe));
+    assert.ok(
+      !unrelated.fixed.includes(recipe),
+      `unexpected recipe: ${recipe}`,
+    );
   assert.doesNotMatch(unrelated.turn, /grams of flour/);
 
   // A cooking request recovers the contextual recipe preference from memory.
@@ -547,6 +550,40 @@ test('a long owner-written preamble is preserved and audited without corruption'
     auditEvents(ws).filter((row) => row.reason === 'profile prompt truncated')
       .length >= 1,
   );
+  const identity = join(ws.identityRoot, 'IDENTITY.md');
+  const longLine = 'Owner style: ' + '界'.repeat(2000);
+  writeFileSync(identity, longLine + '\n');
+  const clipped = onboarding.projection('IDENTITY.md', 4096);
+  assert.match(clipped, /^Owner style: 界+$/u);
+  assert.ok(Buffer.byteLength(clipped) <= 4096);
+  writeFileSync(identity, `${longLine} <!-- memory:${preferred.id} -->\n`);
+  assert.equal(onboarding.projection('IDENTITY.md', 4096), '');
+});
+
+test('invalid optional instructions leave the baseline and valid skills available', async (t) => {
+  const { root } = await fixture(t);
+  const ws = new Workspace(root, 'alpha');
+  const skills = join(ws.identityRoot, 'skills');
+  const guide = join(ws.identityRoot, 'GUIDANCE.md');
+  const manifest = join(skills, 'enabled.json');
+  mkdirSync(join(skills, 'valid'), { recursive: true });
+  writeFileSync(join(skills, 'valid', 'SKILL.md'), 'VALID_SKILL_CANARY');
+  writeFileSync(guide, Buffer.from([255]));
+  writeFileSync(manifest, '{');
+  const bad = instructions(ws, clock);
+  assert.match(bad.fixed, /Be honest about being AI/);
+  assert.doesNotMatch(bad.fixed, /VALID_SKILL_CANARY/);
+  assert.deepEqual(
+    bad.warnings.map((line) => line.split('.')[0]),
+    ['Could not load GUIDANCE', 'Could not load skills/enabled'],
+  );
+  writeFileSync(manifest, JSON.stringify(['missing', 'valid']));
+  const partial = instructions(ws, clock);
+  assert.match(partial.fixed, /VALID_SKILL_CANARY/);
+  assert.deepEqual(partial.warnings, [
+    'Could not load GUIDANCE.md. Chat is using the remaining guidance.',
+    'Could not load enabled skill missing. Chat is using the remaining guidance.',
+  ]);
 });
 
 test('provenance admits complete English and CJK sentences, not fragments or quotations', () => {

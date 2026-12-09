@@ -66,7 +66,10 @@ export class Audit {
     const names = readdirSync(dir)
       .filter((name) => archive.test(name))
       .sort();
-    for (const name of names.slice(0, names.length - this.maxArchives))
+    for (const name of names.slice(
+      0,
+      Math.max(0, names.length - this.maxArchives),
+    ))
       unlinkSync(join(dir, name));
   }
 }

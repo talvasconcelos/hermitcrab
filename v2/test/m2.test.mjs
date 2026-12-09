@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
-import { once } from 'node:events';
+import { pauseChild, scripting } from './cli-fixture.mjs';
+import { spawnSync } from 'node:child_process';
 import {
   cpSync,
   existsSync,
@@ -15,7 +15,6 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
@@ -67,27 +66,6 @@ const temp = (t, source) => {
   if (source) cpSync(source, dir, { recursive: true });
   return dir;
 };
-// Everyday commands print human text; --json keeps the exact data for tests.
-const dataCommand = (args) =>
-  [
-    'list',
-    'show',
-    'recall',
-    'whats-left',
-    'journal',
-    'session',
-    'store',
-    'reminder',
-    'save',
-    'correct',
-    'undo',
-    'forget',
-    'restore',
-    'ingest',
-    'tick',
-  ].includes(args[0] ?? '') ||
-  (args[0] === 'status' && args.length > 1);
-const scripting = (args) => (dataCommand(args) ? [...args, '--json'] : args);
 
 const argv = (root, slug, args) => [
   '--disable-warning=ExperimentalWarning',
@@ -127,38 +105,8 @@ const pack = (raw) => ({
   base64: raw.toString('base64'),
 });
 
-async function pause(t, root, step, args, input = '') {
-  const child = spawn(process.execPath, argv(root, 'alpha', args), {
-    env: { ...env, HC_TEST_PAUSE: step },
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
-  if (input) child.stdin.write(input);
-  const exit = once(child, 'exit');
-  t.after(async () => {
-    if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL');
-    await exit;
-  });
-  let stderr = '';
-  child.stderr.on('data', (chunk) => {
-    stderr += chunk;
-  });
-  const lines = createInterface({ input: child.stdout });
-  try {
-    assert.equal(
-      await Promise.race([
-        once(lines, 'line').then(([line]) => line),
-        exit.then(() => stderr),
-      ]),
-      `BOUNDARY ${step}`,
-    );
-  } finally {
-    lines.close();
-  }
-  return async () => {
-    child.kill('SIGKILL');
-    assert.deepEqual(await exit, [null, 'SIGKILL']);
-    return stderr;
-  };
+function pause(t, root, step, args) {
+  return pauseChild(t, argv(root, 'alpha', args), env, step);
 }
 
 test(
@@ -1037,9 +985,10 @@ test(
       { registry: createRegistry(), models: createModels() },
       ctx,
     );
+    let forkRef;
     try {
       const conv = await harness.conversation(ROOT_CONVERSATION_ID, ctx);
-      await conv.commit(async (tx) => {
+      const last = await conv.commit(async (tx) => {
         for (let i = 0; i < 215; i++)
           await tx.appendEntry(conv.id, {
             kind: 'pi.user',
@@ -1047,12 +996,27 @@ test(
               { role: 'user', content: `page-record-${i}`, timestamp: 0 },
             ],
           });
+        return tx.appendEntry(conv.id, {
+          kind: 'pi.user',
+          model: [{ role: 'user', content: 'fork-seed', timestamp: 0 }],
+        });
       }, ctx);
+      const fork = await conv.fork(
+        last.id,
+        { ownership: { kind: 'ownerless' } },
+        ctx,
+      );
+      forkRef = `${ws.binding.workspace}:alpha:${fork.id}`;
     } finally {
       await harness.close(ctx);
     }
     const [late] = ok(root, 'session', 'search', 'page-record-214');
     assert.equal(ok(root, 'session', 'show', late.ref).text, 'page-record-214');
+    assert.ok(ok(root, 'session', 'list').every((row) => row.ref !== forkRef));
+    refused(
+      runAt(root, 'alpha', 'session', 'show', forkRef),
+      /session not found/,
+    );
     const boundary = await pause(t, root, 'rename', [
       'session',
       'turn',
@@ -1063,7 +1027,8 @@ test(
       JSON.stringify({ id, body: 'Synthetic change.\n' }),
     ]);
     const stopped = await boundary();
-    const token = /^submission (.+)$/m.exec(stopped)[1];
+    const token = /^submission (.+)$/m.exec(stopped)?.[1];
+    assert.ok(token, 'submission marker missing');
     refused(runAt(root, 'alpha', 'session', 'reset', ref), /pending turn/);
     refused(
       runAt(
@@ -1143,7 +1108,8 @@ test(
       'guide-restart',
       'before-reset-context',
     ]);
-    const token = /^submission (.+)$/m.exec(await stop())[1];
+    const token = /^submission (.+)$/m.exec(await stop())?.[1];
+    assert.ok(token, 'submission marker missing');
     writeFileSync(guide, 'alpha-new-guidance');
     const requests = [];
     t.mock.method(globalThis, 'fetch', async (input, init) => {
@@ -1223,16 +1189,29 @@ test(
     assert.doesNotMatch(beta, /alpha-|fresh-context/);
     rmSync(guide);
     symlinkSync(join(identity(root, 'beta'), 'GUIDANCE.md'), guide);
-    await assert.rejects(
-      turn('alpha', { request: 'denied', prompt: 'do-not-send' }),
-      /unsafe workspace path/,
+    const warning = t.mock.method(console, 'error', () => {});
+    assert.equal(
+      (
+        await turn('alpha', {
+          request: 'unsafe-guidance',
+          prompt: 'Continue safely.',
+        })
+      ).status,
+      'done',
     );
+    assert.match(
+      warning.mock.calls[0]?.arguments[0],
+      /Could not load GUIDANCE\.md/,
+    );
+    const safe = JSON.stringify(requests.at(-1).messages);
+    assert.match(safe, /alpha-only-skill/);
+    assert.doesNotMatch(safe, /beta-guidance|alpha-new-guidance/);
     assert.equal(
       (await turn('alpha', { request: 'next', prompt: 'ignored-on-retry' }))
         .status,
       'done',
     );
-    assert.equal(requests.length, 3);
+    assert.equal(requests.length, 4);
     const bundle = join(temp(t), 'prompt-export.json');
     ok(root, 'archive', 'export', bundle);
     assert.doesNotMatch(
@@ -1251,6 +1230,14 @@ test('import approval binds the reviewed bytes and leaves changed bundles unappl
   ok(target, 'archive', 'import', bundle);
   // A disjoint, internally valid replacement at the same path needs a new approval.
   ok(source, 'save', 'facts', 'Later', 'ADDED_AFTER_REVIEW');
+  const { id: forgotten } = ok(
+    source,
+    'save',
+    'facts',
+    'Hidden',
+    'FORGOTTEN_CANARY',
+  );
+  ok(source, 'forget', forgotten);
   const replacement = join(temp(t), 'replacement.json');
   ok(source, 'archive', 'export', replacement);
   const token = ok(target, 'approve', 'import', bundle).id;
@@ -1274,6 +1261,7 @@ test('import approval binds the reviewed bytes and leaves changed bundles unappl
     'merged',
   );
   assert.ok(ok(target, 'recall', 'ADDED_AFTER_REVIEW').length);
+  assert.deepEqual(ok(target, 'recall', 'FORGOTTEN_CANARY'), []);
   // A used token must not authorize a subsequent addition, even with the same path.
   ok(source, 'save', 'facts', 'Another', 'NEXT_ADDITION');
   const next = join(temp(t), 'next.json');
@@ -1283,6 +1271,8 @@ test('import approval binds the reviewed bytes and leaves changed bundles unappl
     runAt(target, 'alpha', 'archive', 'import', bundle, approved),
     /already used/,
   );
+  assert.equal(ok(target, 'restore', forgotten).status, 'restored');
+  assert.ok(ok(target, 'recall', 'FORGOTTEN_CANARY').length);
 });
 
 test('approval binds empty-destination import and the same reviewed buffer is parsed despite replacement', async (t) => {

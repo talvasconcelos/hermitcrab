@@ -171,8 +171,21 @@ test('an unavailable audit trail blocks the mutation', (t) => {
 });
 
 test('audit rotation stays bounded and rejects unsafe rows', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 9) });
   const root = mkdtempSync(join(tmpdir(), 'hc-m3-audit-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  const retention = new Audit(join(root, 'retention'), 100, 5);
+  for (let index = 0; index < 5; index++)
+    retention.record('test.row', { index });
+  const archive = join(retention.dir, 'archive');
+  assert.deepEqual(
+    readdirSync(archive)
+      .map(
+        (name) => JSON.parse(readFileSync(join(archive, name), 'utf8')).index,
+      )
+      .sort(),
+    [0, 1, 2, 3],
+  );
   const audit = new Audit(join(root, 'audit'), 240, 2);
   for (let index = 0; index < 40; index++) audit.record('test.row', { index });
   assert.equal(

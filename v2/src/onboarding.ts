@@ -265,7 +265,7 @@ export class Onboarding {
     }
   }
 
-  state(): State | undefined {
+  state(persist = true): State | undefined {
     try {
       const dir = this.dir();
       const raw = dir && boundedBytes(join(dir, 'state.json'), stateLimit);
@@ -273,7 +273,7 @@ export class Onboarding {
         // The local operator imports legacy files. State always takes precedence.
         if (stat(join(this.ws.identityRoot, '.onboarding_mode'))?.isFile()) {
           const state = fresh(this.now());
-          this.save(state);
+          if (persist) this.save(state);
           return state;
         }
         return;
@@ -305,7 +305,8 @@ export class Onboarding {
         refuse('invalid state');
       return s as State;
     } catch {
-      this.safeAudit('state_invalid', 'state refused; owner reset required');
+      if (persist)
+        this.safeAudit('state_invalid', 'state refused; owner reset required');
       return refuse('invalid onboarding state; use onboarding reset');
     }
   }
@@ -319,7 +320,7 @@ export class Onboarding {
       this.save(fresh(this.now()));
       return { status: 'active', turns: 0, sessions: 1 };
     }
-    const previous = this.state();
+    const previous = this.state(action !== 'status');
     if (action === 'status')
       return previous ?? { status: 'completed', turns: 0, sessions: 0 };
     const now = this.now();
@@ -379,7 +380,12 @@ export class Onboarding {
     const path = this.removalPath(target);
     const raw = path && boundedBytes(path, profileLimit);
     if (!raw) return {};
-    const rows: unknown = JSON.parse(raw.toString());
+    let rows: unknown;
+    try {
+      rows = JSON.parse(raw.toString());
+    } catch {
+      refuse('invalid profile suppression ledger');
+    }
     if (
       !object(rows) ||
       Object.entries(rows).some(
@@ -414,8 +420,8 @@ export class Onboarding {
     return undefined;
   }
 
-  // Only the bounded prefix is read for prompt composition; never load the rest
-  // of a large file just to truncate it. Mutations require the complete pre-image.
+  // Read a bounded prefix. If the first line is clipped, validate its provenance
+  // before projection. Mutations require the complete pre-image.
   projection(
     target: Target,
     cap: number,
@@ -463,14 +469,18 @@ export class Onboarding {
           }
           size = prefix.lastIndexOf(10) + 1;
         }
-        text = new TextDecoder('utf-8', { fatal: true }).decode(
-          prefix.subarray(0, size),
-        );
+        const decoder = new TextDecoder('utf-8', { fatal: true });
+        text =
+          size === 0 && prefix.length > cap
+            ? decoder
+                .decode(boundedBytes(path, profileLimit))
+                .split(/\r?\n/u, 1)[0]
+            : decoder.decode(prefix.subarray(0, size));
       } finally {
         closeSync(fd);
       }
       const removed = this.removed(target);
-      return text
+      const visible = text
         .split(/\r?\n/u)
         .flatMap((line) => {
           if (!printable(line) || Object.hasOwn(removed, this.id(target, line)))
@@ -480,6 +490,7 @@ export class Onboarding {
         })
         .join('\n')
         .trim();
+      return clipLines(visible, cap, true);
     } catch {
       this.safeAudit('failed', 'profile read refused', target);
       return '';
@@ -527,7 +538,12 @@ export class Onboarding {
     const raw = boundedBytes(path, profileLimit * 5);
     if (!raw) return;
     allow(this.ws, 'memory:write');
-    const intent = JSON.parse(raw.toString());
+    let intent: unknown;
+    try {
+      intent = JSON.parse(raw.toString());
+    } catch {
+      refuse('unresolved profile transition requires owner review');
+    }
     if (
       !object(intent) ||
       intent.kind !== 'profile-source' ||
@@ -748,10 +764,15 @@ export class Onboarding {
     revision?: string;
     bullet?: string;
     source?: string;
+    readOnly?: true;
   }) {
     const target = targetOf(args.target);
     const review = args.action === 'review';
-    if (!review) await this.recover(target);
+    if (args.readOnly) {
+      const dir = this.dir();
+      if (dir && stat(join(dir, `${target}.unresolved`)))
+        refuse('unresolved profile transition requires owner review');
+    } else if (!review) await this.recover(target);
     const { raw, text } = this.read(target);
     const removed = this.removed(target);
     const revision = sha(JSON.stringify([sha(raw ?? ''), removed]));

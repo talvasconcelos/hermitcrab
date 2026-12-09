@@ -446,6 +446,11 @@ export class Reminders {
       (typeof input.destination !== 'string' || !digest.test(input.destination))
     )
       refuse('invalid reminder destination');
+    if (
+      input.personId !== undefined &&
+      (typeof input.personId !== 'string' || !uuid.test(input.personId))
+    )
+      refuse('invalid follow-up contact');
     const policy: { timezone?: unknown } = this.ws.authorize() as {
       timezone?: unknown;
     };
@@ -551,12 +556,9 @@ export class Reminders {
     const item = this.items().find(({ record }) => record.id === id);
     if (!item?.fields) refuse('scheduled reminder not found');
     const value = item.fields;
-    const status =
-      action === 'pause'
-        ? 'paused'
-        : action === 'resume'
-          ? 'active'
-          : 'cancelled';
+    const status = (
+      { pause: 'paused', resume: 'active', cancel: 'cancelled' } as const
+    )[action];
     if (value.status === status) return { id, ...value };
     if (value.status === 'cancelled' || value.status === 'completed')
       refuse('reminder has ended');
