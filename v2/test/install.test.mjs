@@ -195,6 +195,9 @@ test('standalone Linux package installs offline, completes setup and starts/stop
     existsSync(join(installed, 'node_modules', 'typescript')),
     false,
   );
+  const manifest = JSON.parse(
+    readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+  );
   assert.equal(
     JSON.parse(
       readFileSync(
@@ -207,7 +210,7 @@ test('standalone Linux package installs offline, completes setup and starts/stop
         ),
       ),
     ).version,
-    '1.7.0',
+    manifest.dependencies['@earendil-works/pi-durable'],
   );
   const guard = join(home, 'network-guard.mjs');
   writeFileSync(
