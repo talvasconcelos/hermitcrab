@@ -8,8 +8,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.ref_type }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -30,7 +30,7 @@ jobs:
 
   typescript:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -49,6 +49,11 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache: npm
           cache-dependency-path: v2/package-lock.json
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap util-linux
+          /usr/bin/prlimit --version
+          /usr/bin/bwrap --unshare-net --ro-bind / / /bin/true
       - run: npm ci
       - run: npm run typecheck
       - run: npm run format:check

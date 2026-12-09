@@ -20,7 +20,8 @@
     "format:check": "prettier --single-quote --check \"src/**/*.ts\" \"test/*.mjs\" README.md package.json package-lock.json tsconfig.json",
     "typecheck": "tsc --noEmit",
     "build": "tsc",
-    "test": "npm run build && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/*.test.mjs"
+    "test": "npm run build && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/*.test.mjs",
+    "prepack": "npm run build"
   },
   "dependencies": {
     "@earendil-works/chord": "1.7.0",
