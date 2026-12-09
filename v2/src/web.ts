@@ -164,13 +164,12 @@ const entities: Record<string, string> = {
 };
 const decode = (text: string) =>
   text.replace(/&(#x?[0-9a-f]+|[a-z]+);/giu, (match, code: string) => {
-    if (code.startsWith('#x') || code.startsWith('#X')) {
-      const value = Number.parseInt(code.slice(2), 16);
-      return Number.isSafeInteger(value) ? String.fromCodePoint(value) : match;
-    }
     if (code.startsWith('#')) {
-      const value = Number.parseInt(code.slice(1), 10);
-      return Number.isSafeInteger(value) ? String.fromCodePoint(value) : match;
+      const hex = code[1].toLowerCase() === 'x';
+      const value = Number.parseInt(code.slice(hex ? 2 : 1), hex ? 16 : 10);
+      return Number.isInteger(value) && value <= 0x10ffff
+        ? String.fromCodePoint(value)
+        : match;
     }
     return entities[code.toLowerCase()] ?? match;
   });
@@ -321,6 +320,16 @@ export async function searchWeb(
               ...pinned(address),
             },
             (res) => {
+              res.on('error', reject);
+              if (res.statusCode !== 200) {
+                res.destroy();
+                reject(
+                  new Error(
+                    `search request failed (HTTP ${res.statusCode ?? 0})`,
+                  ),
+                );
+                return;
+              }
               const chunks: Buffer[] = [];
               let size = 0;
               res.on('data', (chunk: Buffer) => {
@@ -380,13 +389,14 @@ export async function searchWeb(
     let target: string;
     try {
       target = new URL(href, 'https://duckduckgo.com').toString();
+      const wrapped = /[?&]uddg=([^&]+)/u.exec(target)?.[1];
+      if (wrapped) target = decodeURIComponent(wrapped);
     } catch {
       continue;
     }
-    const wrapped = /[?&]uddg=([^&]+)/u.exec(target)?.[1];
     rows.push({
       title,
-      url: wrapped ? decodeURIComponent(wrapped) : target,
+      url: target,
       snippet: '',
     });
     if (rows.length >= count) break;

@@ -1,11 +1,5 @@
 import assert from 'node:assert/strict';
-import {
-  copyFileSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -197,6 +191,19 @@ test('a requested follow-up reaches its route once after restart', async (t) => 
     ['200', 'Checking then.'],
   ]);
   const reminders = new Reminders(ws, time);
+  const before = reminders.items().length;
+  assert.throws(
+    () =>
+      reminders.create({
+        title: 'Invalid',
+        body: 'Fixture follow-up',
+        kind: 'at',
+        at: due,
+        personId: 'not-an-id',
+      }),
+    /invalid follow-up contact/,
+  );
+  assert.equal(reminders.items().length, before);
   const requested = reminders.items();
   assert.equal(requested.length, 2);
   const stretch = requested.find(({ record }) => record.title === 'Stretch');

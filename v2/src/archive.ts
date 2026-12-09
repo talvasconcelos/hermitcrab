@@ -400,11 +400,9 @@ export async function archive(
         refuse(
           `archive conflict ${key}: existing ${sha(old)}, incoming ${sha(incoming)}`,
         );
-      const other = key.startsWith('fact:')
-        ? `forgotten:${key.slice(5)}`
-        : key.startsWith('forgotten:')
-          ? `fact:${key.slice(10)}`
-          : undefined;
+      let other: string | undefined;
+      if (key.startsWith('fact:')) other = `forgotten:${key.slice(5)}`;
+      else if (key.startsWith('forgotten:')) other = `fact:${key.slice(10)}`;
       if (other && existing.has(other))
         refuse(
           `archive conflict ${key}: destination has different suppression state`,

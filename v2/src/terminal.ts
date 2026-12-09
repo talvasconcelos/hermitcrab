@@ -51,11 +51,16 @@ export async function pipedChat(
   const text = (await stdinText()).trim();
   if (!text) return 0;
   conn.onReminder((event) => console.log(reminderLine(event)));
-  const reply = await conn.turn(randomUUID(), text, options).catch((error) => {
-    refuse(
-      error instanceof Error ? clean(error.message) : 'local request failed',
-    );
-  });
+  const reply = await conn
+    .turn(randomUUID(), text, options, (event) => {
+      if (event.type === 'guidance-warning')
+        console.error(clean(String(event.text ?? '')));
+    })
+    .catch((error) => {
+      refuse(
+        error instanceof Error ? clean(error.message) : 'local request failed',
+      );
+    });
   console.log(clean(String(reply.text ?? 'No reply.')));
   return 0;
 }
@@ -174,7 +179,8 @@ export async function interactiveChat(
   const onEvent = (event: Record<string, unknown>) => {
     if (event.type === 'conversation')
       applyStatus(event.value as LocalConversationStatus);
-    if (event.type === 'notice') add(String(event.text ?? ''));
+    if (event.type === 'notice' || event.type === 'guidance-warning')
+      add(String(event.text ?? ''));
   };
   const refreshStatus = async () => {
     const event = await conn.command('status', target.ref ? [target.ref] : []);
@@ -258,6 +264,7 @@ export async function interactiveChat(
     tui.setFocus(editor);
     tui.requestRender();
   };
+  let ignoreInterruptUntil = 0;
   const cancel = () => {
     if (!busy) return;
     queued.length = 0;
@@ -275,7 +282,7 @@ export async function interactiveChat(
       }
       if (matchesKey(data, 'ctrl+c')) {
         // Held or repeated Ctrl-C must not exit just after the stop settles.
-        if (!cancelling) finish();
+        if (performance.now() >= ignoreInterruptUntil) finish();
         return { consume: true };
       }
     }
@@ -369,6 +376,8 @@ export async function interactiveChat(
         add(`Error: ${message}`);
       }
     } finally {
+      if (cancelling) ignoreInterruptUntil = performance.now() + 300;
+      cancelling = false;
       setBusy(false);
       const next = queued.shift();
       if (next && !closed) {

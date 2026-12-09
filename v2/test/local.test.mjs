@@ -247,6 +247,10 @@ test('a clean home can resume setup, pick an installed model and chat without st
 });
 
 test('a bare hc sets up a fresh home and reaches the first reply in one command', async (t) => {
+  if (spawnSync('python3', ['--version']).error?.code === 'ENOENT') {
+    t.skip('python3 is not available for the pseudo-terminal test');
+    return;
+  }
   const home = mkdtempSync(join(tmpdir(), 'hc-first-'));
   const root = join(home, '.hermitcrab');
   mkdirSync(root, { recursive: true });
@@ -769,6 +773,32 @@ test('read-only policy keeps inspection open and mutations serialized', () => {
   assert.equal(isReadOnly('whats-left', ['x']), false);
 });
 
+test('local chat receives a warning and a reply when optional guidance is invalid', async (t) => {
+  const root = workspace(t);
+  const ws = new Workspace(root, 'alpha');
+  writeFileSync(join(ws.identityRoot, 'GUIDANCE.md'), Buffer.from([255]));
+  await gateway(t, root);
+  const client = await connectLocal(ws);
+  t.after(() => client.close());
+  const events = [];
+  const response = await client.turn(
+    '20202020-2020-4020-8020-202020202020',
+    'Hello',
+    {},
+    (event) => events.push(event),
+  );
+  assert.match(response.text, /No fixture action requested/);
+  assert.deepEqual(
+    events.filter(({ type }) => type === 'guidance-warning'),
+    [
+      {
+        type: 'guidance-warning',
+        text: 'Could not load GUIDANCE.md. Chat is using the remaining guidance.',
+      },
+    ],
+  );
+});
+
 test('local gateway owns writes while inspection stays available', async (t) => {
   const root = workspace(t);
   const ws = new Workspace(root, 'alpha');
@@ -923,7 +953,7 @@ test('gateway lifecycle recovers stale state under the writer lease and shuts do
     lease.close();
   }
   t.after(() => run(root, ['gateway', 'stop']));
-  const chats = await Promise.all(
+  await Promise.all(
     [1, 2].map(async (n) => {
       const child = spawn(
         process.execPath,
@@ -940,7 +970,6 @@ test('gateway lifecycle recovers stale state under the writer lease and shuts do
       assert.match(stdout, /No fixture action requested/);
     }),
   );
-  assert.equal(chats.length, 2);
   assert.equal(sessions(root).length, 2);
   const healthy = JSON.parse(run(root, ['gateway', 'status']).stdout);
   assert.equal(healthy.running, true);
@@ -1420,7 +1449,7 @@ test(
       'Next turn works.',
     );
     await t.test(
-      'repeated terminal interrupts clear a queued follow-up without exiting',
+      'repeated terminal interrupts cancel the turn and a later idle Ctrl-C exits',
       async (t) => {
         if (spawnSync('python3', ['--version']).error?.code === 'ENOENT') {
           t.skip('python3 is not available for the pseudo-terminal test');
@@ -1451,11 +1480,6 @@ test(
         } finally {
           child.kill();
         }
-        assert.equal(
-          providerCalls.filter((prompt) => prompt === 'after terminal stop')
-            .length,
-          1,
-        );
       },
     );
     release.resolve();
@@ -1754,7 +1778,6 @@ test('small-context gateway turns compact without losing history or cache affini
       'Bearer local',
     );
     assert.equal(init.redirect, 'error');
-    assert.equal(init.redirect, 'error');
     const messages = JSON.stringify(JSON.parse(init.body).messages);
     requests.push(messages);
     const compacting = messages.includes(
@@ -1969,6 +1992,10 @@ test('a due reminder is durable while no terminal is connected', async (t) => {
 });
 
 test('offline reminders survive readiness and unacknowledged disconnects until real chat receives them', async (t) => {
+  if (spawnSync('python3', ['--version']).error?.code === 'ENOENT') {
+    t.skip('python3 is not available for the pseudo-terminal test');
+    return;
+  }
   const root = workspace(t);
   const ws = new Workspace(root, 'alpha');
   const outbox = join(ws.state, 'gateway', 'local-outbox.jsonl');

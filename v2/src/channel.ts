@@ -669,10 +669,12 @@ export async function runGateway(
       } finally {
         await runtime.close();
       }
+      const guidanceWarnings: string[] = [];
       const access = {
         authorize: guard,
         destination: p.route,
         signal: stop,
+        warn: (message: string) => guidanceWarnings.push(message),
         ...(ch?.sendFile
           ? {
               sendFile: async (file: MarkdownFile, resource: () => void) => {
@@ -787,10 +789,10 @@ export async function runGateway(
         if (!p.file || submission || !(error instanceof Refusal)) throw error;
         return error.message;
       }
-      return (
+      const answer =
         replyText(result.answer) ||
-        'I couldn’t produce a reply. Check the local session history before retrying.'
-      );
+        'I couldn’t produce a reply. Check the local session history before retrying.';
+      return [...guidanceWarnings, answer].join('\n\n');
     }
     const feedback = new AbortController();
     const typing = ch
@@ -933,6 +935,13 @@ export async function runGateway(
         (message) =>
           message.role === 'assistant' && message.stopReason === 'length',
       );
+    let state: LocalConversationStatus['state'] = incomplete
+      ? 'incomplete'
+      : 'ready';
+    if (live?.run || inbox?.items.some(({ mode }) => mode !== 'write'))
+      state = driving ? 'working' : 'interrupted';
+    else if (live?.runFailure)
+      state = live.runFailure.reason === 'aborted' ? 'stopped' : 'failed';
     return {
       model: agent?.model,
       waitingFor: live?.tools?.some(
@@ -945,18 +954,7 @@ export async function runGateway(
       tokens: buckets.length
         ? buckets.reduce((sum, row) => sum + row.totalTokens, 0)
         : undefined,
-      state:
-        live?.run || inbox?.items.some(({ mode }) => mode !== 'write')
-          ? driving
-            ? 'working'
-            : 'interrupted'
-          : live?.runFailure?.reason === 'aborted'
-            ? 'stopped'
-            : live?.runFailure
-              ? 'failed'
-              : incomplete
-                ? 'incomplete'
-                : 'ready',
+      state,
     };
   };
   const watchLocal = async (
@@ -1305,13 +1303,10 @@ export async function runGateway(
         await active.close();
       }
     }
-    const turn = await openRuntime(
-      store,
-      selected,
-      clock,
-      undefined,
-      localAccess,
-    );
+    const turn = await openRuntime(store, selected, clock, undefined, {
+      ...localAccess,
+      warn: (text) => reply({ type: 'guidance-warning', text }),
+    });
     let watch: ConversationWatch | undefined;
     try {
       const result = await turn
@@ -1622,7 +1617,7 @@ export async function runGateway(
         try {
           await tickBackground(store, clock, modelDefault, stop);
         } catch (error) {
-          // Only a known optional model failure is recoverable here.
+          // A refused background job leaves chat and reminders available.
           if (!(error instanceof BackgroundUnavailable)) throw error;
           audit.record('background.failed', { identity: ws.identity });
           warn('Background work failed; chat and reminders remain available.');

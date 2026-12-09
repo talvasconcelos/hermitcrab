@@ -110,14 +110,13 @@ test('targeted live entries remain readable beyond bulk limits and reject foreig
         fn(
           new Proxy(tx, {
             get(target, key) {
-              return key === 'conversation'
-                ? async (id) => ({
-                    id,
-                    owner: { conversationId: b.id, taskId: 99 },
-                  })
-                : typeof target[key] === 'function'
-                  ? target[key].bind(target)
-                  : target[key];
+              if (key === 'conversation')
+                return async (id) => ({
+                  id,
+                  owner: { conversationId: b.id, taskId: 99 },
+                });
+              const value = target[key];
+              return typeof value === 'function' ? value.bind(target) : value;
             },
           }),
         ),

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { scripting } from './cli-fixture.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import {
   cpSync,
@@ -43,27 +44,6 @@ const facts = (root, slug = 'alpha') =>
   join(identity(root, slug), 'memory', 'facts');
 const versions = (root, factId = id) =>
   join(root, 'system/hermitcrab-v2/alpha/memory/versions', factId);
-// Everyday commands print human text; --json keeps the exact data for tests.
-const dataCommand = (args) =>
-  [
-    'list',
-    'show',
-    'recall',
-    'whats-left',
-    'journal',
-    'session',
-    'store',
-    'reminder',
-    'save',
-    'correct',
-    'undo',
-    'forget',
-    'restore',
-    'ingest',
-    'tick',
-  ].includes(args[0] ?? '') ||
-  (args[0] === 'status' && args.length > 1);
-const scripting = (args) => (dataCommand(args) ? [...args, '--json'] : args);
 
 const run = (root, slug, args, options = {}) =>
   spawnSync(
@@ -181,8 +161,13 @@ test('suppressed content cannot be saved again', (t) => {
 test('a concurrent writer is refused while the workspace lock is held', async (t) => {
   const root = fixture(t);
   const holder = spawn('flock', [root, 'sleep', '5'], { stdio: 'ignore' });
+  let holderError;
+  holder.on('error', (error) => {
+    holderError = error;
+  });
   t.after(() => holder.kill('SIGKILL'));
   for (let attempt = 0; attempt < 50; attempt++) {
+    assert.ifError(holderError);
     const trial = run(root, 'alpha', ['save', 'facts', 'Held', 'Body']);
     if (/already has a writer/.test(trial.stderr)) {
       assert.equal(trial.status, 1);
@@ -372,6 +357,7 @@ test('non-owner identities cannot purge, approve, or reach past their root', (t)
   );
   const beta = new Workspace(root, 'beta');
   assert.equal(zone(beta, join(beta.identityRoot, 'memory')), 'identity');
+  assert.equal(zone(beta, join(beta.identityRoot, '..notes')), 'identity');
   assert.throws(
     () => zone(beta, join(root, 'system')),
     /outside this identity workspace/,
@@ -379,6 +365,7 @@ test('non-owner identities cannot purge, approve, or reach past their root', (t)
   assert.throws(() => zone(beta, '/tmp'), /outside this identity workspace/);
   const alpha = new Workspace(root, 'alpha');
   assert.equal(zone(alpha, join(root, 'system')), 'workspace');
+  assert.equal(zone(alpha, join(root, '..notes')), 'workspace');
   assert.equal(zone(alpha, tmpdir()), 'outside');
   assert.throws(() => zone(alpha, '/etc/passwd'), /outside every allowed root/);
   const bundle = join(tmpdir(), `hc-beta-${process.pid}.json`);
@@ -406,13 +393,22 @@ test('purge needs a matching single-use owner approval', (t) => {
     ['purge', 'facts', id, other.id],
     /does not match this action/,
   );
+  const token = ok(root, 'alpha', ['approve', 'purge', 'facts', id]);
+  const tokenPath = join(
+    root,
+    'system/hermitcrab-v2/approvals',
+    `${token.id}.json`,
+  );
+  const tokenBytes = readFileSync(tokenPath, 'utf8');
+  writeFileSync(tokenPath, tokenBytes + ' '.repeat(8192));
   refused(
     root,
     'alpha',
-    ['purge', 'facts', id, other.id],
-    /does not match this action/,
+    ['purge', 'facts', id, token.id],
+    /file exceeds size limit/,
   );
-  const token = ok(root, 'alpha', ['approve', 'purge', 'facts', id]);
+  assert.ok(existsSync(join(facts(root), 'tea.md')));
+  writeFileSync(tokenPath, tokenBytes);
   assert.equal(
     ok(root, 'alpha', ['purge', 'facts', id, token.id]).status,
     'purged',
@@ -683,6 +679,23 @@ test('knowledge is a library: collections place records, hand-filed folders coun
     ok(root, 'alpha', ['store', 'knowledge', 'show', handId]).collection,
     'books',
   );
+  const filed = join(books, 'filed.md');
+  const filedBytes = readFileSync(filed);
+  assert.equal(
+    ok(root, 'alpha', ['store', 'knowledge', 'remove', handId]).status,
+    'removed',
+  );
+  assert.equal(existsSync(filed), false);
+  assert.deepEqual(
+    readFileSync(
+      join(
+        root,
+        'system/hermitcrab-v2/trash/alpha',
+        `knowledge-${handId}-books-filed.md`,
+      ),
+    ),
+    filedBytes,
+  );
 
   // A malformed record is reported instead of being skipped, and doctor names it.
   writeFileSync(join(identity(root), 'knowledge', 'stray.txt'), 'not a record');
@@ -693,6 +706,10 @@ test('knowledge is a library: collections place records, hand-filed folders coun
   mkdirSync(join(identity(root), 'knowledge', 'notes', 'deeper'), {
     recursive: true,
   });
+  writeFileSync(
+    join(identity(root), 'knowledge', 'notes', 'deeper', 'buried.md'),
+    '---\nid: 448cede0-ec61-42b1-83c0-95bd861533c2\ntitle: Buried\n---\n\nBURIED_481 body.\n',
+  );
   refused(root, 'alpha', ['store', 'knowledge', 'list'], /frontmatter/);
   const report = ok(root, 'alpha', ['doctor', '--json']);
   const tidy = report.checks.find((row) => row.id === 'workspace-tidy');

@@ -213,9 +213,8 @@ export async function histories(
     }
   };
   for await (const row of conversations()) {
-    // Task-owned assistant work is not part of the owner transcript.
-    if (row.owner) continue;
-    if (row.parent) refuse('unsupported Pi conversation fork');
+    // Exclude task-owned conversations and forks from the owner transcript.
+    if (row.owner || row.parent) continue;
     const conv = await harness.conversation(row.id, ctx);
     if (!conv) refuse('session disappeared during read');
     // Keep earlier text and saved-memory evidence readable, but never project
@@ -249,13 +248,10 @@ export async function histories(
       if (++scanned > maxScannedEntries)
         refuse('session view exceeds raw entry scan limit');
       if (file && entry.id >= file.id) break;
-      const kind = UserEntry.is(entry)
-        ? 'user'
-        : AssistantEntry.is(entry)
-          ? 'assistant'
-          : ResetEntry.is(entry)
-            ? 'reset'
-            : undefined;
+      let kind: 'user' | 'assistant' | 'reset' | undefined;
+      if (UserEntry.is(entry)) kind = 'user';
+      else if (AssistantEntry.is(entry)) kind = 'assistant';
+      else if (ResetEntry.is(entry)) kind = 'reset';
       if (!kind) continue;
       const message = entry.model?.[0];
       let text = '';

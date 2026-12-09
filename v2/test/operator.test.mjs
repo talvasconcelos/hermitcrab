@@ -177,6 +177,7 @@ test('command help works with or without workspace flags and before workspace ac
     [['config', 'set', 'hosted', '-h'], /set hosted PROVIDER\/MODEL\|off/],
     [['chat', '--help'], /Start a fresh chat with the default model/],
     [['help', 'setup'], /setup \[--nostr\]/],
+    [['login', '--help'], /Defaults to OAuth/],
     [
       ['channels', 'npub', '--help'],
       /Print only the configured assistant npub/,
@@ -269,6 +270,13 @@ test('named models validate, list, default, and preserve the file on refusal', (
   assert.equal(rows.length, 1);
   assert.equal(rows[0].default, true);
   assert.equal(rows[0].selected, true);
+  const stored = config(root);
+  stored.identities.alpha.model = stored.models.local;
+  const workspaceFile = join(root, 'workspace.json');
+  writeFileSync(workspaceFile, JSON.stringify(stored));
+  assert.equal(json(root, ['model', 'list'])[0].selected, true);
+  delete stored.identities.alpha.model;
+  writeFileSync(workspaceFile, JSON.stringify(stored));
 
   const human = ok(root, ['model', 'list']).stdout;
   assert.match(human, /name\s+provider\s+model/);
@@ -342,10 +350,22 @@ test('named models validate, list, default, and preserve the file on refusal', (
   refused(root, ['model', 'remove', 'local'], /selected by identity/);
 });
 
+test('model commands refuse inherited registry and identity entries', (t) => {
+  const root = fixture(t);
+  const before = config(root);
+  refused(root, ['session', 'new', 'toString'], /unknown model name/);
+  refused(root, ['users', 'model', '__proto__', '--clear'], /unknown identity/);
+  assert.deepEqual(config(root), before);
+});
+
 test('provider, config, status and doctor report actionable state', (t) => {
   const root = fixture(t);
   const providers = json(root, ['provider', 'list', '--json']);
   assert.equal(providers[0].provider, 'ollama');
+  assert.deepEqual(
+    json(root, ['channels', 'status']).providers?.[0],
+    providers[0],
+  );
   assert.match(providers[0].endpoint, /^http:\/\/localhost:11434/);
   assert.equal(
     providers.find((row) => row.provider === 'openrouter').ready,
@@ -535,6 +555,25 @@ test('profile controls build the exact validated request without JSON editing', 
     after.items.some((row) => row.id === item.id),
     false,
   );
+  const ws = new Workspace(root, 'alpha');
+  const unresolved = join(ws.state, 'onboarding', 'USER.md.unresolved');
+  writeFileSync(unresolved, '{');
+  const lease = lockWorkspace(ws.system);
+  try {
+    for (const action of ['show', 'review'])
+      refused(
+        root,
+        ['profile', action, 'USER.md'],
+        /unresolved profile transition/,
+      );
+    assert.equal(readFileSync(unresolved, 'utf8'), '{');
+    assert.equal(
+      readFileSync(join(ws.identityRoot, 'USER.md'), 'utf8').includes(bullet),
+      false,
+    );
+  } finally {
+    lease.close();
+  }
 });
 
 test('invalid workspace updates never rewrite the document', (t) => {

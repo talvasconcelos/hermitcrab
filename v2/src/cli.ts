@@ -92,13 +92,17 @@ Talk
   resume PROVIDER MODEL SUBMISSION
 
 Memory
-  save CATEGORY TITLE BODY        facts, decisions, goals, tasks, reflections
-  recall QUERY [CATEGORY]         show ID                         whats-left
-  index rebuild                  regenerate Index.md for this identity
+  save CATEGORY TITLE BODY        save a fact, decision, goal, task or reflection
+  recall QUERY [CATEGORY]         search saved memory
+  show ID                         show one record by ID
+  whats-left                      show outstanding work
+  index rebuild                   regenerate Index.md for this identity
   status ID VALUE                 change a record lifecycle status
-  correct ID REVISION BODY        undo ID [VERSION]
-  forget ID                       restore ID
-  list [CATEGORY]                 list add|show|check|uncheck|remove|undo
+  correct ID REVISION BODY        revise a record body
+  undo ID [VERSION]               restore an earlier record version
+  forget ID                       hide a record from prompts and recall
+  restore ID                      bring back a forgotten record
+  list [CATEGORY]                 list saved records by category
   store STORE list|show ID|save TITLE BODY [--collection NAME]|remove ID
                                   open a knowledge, people, lists, projects, reminders or scratchpads record
   ingest URL                      keep readable URL knowledge with provenance
@@ -326,6 +330,9 @@ export async function main(
         identityArg = value;
       }
     }
+    const aliasIndex = topic[0] === 'help' ? 1 : 0;
+    if (topic[aliasIndex] === 'login')
+      topic.splice(aliasIndex, 1, 'provider', 'login');
     const helpFlag = ['--help', '-h'].includes(topic.at(-1) ?? '');
     const helpTopic = topic[0] === 'help' ? topic.slice(1) : topic.slice(0, -1);
     const commandGroup =
@@ -356,7 +363,6 @@ export async function main(
       );
       return 0;
     }
-    if (topic[0] === 'login') topic.splice(0, 1, 'provider', 'login');
     const [selected, ...args] = topic;
     const path = workspaceArg ?? join(realpathSync(homedir()), '.hermitcrab');
     const slug = identityArg ?? 'owner';

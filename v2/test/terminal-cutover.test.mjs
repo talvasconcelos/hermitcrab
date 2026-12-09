@@ -74,16 +74,19 @@ async function fixture(t) {
     gateway.kill('SIGTERM');
     await new Promise((resolve) => gateway.once('exit', resolve));
   });
-  for (let count = 0; count < 100; count++) {
-    if (
-      existsSync(
-        join(root, 'system', 'hermitcrab-v2', 'alpha', 'gateway', 'local.sock'),
-      )
-    )
-      break;
+  const socket = join(
+    root,
+    'system',
+    'hermitcrab-v2',
+    'alpha',
+    'gateway',
+    'local.sock',
+  );
+  for (let count = 0; count < 100 && !existsSync(socket); count++) {
     assert.equal(gateway.exitCode, null, error);
     await sleep(100);
   }
+  assert.ok(existsSync(socket), `gateway did not create its socket: ${error}`);
   const terminal = (steps = []) => {
     const result = spawnSync('python3', [driver], {
       env,
@@ -102,9 +105,14 @@ async function fixture(t) {
   return { terminal, profile, profilePath };
 }
 
+const skipWithoutPython =
+  spawnSync('python3', ['--version']).error?.code === 'ENOENT'
+    ? 'python3 is not available for the terminal test'
+    : false;
+
 test(
   'real terminal profile commands preserve whole corrections and revision-checked forget/restore',
-  { timeout: 60_000 },
+  { timeout: 60_000, skip: skipWithoutPython },
   async (t) => {
     const f = await fixture(t);
     const shown = f.terminal([
@@ -158,7 +166,7 @@ test(
 
 test(
   'real terminal reopens A, clears it on new B, and reopens A unchanged',
-  { timeout: 45_000 },
+  { timeout: 45_000, skip: skipWithoutPython },
   async (t) => {
     const f = await fixture(t);
     const [a, b] = f.terminal([

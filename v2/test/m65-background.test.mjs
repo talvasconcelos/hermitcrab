@@ -340,7 +340,7 @@ for (const failure of [
       },
       stop.signal,
     );
-    if (!(failure instanceof BackgroundUnavailable)) {
+    if (!(failure instanceof Refusal)) {
       await assert.rejects(serving, (error) => error === failure);
       assert.equal(
         sent.some((text) => text.includes('No fixture action requested.')),
@@ -416,6 +416,10 @@ test('background authorization and corrupted replay state fail closed', async (t
     /consent revoked/,
   );
   const dir = ledger(store, []);
+  const configPath = join(store.ws.root, 'workspace.json');
+  const config = JSON.parse(readFileSync(configPath, 'utf8'));
+  config.identities.alpha.background.journal = true;
+  writeFileSync(configPath, JSON.stringify(config));
   writeFileSync(
     join(dir, 'scan.json'),
     JSON.stringify({ workspace: 'foreign', identity: 'alpha' }),
@@ -423,6 +427,13 @@ test('background authorization and corrupted replay state fail closed', async (t
   await assert.rejects(
     tickBackground(store, clock, model),
     /invalid background scan binding/,
+  );
+  assert.match(
+    readFileSync(
+      join(store.ws.identityRoot, 'journal', '2026-11-20.md'),
+      'utf8',
+    ),
+    /A quiet day/,
   );
   assert.equal(
     readdirSync(dir).filter((name) => /^[a-f0-9]{64}\.json$/.test(name)).length,

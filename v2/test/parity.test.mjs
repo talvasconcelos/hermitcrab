@@ -783,16 +783,15 @@ test('Pi discovery loads scoped people and scratchpad tools across restarts', as
     const reminderTool = payload.tools.find(
       (tool) => tool.function.name === 'reminder_create',
     );
-    if (reminderTool) {
-      assert.match(
-        reminderTool.function.description,
-        /ordinary reminder.*omit exactBody/,
-      );
-      assert.match(
-        reminderTool.function.description,
-        /fix the invalid field before retrying/,
-      );
-    }
+    assert.ok(reminderTool, 'reminder_create should be offered');
+    assert.match(
+      reminderTool.function.description,
+      /ordinary reminder.*omit exactBody/,
+    );
+    assert.match(
+      reminderTool.function.description,
+      /fix the invalid field before retrying/,
+    );
     toolsAtStart ??= offered;
     const last = payload.messages.at(-1);
     let delta;
@@ -1266,7 +1265,9 @@ test('Pi MCP exposes only an identity’s allowlisted loopback tools and suppres
   const search = (ws) =>
     ask(ws, 'tool_search', { query: 'notes MCP', limit: 1 });
   assert.doesNotMatch(await search(beta), /mcp__notes__/);
-  const name = (await search(alpha)).match(/mcp__notes__tools_[a-f0-9]+/)[0];
+  const match = (await search(alpha)).match(/mcp__notes__tools_[a-f0-9]+/);
+  assert.ok(match, 'MCP notes tool was not exposed');
+  const name = match[0];
   assert.equal(requests.length, 0);
   assert.match(
     await ask(beta, name, {
@@ -1303,10 +1304,9 @@ test('Pi MCP exposes only an identity’s allowlisted loopback tools and suppres
   );
   const after = requests.length;
   save('https://unapproved.example/mcp');
-  await assert.rejects(
-    openRuntime(new MemoryStore(alpha), model, clock),
-    /literal loopback address/,
-  );
+  assert.doesNotMatch(await search(alpha), /mcp__notes__/);
+  writeFileSync(config, '{');
+  assert.doesNotMatch(await search(alpha), /mcp__notes__/);
   assert.equal(requests.length, after);
 });
 
@@ -1380,14 +1380,7 @@ test('first contact greets warmly, a name is the user’s to give, and the greet
   assert.match(first, /never ask the user to name you/i);
   assert.match(first, /Greet them once, warmly and briefly/);
   assert.match(first, /Help first\. Be warm, direct, and curious/);
-  await new Onboarding(ws, clock).settle(
-    '1',
-    1,
-    async () => assert.fail('unexpected extraction'),
-    async () => true,
-    async () => assert.fail('unexpected model call'),
-    () => true,
-  );
+  await new Onboarding(ws, clock).settle('1', 1);
   const later = read(undefined);
   assert.doesNotMatch(later, /first thing they have said to you/);
   assert.match(later, /Never argue about identity/);

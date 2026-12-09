@@ -1,5 +1,6 @@
 import { main } from '../dist/cli.js';
 
+// The parent keeps stdin open so a paused child stays alive until SIGKILL.
 if (process.env.HC_TEST_NETWORK === 'deny') {
   globalThis.fetch = async () => {
     process.stderr.write('NETWORK_ATTEMPT\n');

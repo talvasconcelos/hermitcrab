@@ -469,8 +469,17 @@ export function workspaceFileTools(
         const next = writesResult
           ? boundedBytes(output, editableBytes)
           : undefined;
-        if (writesResult && (!next || !utf8.decode(next) || next.includes(0)))
-          refuse('shell result must be nonempty UTF-8 text');
+        if (writesResult) {
+          const invalid = 'shell result must be nonempty UTF-8 text';
+          if (!next?.length || next.includes(0)) refuse(invalid);
+          let decoded: string;
+          try {
+            decoded = utf8.decode(next);
+          } catch {
+            refuse(invalid);
+          }
+          if (!decoded) refuse(invalid);
+        }
         await file(
           target!,
           (path) => {

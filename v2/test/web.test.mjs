@@ -13,6 +13,7 @@ import {
   extractHtml,
   fetchPage,
   ingestPage,
+  searchWeb,
   unsafeAddress,
   webUrl,
 } from '../dist/web.js';
@@ -105,6 +106,57 @@ test('HTML extraction keeps readable text and drops active content', () => {
   assert.match(page.text, /90 °C <water>/);
   assert.match(page.text, /Leaf/);
   assert.doesNotMatch(page.text, /alert|menu|body\{\}/);
+  assert.equal(
+    extractHtml('<title>&#x110000; &#1114112; &#x1f41a;</title>').title,
+    '&#x110000; &#1114112; 🐚',
+  );
+});
+
+test('search skips malformed result links and rejects failed Brave responses', async (t) => {
+  const key = process.env.BRAVE_API_KEY;
+  t.after(() => {
+    if (key === undefined) delete process.env.BRAVE_API_KEY;
+    else process.env.BRAVE_API_KEY = key;
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  process.env.BRAVE_API_KEY = '';
+  t.mock.method(dns, 'lookup', async () => [
+    { address: '93.184.216.34', family: 4 },
+  ]);
+  let mode = 'html';
+  t.mock.method(https, 'request', (_options, callback) => {
+    const req = new EventEmitter();
+    req.setTimeout = () => req;
+    req.end = () => {
+      const res = new EventEmitter();
+      res.statusCode = mode === 'http-error' ? 503 : 200;
+      res.headers = { 'content-type': 'text/html' };
+      res.destroy = () => res;
+      callback(res);
+      if (mode === 'stream-error') {
+        assert.ok(res.listenerCount('error'));
+        res.emit('error', new Error('synthetic response failure'));
+        return;
+      }
+      const body =
+        mode === 'html'
+          ? '<a class="result__a" href="/l/?uddg=%EA">Broken</a><a class="result__a" href="https://example.com/ok">Valid</a>'
+          : '{"web":{"results":[]}}';
+      res.emit('data', Buffer.from(body));
+      res.emit('end');
+    };
+    return req;
+  });
+  syncBuiltinESMExports();
+  assert.deepEqual(await searchWeb('fixture', 5), [
+    { title: 'Valid', url: 'https://example.com/ok', snippet: '' },
+  ]);
+  process.env.BRAVE_API_KEY = 'synthetic-only';
+  mode = 'http-error';
+  await assert.rejects(searchWeb('fixture', 5), /search request failed/);
+  mode = 'stream-error';
+  await assert.rejects(searchWeb('fixture', 5), /synthetic response failure/);
 });
 
 test('URL ingestion keeps provenance, deduplicates and updates changed text', async (t) => {

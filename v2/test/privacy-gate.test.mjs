@@ -168,7 +168,7 @@ const allToolText = (req) =>
 
 const answerOf = (turn) => {
   const line = turn.lines[0];
-  assert.ok(line.answer, turn.error || 'missing CLI answer');
+  assert.ok(line?.answer, turn.error || 'missing CLI answer');
   return line.answer
     .flatMap((message) =>
       message.role === 'assistant'
@@ -334,11 +334,9 @@ test('check 1: an unbound sender gets no reply, typing, session or receipt', asy
       },
     ],
   );
-  assert.ok(
-    !readdirSync(join(f.ws().state, 'gateway', 'chats')).some((name) =>
-      /321|beta/.test(name),
-    ),
-  );
+  assert.deepEqual(readdirSync(join(f.ws().state, 'gateway', 'chats')), [
+    `${sha(`${scopeOf(f.ws())}telegram:900:123:123`)}.json`,
+  ]);
   const audit = readFileSync(
     join(f.ws().system, 'audit', 'audit.jsonl'),
     'utf8',

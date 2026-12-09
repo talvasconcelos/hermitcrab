@@ -140,11 +140,13 @@ export async function telegram(
     const bot = await call('getMe', {});
     verified =
       object(bot) && String(bot.id) === config.botId && bot.is_bot === true;
-    unavailable = verified
-      ? ''
-      : object(bot)
-        ? 'Telegram disabled: bot identity mismatch; check credentials and restart the gateway.'
-        : 'Telegram unavailable: bot authentication could not reach the service; retrying automatically.';
+    if (verified) unavailable = '';
+    else if (object(bot))
+      unavailable =
+        'Telegram disabled: bot identity mismatch; check credentials and restart the gateway.';
+    else
+      unavailable =
+        'Telegram unavailable: bot authentication could not reach the service; retrying automatically.';
     return verified;
   };
   if (verifyAtStartup && !(await authenticate()))
@@ -408,6 +410,7 @@ export async function telegram(
           },
           12_000,
           stop,
+          authorize,
         );
         if (
           !object(result) ||
@@ -436,14 +439,17 @@ function keyPathOutside(root: string, path: string | undefined) {
 }
 
 export function nostrKeyPath(ws: Workspace) {
-  return (
-    process.env.HERMITCRAB_NOSTR_KEY_FILE ??
-    join(
+  const configured = process.env.HERMITCRAB_NOSTR_KEY_FILE;
+  if (configured !== undefined) return configured;
+  try {
+    return join(
       realpathSync(homedir()),
       '.hermitcrab-v2-nostr',
       ws.binding.workspace + '.key',
-    )
-  );
+    );
+  } catch {
+    refuse(keyGuidance);
+  }
 }
 
 export function provisionNostrKey(ws: Workspace, expected?: string) {

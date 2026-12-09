@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { setTimeout as sleep } from 'node:timers/promises';
 import {
   cpSync,
   mkdtempSync,
@@ -12,6 +11,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all';
@@ -19,6 +19,7 @@ import { FileCredentialStore } from '../dist/auth.js';
 import { MemoryStore } from '../dist/memory/store.js';
 import { initOnboarding } from '../dist/onboarding.js';
 import { openRuntime } from '../dist/pi/runtime.js';
+import { interaction } from '../dist/provider-auth.js';
 import { Workspace } from '../dist/workspace.js';
 
 const source = fileURLToPath(new URL('./fixture', import.meta.url));
@@ -648,6 +649,27 @@ test('stored credentials are private, structured and removable', async (t) => {
   assert.equal(await store.read('openai'), undefined);
 });
 
+test('provider interaction sends notifications to the supplied stream', () => {
+  let text = '';
+  const output = new Writable({
+    write(chunk, _encoding, done) {
+      text += chunk;
+      done();
+    },
+  });
+  const prompt = interaction(output);
+  try {
+    prompt.run.notify({
+      type: 'device_code',
+      userCode: 'SYNTHETIC',
+      verificationUri: 'https://example.invalid',
+    });
+    assert.match(text, /example\.invalid.*SYNTHETIC/);
+  } finally {
+    prompt.close();
+  }
+});
+
 test('credential refresh serializes whole-file writes across instances and processes', async (t) => {
   const root = fixture(t);
   const ws = new Workspace(root, 'alpha');
@@ -713,8 +735,14 @@ test('credential refresh serializes whole-file writes across instances and proce
       { env, stdio: ['ignore', 'pipe', 'pipe'] },
     );
     childClosed = once(child, 'close');
-    await once(child.stdout, 'data');
-    await sleep(30);
+    t.after(() => child.kill());
+    const ready = await Promise.race([
+      once(child.stdout, 'data', { signal: AbortSignal.timeout(10_000) }).then(
+        ([chunk]) => chunk.toString().trim(),
+      ),
+      childClosed.then(([code]) => `child exited with status ${code}`),
+    ]);
+    assert.equal(ready, 'waiting', 'credential writer did not reach readiness');
     return { ...current, access: 'parent-refresh' };
   });
   assert.equal((await childClosed)[0], 0);

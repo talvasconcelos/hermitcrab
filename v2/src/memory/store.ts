@@ -983,6 +983,7 @@ export function validateMemory(files: ReadonlyMap<string, Buffer>) {
   for (const [path, raw] of files) {
     if (path === 'forgotten.md') {
       keys.set('ledger', raw);
+      paths.set('ledger', path);
       continue;
     }
     const [dir, name, version, extra] = path.split('/');

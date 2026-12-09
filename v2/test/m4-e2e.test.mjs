@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { scripting } from './cli-fixture.mjs';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
@@ -31,27 +32,6 @@ const second = 'Build logs stay on the team drive.';
 const forgotten = 'FORGOTTEN_CANARY: the old release phrase.';
 const sourceFile = fileURLToPath(new URL('./fixture', import.meta.url));
 const self = fileURLToPath(import.meta.url);
-// Everyday commands print human text; --json keeps the exact data for tests.
-const dataCommand = (args) =>
-  [
-    'list',
-    'show',
-    'recall',
-    'whats-left',
-    'journal',
-    'session',
-    'store',
-    'reminder',
-    'save',
-    'correct',
-    'undo',
-    'forget',
-    'restore',
-    'ingest',
-    'tick',
-  ].includes(args[0] ?? '') ||
-  (args[0] === 'status' && args.length > 1);
-const scripting = (args) => (dataCommand(args) ? [...args, '--json'] : args);
 
 const run = (
   root,
@@ -75,6 +55,7 @@ const run = (
       timeout: 15_000,
       env: {
         ...process.env,
+        NODE_TEST_CONTEXT: undefined,
         OPENROUTER_API_KEY: '',
         NODE_OPTIONS: '',
         M4_TIME: String(time),
