@@ -2,7 +2,6 @@
 
 Use the relevant section to exercise a disposable workspace. The [project README](../README.md) covers the released application.
 
-
 ## Runtime boundaries
 
 - Pi Durable owns turns, transcripts, compaction, and recovery. Pi supplies models, tool primitives, and the terminal UI. HermitCrab owns authorization, workspaces, Markdown records, delivery, and operational backups.
