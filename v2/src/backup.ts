@@ -155,19 +155,26 @@ function created(
   };
 }
 
+function copyDirectoryContents(source: string, destination: string) {
+  // The destination is already prepared; strict copies must target new entries.
+  for (const name of readdirSync(source)) {
+    cpSync(join(source, name), join(destination, name), {
+      recursive: true,
+      dereference: false,
+      preserveTimestamps: true,
+      errorOnExist: true,
+      force: false,
+    });
+  }
+}
+
 export function createBackup(ws: Workspace, input: string) {
   const destination = backupDestination(ws, input);
   if (existsSync(destination) && readdirSync(destination).length)
     refuse('backup destination must be empty');
   const checksum = treeDigest(ws.root);
   mkdirSync(destination, { recursive: true, mode: 0o700 });
-  cpSync(ws.root, destination, {
-    recursive: true,
-    dereference: false,
-    preserveTimestamps: true,
-    errorOnExist: true,
-    force: false,
-  });
+  copyDirectoryContents(ws.root, destination);
   if (treeDigest(destination) !== checksum)
     refuse('backup copy digest mismatch');
   publish(join(destination, manifest), manifestFor(ws, checksum));
@@ -339,13 +346,7 @@ export async function restoreBackup(
         sealed.destroy();
       }
     } else {
-      cpSync(source, stage, {
-        recursive: true,
-        dereference: false,
-        preserveTimestamps: true,
-        errorOnExist: true,
-        force: false,
-      });
+      copyDirectoryContents(source, stage);
     }
     const checked = verifyClone(stage, identity);
     if (original && checked.checksum !== original.checksum)
