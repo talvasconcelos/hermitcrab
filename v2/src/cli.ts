@@ -422,9 +422,8 @@ export async function main(
           throw error;
         const ws = new Workspace(resolve(path), slug);
         allow(ws, 'admin');
-        const { connectGateway, gatewayState } = await import(
-          './local-client.js'
-        );
+        const { connectGateway, gatewayState } =
+          await import('./local-client.js');
         const connection = await connectGateway(ws);
         if (!connection) throw error;
         try {
@@ -560,9 +559,8 @@ export async function main(
       if (command === 'gateway' && args[0] === 'start' && args.length === 1) {
         allow(ws, 'admin');
         configuredModel(ws);
-        const { connectLocal, ensureGateway, gatewayState } = await import(
-          './local-client.js'
-        );
+        const { connectLocal, ensureGateway, gatewayState } =
+          await import('./local-client.js');
         const { gatewayConfig } = await import('./channel.js');
         await ensureGateway(ws);
         (await connectLocal(ws)).close();
@@ -586,9 +584,8 @@ export async function main(
       }
       if ((command === 'serve' || command === 'gateway') && !args.length) {
         const { gatewayConfig, runGateway } = await import('./channel.js');
-        const { nostr, nostrKey, nostrKeyPath, telegram } = await import(
-          './channel-transport.js'
-        );
+        const { nostr, nostrKey, nostrKeyPath, telegram } =
+          await import('./channel-transport.js');
         const config = gatewayConfig(ws, true);
         const stop = new AbortController();
         const shutdown = () => {
