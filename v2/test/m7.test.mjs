@@ -34,7 +34,7 @@ import { Workspace } from '../dist/workspace.js';
 import { MemoryStore } from '../dist/memory/store.js';
 import { identityLabels, Onboarding } from '../dist/onboarding.js';
 import { openRuntime, prefixFor } from '../dist/pi/runtime.js';
-import { histories, scopeOf } from '../dist/pi/sessions.js';
+import { histories, scopeOf, sourceEntry } from '../dist/pi/sessions.js';
 import {
   Reminders,
   reminderReceipts,
@@ -716,6 +716,34 @@ test('two reminders from the same turn keep separate replay keys', async (t) => 
     assert.equal(replay.status, fields.status);
   }
   assert.equal(reminders.items().length, 2);
+  const reader = await openRuntime(new MemoryStore(ws));
+  try {
+    assert.equal(
+      (
+        await sourceEntry(
+          ws,
+          reader.harness,
+          items[0].meta.provenance[0].source,
+        )
+      ).entry,
+      'Set two recurring reminders.',
+    );
+  } finally {
+    await reader.close();
+  }
+  const input = {
+    title: 'A reminder without a retained source',
+    body: 'Take a walk.',
+    kind: 'every',
+    seconds: 3600,
+    operation: 'fixture:unretained-input',
+  };
+  const withoutSource = reminders.create(input);
+  assert.equal(reminders.create(input).id, withoutSource.id);
+  const stored = reminders
+    .items()
+    .find(({ record }) => record.id === withoutSource.id);
+  assert.equal(stored.meta.provenance, undefined);
 });
 
 test('S7.4: standalone replies leave reminders to an explicit tick and do not call a learning model', async (t) => {

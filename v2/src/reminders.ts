@@ -424,7 +424,7 @@ export class Reminders {
     input: ScheduleInput & {
       title: string;
       body: string;
-      source: string;
+      source?: string;
       operation?: string;
       destination?: string;
       actionModel?: ModelRef;
@@ -457,10 +457,12 @@ export class Reminders {
     const tz = timezone(
       policy.timezone === undefined ? 'UTC' : policy.timezone,
     );
+    if (input.source === undefined && input.operation === undefined)
+      refuse('reminder creation requires an operation or source');
     const items = this.items();
     const matching = items.filter(({ record, meta }) =>
       input.operation === undefined
-        ? sources(record.raw).includes(input.source)
+        ? sources(record.raw).includes(input.source!)
         : meta.creation_operation === input.operation,
     );
     if (
@@ -483,7 +485,8 @@ export class Reminders {
           )
             return false;
           if (refs.includes(input.operation!)) return true;
-          if (!refs.includes(input.source)) return false;
+          if (input.source === undefined || !refs.includes(input.source))
+            return false;
           const proposed = scheduleOf(input, tz, this.clock());
           const previous = fields.schedule;
           return previous.kind === 'at'
@@ -540,7 +543,7 @@ export class Reminders {
           id,
           title,
           type: 'reminders',
-          provenance: [{ source: input.source }],
+          ...(input.source ? { provenance: [{ source: input.source }] } : {}),
           ...(input.operation ? { creation_operation: input.operation } : {}),
           ...(input.destination ? { delivery_route: input.destination } : {}),
           ...fields,
