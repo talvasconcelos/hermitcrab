@@ -33,7 +33,7 @@ function fixture(t) {
   cpSync(source, root, { recursive: true });
   return root;
 }
-const run = (root, args) =>
+const run = (root, args, options = {}) =>
   spawnSync(
     process.execPath,
     [
@@ -45,7 +45,7 @@ const run = (root, args) =>
       'alpha',
       ...args,
     ],
-    { encoding: 'utf8', timeout: 30_000, env },
+    { encoding: 'utf8', timeout: 30_000, env, ...options },
   );
 const json = (root, args) => {
   const result = run(
@@ -798,4 +798,47 @@ test('cancelled or failed credential writes leave the previous file intact and r
   assert.equal((await store.read('openai')).key, 'original');
   await store.delete('openai');
   assert.equal(await store.read('openai'), undefined);
+});
+
+test('headless API-key login uses the provider environment or stdin and audits only the outcome', (t) => {
+  const args = ['provider', 'login', 'deepseek', '--api-key'];
+  const key = 'synthetic-provider-key';
+  for (const input of ['', key + '\nignored second line\n']) {
+    const root = fixture(t);
+    const ws = new Workspace(root, 'alpha');
+    const options = {
+      input,
+      env: { ...env, HERMITCRAB_DEEPSEEK_API_KEY: input ? '' : key },
+    };
+    const result = run(root, args, options);
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(
+      result.stdout + result.stderr,
+      /synthetic-provider-key/,
+    );
+    const listed = json(root, ['provider', 'list']).find(
+      (row) => row.provider === 'deepseek',
+    );
+    assert.equal(listed.ready, true);
+    const auditText = readFileSync(
+      join(ws.system, 'audit', 'audit.jsonl'),
+      'utf8',
+    );
+    assert.doesNotMatch(auditText, /synthetic-provider-key/);
+    const records = auditText.trim().split('\n').map(JSON.parse);
+    assert.ok(
+      records.some(
+        (row) =>
+          row.event === 'owner.result' &&
+          row.command === 'provider.login' &&
+          row.status === 'api_key',
+      ),
+    );
+  }
+  const empty = run(fixture(t), args, {
+    input: '',
+    env: { ...env, HERMITCRAB_DEEPSEEK_API_KEY: '' },
+  });
+  assert.notEqual(empty.status, 0);
+  assert.match(empty.stderr, /HERMITCRAB_DEEPSEEK_API_KEY.*stdin/u);
 });
