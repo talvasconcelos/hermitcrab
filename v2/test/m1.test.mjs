@@ -946,3 +946,27 @@ test('identity config errors name fields without echoing values or opening syste
     before,
   );
 });
+
+test('correction updates a derived title, preserves a curated title, and undo restores the original', async (t) => {
+  const oldBody = 'My sister is called Ana.';
+  const replacement = 'My sister is called Vanessa: "V" for short.\n';
+  for (const [title, expected] of [
+    [oldBody, replacement.trim()],
+    ['Family contacts', 'Family contacts'],
+  ]) {
+    const store = new MemoryStore(new Workspace(fixture(t), 'alpha'));
+    const saved = await store.create({
+      category: 'facts',
+      source: 'owner:cli',
+      title,
+      body: oldBody,
+    });
+    const before = store.show(saved.id);
+    await store.correct(saved.id, before.revision, replacement);
+    const after = store.show(saved.id);
+    assert.equal(after.body, replacement);
+    assert.equal(after.title, expected);
+    await store.undo(saved.id);
+    assert.deepEqual(store.show(saved.id), before);
+  }
+});

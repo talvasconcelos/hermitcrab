@@ -138,11 +138,28 @@ export function statusOf(item: Item, type = item.type) {
   return typeof status === 'string' ? status : lifecycleValues(type)?.[0];
 }
 
-// Use the parsed field's source range so unrelated YAML and body bytes survive.
+export const derivedTitle = (body: string) =>
+  body
+    .trim()
+    .replace(/\s+/gu, ' ')
+    .slice(0, 160)
+    .replace(/[\ud800-\udbff]$/u, '')
+    .trimEnd();
+
+export function withTitle(item: Item, value: string) {
+  return withScalar(item, 'title', value);
+}
+
 export function withStatus(item: Item, value: string, type: Category) {
   const values = lifecycleValues(type);
   if (!values) refuse('record category has no lifecycle status');
   if (!values.includes(value)) refuse('invalid status for record category');
+  return withScalar(item, 'status', value);
+}
+
+// Use the parsed field's source range so unrelated YAML and body bytes survive.
+function withScalar(item: Item, field: 'title' | 'status', value: string) {
+  const encoded = field === 'title' ? JSON.stringify(value) : value;
   const { frontmatter, header, body } = item;
   const map = parseDocument(frontmatter, {
     schema: 'core',
@@ -152,7 +169,7 @@ export function withStatus(item: Item, value: string, type: Category) {
   const headerStart = header.indexOf('\n') + 1;
   const newline = header.slice(3, headerStart);
   const entry = map.items.find(
-    ({ key }) => isScalar(key) && key.value === 'status',
+    ({ key }) => isScalar(key) && key.value === field,
   );
   const node = entry?.value;
   if (isScalar(node) && node.value === value) return item.raw;
@@ -168,7 +185,7 @@ export function withStatus(item: Item, value: string, type: Category) {
     const lineBreaks = old.match(/(?:\r?\n)+$/u)?.[0] ?? '';
     replacement =
       (frontmatter[start - 1] === ':' ? ' ' : '') +
-      value +
+      encoded +
       (start === end && frontmatter[end] === '#' ? ' ' : '') +
       blockComment +
       lineBreaks;
@@ -177,16 +194,16 @@ export function withStatus(item: Item, value: string, type: Category) {
     start = end = entry.key.range[1];
     replacement =
       map.srcToken.type === 'block-map'
-        ? `${newline}${' '.repeat(map.srcToken.indent)}: ${value}`
-        : `: ${value}`;
+        ? `${newline}${' '.repeat(map.srcToken.indent)}: ${encoded}`
+        : `: ${encoded}`;
   } else {
     const token = map.srcToken;
     if (token.type === 'block-map') {
       start = end = token.offset;
-      replacement = `status: ${value}${newline}${' '.repeat(token.indent)}`;
+      replacement = `${field}: ${encoded}${newline}${' '.repeat(token.indent)}`;
     } else {
       start = end = token.offset + 1;
-      replacement = `status: ${value}, `;
+      replacement = `${field}: ${encoded}, `;
     }
   }
   return Buffer.from(
