@@ -48,7 +48,7 @@ import {
   str,
 } from '@earendil-works/pi-schema';
 import { join } from 'node:path';
-import { Audit } from '../audit.js';
+import { Audit, debugEnabled } from '../audit.js';
 import type { Delivery, MarkdownFile } from '../channel.js';
 import { isTextDocument } from '../channel-transport.js';
 import { memoryCategory, type MemoryStore } from '../memory/store.js';
@@ -238,11 +238,18 @@ export async function openRuntime(
   channel?: {
     authorize(): void;
     destination: string;
+    surface?: 'cli' | 'telegram' | 'nostr';
+    run?: string;
     signal?: AbortSignal;
     warn?(message: string): void;
     sendFile?(file: MarkdownFile, authorize: () => void): Promise<Delivery>;
   },
 ) {
+  const debug = debugEnabled();
+  const surface = channel?.surface ?? maintenance?.kind ?? 'cli';
+  const diagnostics = debug
+    ? new Audit(join(store.ws.system, 'audit'))
+    : undefined;
   const scheduled = maintenance?.kind === 'scheduled';
   const signal = channel?.signal ?? maintenance?.signal;
   const tuning =
@@ -470,7 +477,39 @@ export async function openRuntime(
       ) => unknown,
       failure = 'memory operation failed',
     ) => {
+      const started = debug ? performance.now() : 0;
+      const submission = debug
+        ? await sourceSubmission?.status(ctx)
+        : undefined;
+      const parameters = debug
+        ? tools.find(({ name }) => name === tool)?.parameters
+        : undefined;
+      const keys =
+        debug && object(parameters) && object(parameters.properties)
+          ? Object.keys(parameters.properties)
+              .filter(
+                (name) =>
+                  Object.hasOwn(args, name) &&
+                  /^[a-zA-Z_][a-zA-Z0-9_-]{0,47}$/u.test(name),
+              )
+              .sort()
+              .slice(0, 64)
+          : undefined;
       const row = {
+        ...(debug
+          ? {
+              conversation_id: id,
+              entry:
+                submission?.type === 'input' && submission.conversationId === id
+                  ? submission.entry
+                  : undefined,
+              provider: selected.provider,
+              model: selected.modelId,
+              channel: surface,
+              run: channel?.run,
+              keys,
+            }
+          : {}),
         identity: store.ws.identity,
         tool,
         conversation: sha(String(id)).slice(0, 16),
@@ -504,13 +543,27 @@ export async function openRuntime(
         audit.record('tool.result', {
           ...row,
           status: unresolved ? 'unresolved' : 'ok',
+          ...(debug
+            ? {
+                duration_ms: Math.round(performance.now() - started),
+                reason: unresolved ? 'unresolved' : undefined,
+              }
+            : {}),
         });
         return { output: text(JSON.stringify(value)), isError: unresolved };
       } catch (error) {
         audit.record('tool.result', {
           ...row,
           status: error instanceof Refusal ? 'denied' : 'failed',
-          reason: error instanceof Refusal ? error.code : undefined,
+          reason:
+            error instanceof Refusal
+              ? error.code
+              : debug
+                ? 'tool_failed'
+                : undefined,
+          ...(debug
+            ? { duration_ms: Math.round(performance.now() - started) }
+            : {}),
         });
         return {
           output: text(error instanceof Refusal ? error.message : failure),
@@ -2646,10 +2699,25 @@ export async function openRuntime(
     id = ROOT_CONVERSATION_ID,
     explicit = false,
     cancel?: AbortSignal,
+    observe?: (turn: {
+      input_entry?: number;
+      answer_entry?: number;
+      task?: string;
+    }) => void,
   ) => {
+    const started = debug ? performance.now() : 0;
     afterReply = undefined;
     if (!selected) refuse('missing model selection');
     const scope = scopeOf(store.ws);
+    diagnostics?.diagnostic('turn.attempt', {
+      identity: store.ws.identity,
+      channel: surface,
+      run: channel?.run,
+      conversation_id: id,
+      model: selected.modelId,
+      provider: selected.provider,
+      request: 'request' in input ? sha(input.request) : undefined,
+    });
     let previous: SubmissionRecord | undefined;
     if ('resume' in input) {
       const raw = input.resume.slice(scope.length);
@@ -3020,6 +3088,35 @@ export async function openRuntime(
       answer?.model?.some((message) => textOf(message).trim())
     ) {
       afterReply = () => onboarding.settle(String(id), settled.id);
+    }
+    if ((observe || diagnostics) && settled.type === 'input') {
+      const evidence = {
+        input_entry: settled.entry,
+        answer_entry: answer?.id,
+        task:
+          answer?.byTaskId === undefined ? undefined : String(answer.byTaskId),
+      };
+      observe?.(evidence);
+      diagnostics?.diagnostic('turn.result', {
+        ...evidence,
+        identity: store.ws.identity,
+        channel: surface,
+        run: channel?.run,
+        conversation_id: id,
+        submission: settled.id,
+        entry: answer?.id ?? settled.entry,
+        model: selected.modelId,
+        provider: selected.provider,
+        status: settled.status,
+        request: 'request' in input ? sha(input.request) : undefined,
+        reason:
+          settled.status === 'unanswered'
+            ? settled.reason === 'aborted' || settled.reason === 'model_error'
+              ? settled.reason
+              : 'unanswered'
+            : undefined,
+        duration_ms: Math.round(performance.now() - started),
+      });
     }
     return {
       submission: scope + settled.id,

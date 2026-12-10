@@ -1,8 +1,22 @@
-import { appendFileSync, readdirSync, renameSync, unlinkSync } from 'node:fs';
+import {
+  appendFileSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  unlinkSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { folder, refuse, stat } from './workspace.js';
 
 export type AuditValue = string | number | boolean | null;
+export const debugEnabled = () => process.env.HERMITCRAB_DEBUG === '1';
+
+let build: string | undefined;
+function debugBuild() {
+  return (build ??= JSON.parse(
+    readFileSync(new URL('./build.json', import.meta.url), 'utf8'),
+  ) as string);
+}
 const event = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*$/u;
 const field = /^[a-z][a-z0-9_]{0,47}$/u;
 const archive = /^audit-[0-9A-Za-z]+(?:-[0-9]+)?\.jsonl$/u;
@@ -24,16 +38,31 @@ export class Audit {
     return join(create ? folder(this.dir, true) : this.dir, 'audit.jsonl');
   }
 
-  record(name: string, fields: Record<string, AuditValue | undefined> = {}) {
+  record(
+    name: string,
+    fields: Record<string, AuditValue | readonly string[] | undefined> = {},
+  ) {
     if (!event.test(name)) refuse('invalid audit event');
-    const row: Record<string, AuditValue> = {
+    const row: Record<string, AuditValue | readonly string[]> = {
       ts: new Date().toISOString(),
       event: name,
+      ...(debugEnabled() ? { build: debugBuild() } : {}),
     };
     for (const [key, item] of Object.entries(fields)) {
       if (item === undefined) continue;
       if (!field.test(key)) refuse('invalid audit field');
-      if (typeof item === 'string') {
+      if (key === 'keys' && Array.isArray(item)) {
+        if (
+          item.length > 64 ||
+          item.some(
+            (key) =>
+              typeof key !== 'string' ||
+              !/^[a-zA-Z_][a-zA-Z0-9_-]{0,47}$/u.test(key),
+          )
+        )
+          refuse('invalid audit argument keys');
+        row[key] = item;
+      } else if (typeof item === 'string') {
         if (/[\u0000-\u001f\u007f]/u.test(item)) refuse('invalid audit value');
         const limit =
           name === 'tool.egress' ? (egressLimits[key] ?? maxValue) : maxValue;
@@ -54,6 +83,15 @@ export class Audit {
       appendFileSync(path, line, { mode: 0o600 });
     } catch {
       refuse('audit trail unavailable');
+    }
+  }
+
+  diagnostic(name: string, fields: Record<string, AuditValue | undefined>) {
+    if (!debugEnabled()) return;
+    try {
+      this.record(name, fields);
+    } catch {
+      // Additional diagnostics must never prevent a reply or recovery.
     }
   }
 

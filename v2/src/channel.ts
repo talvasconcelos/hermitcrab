@@ -33,7 +33,7 @@ import {
   AgentDoc,
   UsageDoc,
 } from '@earendil-works/pi-durable';
-import { Audit } from './audit.js';
+import { Audit, debugEnabled } from './audit.js';
 import { approve } from './approvals.js';
 import { BackgroundUnavailable, tickBackground } from './background.js';
 import {
@@ -76,9 +76,16 @@ export interface ChannelIO {
   cursor(): number | undefined;
   advance(offset: number): void;
   accept(event: InboundEvent): Promise<void>;
-  warn(text: string): void;
+  warn(text: string, reason?: string): void;
 }
 export type Delivery = 'delivered' | 'failed' | 'uncertain';
+type DeliveryTrace = {
+  attempt: number;
+  cause?: 'shutdown' | 'binding' | 'transport';
+  reason?: 'aborted' | 'unauthorized' | 'timeout' | 'transport';
+  http_status?: number;
+  duration_ms?: number;
+};
 export interface MarkdownFile {
   name: string;
   content: string;
@@ -101,6 +108,10 @@ export interface Channel {
     authorize: () => boolean,
     message?: string,
     signal?: AbortSignal,
+    report?: (
+      reason: 'aborted' | 'timeout' | 'transport',
+      httpStatus?: number,
+    ) => void,
   ): Promise<Delivery>;
   sendFile?(
     chat: string,
@@ -108,6 +119,10 @@ export interface Channel {
     authorize: () => boolean,
     message?: string,
     signal?: AbortSignal,
+    report?: (
+      reason: 'aborted' | 'timeout' | 'transport',
+      httpStatus?: number,
+    ) => void,
   ): Promise<Delivery>;
   download?(
     file: InboundFile,
@@ -164,7 +179,6 @@ function checkpoint(path: string, value: unknown) {
     }
   }
 }
-const warn = (message: string) => console.error(message);
 const pair = (b: Binding) => `${b.channel}:${b.account}:${b.sender}:${b.chat}`;
 const routeKey = (ws: Workspace, b: Binding) =>
   sha(`${ws.binding.workspace}:${b.identity}:${pair(b)}`);
@@ -334,6 +348,23 @@ export async function runGateway(
   const pendingPath = join(state, 'pending.json');
   const sessions = folder(join(state, 'chats'), true);
   const audit = new Audit(join(ws.system, 'audit'));
+  const debug = debugEnabled();
+  const run = debug ? randomUUID() : undefined;
+  const warn = (
+    message: string,
+    reason = 'gateway_warning',
+    channel?: Channel['name'],
+  ) => {
+    if (!debug) {
+      console.error(message);
+      return;
+    }
+    const fields = { identity: ws.identity, run, channel, reason };
+    console.error(
+      `${new Date(clock()).toISOString()} WARN gateway.warning ${JSON.stringify({ ...fields, message })}`,
+    );
+    audit.diagnostic('gateway.warning', fields);
+  };
   const lookup = (name: Channel['name'], account: string) =>
     channels.find((ch) => ch.name === name && ch.account === account);
   const bindings = (name: Channel['name']) => {
@@ -361,25 +392,52 @@ export async function runGateway(
     message?: string,
     authorizeAction?: () => void,
     file?: MarkdownFile,
+    trace?: DeliveryTrace,
   ): Promise<Delivery> {
+    const started = trace ? performance.now() : 0;
+    const denied = (cause: 'shutdown' | 'binding') => {
+      if (trace) {
+        trace.cause = cause;
+        trace.reason = cause === 'shutdown' ? 'aborted' : 'unauthorized';
+      }
+      return false;
+    };
     const check = () => {
-      if (stop.aborted || !authorize(b, route)) return false;
+      if (stop.aborted) return denied('shutdown');
+      if (!authorize(b, route)) return denied('binding');
       try {
         authorizeAction?.();
         return true;
       } catch (error) {
-        if (error instanceof Refusal) return false;
+        if (error instanceof Refusal) return denied('binding');
         throw error;
       }
     };
-    if (!check()) return 'failed';
+    const report = trace
+      ? (reason: 'aborted' | 'timeout' | 'transport', httpStatus?: number) => {
+          trace.cause ??=
+            reason === 'aborted' && stop.aborted ? 'shutdown' : 'transport';
+          trace.reason ??= reason;
+          trace.http_status = httpStatus;
+        }
+      : undefined;
+    if (!check()) {
+      if (trace) trace.duration_ms = Math.round(performance.now() - started);
+      return 'failed';
+    }
     try {
-      return file
-        ? ((await ch.sendFile?.(b.chat, file, check, message, stop)) ??
-            'failed')
-        : await ch.send(b.chat, text, check, message, stop);
+      if (trace) trace.attempt = 1;
+      const status = file
+        ? ((await ch.sendFile?.(b.chat, file, check, message, stop, report)) ??
+          'failed')
+        : await ch.send(b.chat, text, check, message, stop, report);
+      if (status !== 'delivered' && !trace?.reason) report?.('transport');
+      return status;
     } catch {
+      report?.(stop.aborted ? 'aborted' : 'transport');
       return 'uncertain';
+    } finally {
+      if (trace) trace.duration_ms = Math.round(performance.now() - started);
     }
   }
   const localClients = new Set<Socket>();
@@ -567,12 +625,38 @@ export async function runGateway(
     const ch = lookup(b.channel, b.account);
     const receiptPath = join(receipts, sha(p.event) + '.json');
     let submission: string | undefined;
+    let conversation: ReturnType<typeof liveRef> | undefined;
+    let turnEvidence:
+      | { input_entry?: number; answer_entry?: number; task?: string }
+      | undefined;
+    let modelEvidence: { provider: string; modelId: string } | undefined;
+    const evidence = () =>
+      debug
+        ? {
+            identity: ws.identity,
+            run,
+            conversation_id: conversation,
+            entry: turnEvidence?.answer_entry ?? turnEvidence?.input_entry,
+            input_entry: turnEvidence?.input_entry,
+            task: turnEvidence?.task,
+            provider: modelEvidence?.provider,
+            model: modelEvidence?.modelId,
+          }
+        : {};
     const record = (status: Delivery | 'queued') =>
       checkpoint(receiptPath, {
         event: p.event,
         route: p.route,
         status,
         submission,
+        ...(debug
+          ? {
+              entry: evidence().entry,
+              input_entry: evidence().input_entry,
+              conversation_id: conversation,
+              task: turnEvidence?.task,
+            }
+          : {}),
         at: new Date(clock()).toISOString(),
       });
     const previous = json(receiptPath);
@@ -591,15 +675,43 @@ export async function runGateway(
           typeof previous.submission === 'string'
             ? previous.submission
             : undefined;
+        if (debug) {
+          conversation =
+            typeof previous.conversation_id === 'number' &&
+            Number.isSafeInteger(previous.conversation_id)
+              ? (previous.conversation_id as NonNullable<typeof conversation>)
+              : undefined;
+          turnEvidence = {
+            answer_entry:
+              typeof previous.entry === 'number' &&
+              Number.isSafeInteger(previous.entry)
+                ? previous.entry
+                : undefined,
+            input_entry:
+              typeof previous.input_entry === 'number' &&
+              Number.isSafeInteger(previous.input_entry)
+                ? previous.input_entry
+                : undefined,
+            task:
+              typeof previous.task === 'string' &&
+              /^[0-9]{1,16}$/u.test(previous.task)
+                ? previous.task
+                : undefined,
+          };
+        }
         record('uncertain');
-        audit.record('channel.uncertain', { request: sha(p.event) });
+        audit.record('channel.uncertain', {
+          request: sha(p.event),
+          ...(debug
+            ? { ...evidence(), channel: b.channel, reason: 'interrupted' }
+            : {}),
+        });
       }
       checkpoint(pendingPath, null);
       return;
     }
     const sessionPath = join(sessions, p.route + '.json');
-    let conversation: ReturnType<typeof liveRef> | undefined;
-    async function fail(reason: string) {
+    async function fail(reason: string, code = 'refused') {
       if (conversation !== undefined) {
         const runtime = await openRuntime(store, undefined, clock);
         try {
@@ -611,7 +723,8 @@ export async function runGateway(
       audit.record('channel.refused', {
         request: sha(p.event),
         channel: b.channel,
-        reason,
+        ...evidence(),
+        reason: debug ? code : reason,
       });
       record('failed');
       checkpoint(pendingPath, null);
@@ -625,11 +738,11 @@ export async function runGateway(
       }
     } catch (error) {
       if (!(error instanceof Refusal)) throw error;
-      await fail('invalid gateway conversation');
+      await fail('invalid gateway conversation', 'bad_argument');
       return;
     }
     if (!ch || !authorize(b, p.route)) {
-      await fail('binding unavailable on replay');
+      await fail('binding unavailable on replay', 'unauthorized');
       return;
     }
     const guard = () => {
@@ -673,6 +786,8 @@ export async function runGateway(
       const access = {
         authorize: guard,
         destination: p.route,
+        surface: b.channel,
+        run,
         signal: stop,
         warn: (message: string) => guidanceWarnings.push(message),
         ...(ch?.sendFile
@@ -709,6 +824,9 @@ export async function runGateway(
                 }
                 receipt('queued');
                 boundary?.('file-queued');
+                const trace: DeliveryTrace | undefined = debug
+                  ? { attempt: 0 }
+                  : undefined;
                 const status = await send(
                   ch,
                   p.route,
@@ -717,11 +835,14 @@ export async function runGateway(
                   p.message,
                   resource,
                   file,
+                  trace,
                 );
                 receipt(status);
                 audit.record('channel.' + status, {
                   request: sha(event),
                   channel: b.channel,
+                  ...evidence(),
+                  ...trace,
                 });
                 return status;
               },
@@ -730,6 +851,7 @@ export async function runGateway(
       };
       const selected =
         !p.file && text === '/new' ? modelDefault() : (model ?? modelDefault());
+      if (debug) modelEvidence = selected;
       if (!session || (!p.file && text === '/new')) {
         const active = await openRuntime(
           store,
@@ -784,6 +906,12 @@ export async function runGateway(
           },
           conversation,
           true,
+          undefined,
+          debug
+            ? (result) => {
+                turnEvidence = result;
+              }
+            : undefined,
         );
       } catch (error) {
         if (!p.file || submission || !(error instanceof Refusal)) throw error;
@@ -812,7 +940,7 @@ export async function runGateway(
         if (!(error instanceof Refusal)) throw error;
         await turn?.close();
         turn = undefined;
-        await fail(error.message);
+        await fail(error.message, error.code);
         warn(
           'Gateway turn refused; inspect the local audit and gateway receipts',
         );
@@ -822,17 +950,25 @@ export async function runGateway(
       await typing;
       record('queued');
       boundary?.('queued');
+      const trace: DeliveryTrace | undefined = debug
+        ? { attempt: 0 }
+        : undefined;
       const status = await send(
         ch,
         p.route,
         b,
         answer.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu, ''),
         p.message,
+        undefined,
+        undefined,
+        trace,
       );
       record(status);
       audit.record('channel.' + status, {
         request: sha(p.event),
         channel: b.channel,
+        ...evidence(),
+        ...trace,
       });
       checkpoint(pendingPath, null);
       if (status === 'delivered')
@@ -897,6 +1033,7 @@ export async function runGateway(
       ws.authorize();
     },
     destination: localRoute(ws),
+    run,
     signal: stop,
   };
   const readSession = () => {
@@ -1005,7 +1142,12 @@ export async function runGateway(
         ),
       });
       if (kind === 'gateway-stop') {
-        console.error('HermitCrab gateway stopping');
+        if (debug) {
+          console.error(
+            `${new Date(clock()).toISOString()} INFO gateway.stopping ${JSON.stringify({ run, identity: ws.identity })}`,
+          );
+          audit.diagnostic('gateway.stopping', { run, identity: ws.identity });
+        } else console.error('HermitCrab gateway stopping');
         controller.abort();
       }
       return;
@@ -1544,7 +1686,7 @@ export async function runGateway(
           return value;
         },
         advance: (next) => checkpoint(offset, next),
-        warn,
+        warn: (message, reason) => warn(message, reason, ch.name),
         accept: (event) =>
           schedule(async () => {
             const ids = ch.name === 'telegram' ? numericId : pubkey;
@@ -1558,7 +1700,7 @@ export async function runGateway(
             ) {
               audit.record('channel.refused', {
                 channel: ch.name,
-                reason: 'invalid event',
+                reason: debug ? 'bad_argument' : 'invalid event',
               });
               return;
             }
@@ -1579,7 +1721,7 @@ export async function runGateway(
               audit.record('channel.refused', {
                 channel: ch.name,
                 request: sha(id),
-                reason: 'unbound sender or chat',
+                reason: debug ? 'unauthorized' : 'unbound sender or chat',
               });
               return;
             }
@@ -1619,7 +1761,10 @@ export async function runGateway(
         } catch (error) {
           // A refused background job leaves chat and reminders available.
           if (!(error instanceof BackgroundUnavailable)) throw error;
-          audit.record('background.failed', { identity: ws.identity });
+          audit.record('background.failed', {
+            identity: ws.identity,
+            ...(debug ? { run, reason: error.code } : {}),
+          });
           warn('Background work failed; chat and reminders remain available.');
         }
       });
@@ -1642,5 +1787,14 @@ export async function runGateway(
   } finally {
     local.close();
   }
-  if (fault) throw fault;
+  if (fault) {
+    if (debug) {
+      const fields = { identity: ws.identity, run, reason: 'gateway_failed' };
+      console.error(
+        `${new Date(clock()).toISOString()} ERROR gateway.error ${JSON.stringify(fields)}`,
+      );
+      audit.diagnostic('gateway.error', fields);
+    }
+    throw fault;
+  }
 }

@@ -10,7 +10,7 @@ import {
   type EntryId,
 } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import { Audit } from './audit.js';
+import { Audit, debugEnabled } from './audit.js';
 import { memoryCategory, type MemoryStore } from './memory/store.js';
 import { namedModel } from './models.js';
 import { Onboarding, type ProfileTarget } from './onboarding.js';
@@ -959,13 +959,23 @@ async function runBatch(
       return 'unanswered';
     }
     const onboarding = new Onboarding(ws, clock);
+    const debug = debugEnabled();
     for (const { profile, ...validated } of proposals) {
       authorize();
       const { category, source, body } = validated;
+      const origin = debug ? parseRef(source.slice(3)) : undefined;
       const evidence = {
         identity: ws.identity,
         kind,
         batch: sha(batch.key),
+        ...(debug
+          ? {
+              conversation_id: origin?.conversation,
+              entry: origin?.entry || undefined,
+              provider: batch.model.provider,
+              model: batch.model.modelId,
+            }
+          : {}),
         draft: sha(JSON.stringify(validated)),
       };
       audit.record('background.write_attempt', evidence);
