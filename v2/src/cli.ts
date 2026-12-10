@@ -16,25 +16,9 @@ import {
 import { initOnboarding, initProfiles, Onboarding } from './onboarding.js';
 import { allow } from './policy.js';
 import { Audit } from './audit.js';
-import { archive } from './archive.js';
-import {
-  channelReceipts,
-  gatewayConfig,
-  runGateway,
-  type Channel,
-} from './channel.js';
-import {
-  nostr,
-  nostrKey,
-  nostrKeyPath,
-  telegram,
-} from './channel-transport.js';
-import { tickBackground } from './background.js';
-import { approvalAction, approve, consume } from './approvals.js';
+import type { Channel } from './channel.js';
 import { categories } from './records.js';
 import { overview } from './overview.js';
-import { ingestPage } from './web.js';
-import { restoreBackup } from './backup.js';
 import {
   addItems,
   checklistView,
@@ -43,18 +27,10 @@ import {
   RecordStore,
   storeName,
 } from './stores.js';
-import { openRuntime } from './pi/runtime.js';
+import type { openRuntime } from './pi/runtime.js';
 import { configuredModel, identityModel, namedModel } from './models.js';
 import { human, operator } from './operator.js';
-import { setup } from './setup.js';
 import { FileCredentialStore } from './auth.js';
-import {
-  connectGateway,
-  connectLocal,
-  ensureGateway,
-  gatewayState,
-} from './local-client.js';
-import { interactiveChat, pipedChat } from './terminal.js';
 import {
   calendarWeekdays,
   Reminders,
@@ -64,7 +40,6 @@ import {
   type Clock,
   type TickBoundary,
 } from './reminders.js';
-import { liveRef, sessionView } from './pi/sessions.js';
 import {
   folder,
   lockWorkspace,
@@ -214,6 +189,7 @@ async function chat(
   ws: Workspace,
   options: { ref?: string; model?: string } = {},
 ) {
+  const { connectLocal, ensureGateway } = await import('./local-client.js');
   await ensureGateway(ws);
   const connection = await connectLocal(ws);
   try {
@@ -226,6 +202,9 @@ async function chat(
         refuse('gateway did not create a conversation');
       options = { ...options, ref: created.session };
     }
+    // ponytail: the TUI stack is the heaviest import in the CLI; only an
+    // interactive turn pays for it.
+    const { interactiveChat, pipedChat } = await import('./terminal.js');
     return process.stdin.isTTY
       ? await interactiveChat(connection, {
           ...options,
@@ -289,6 +268,7 @@ export function isReadOnly(command: string, args: string[]) {
 }
 
 async function stopGateway(ws: Workspace) {
+  const { connectGateway, gatewayState } = await import('./local-client.js');
   const connection = await connectGateway(ws);
   if (!connection) refuse('no local gateway is running');
   let state;
@@ -400,6 +380,7 @@ export async function main(
       const ws = new Workspace(resolved, slug);
       ws.authorize();
       allow(ws, 'admin');
+      const { connectGateway } = await import('./local-client.js');
       const connection = await connectGateway(ws);
       if (connection) {
         try {
@@ -441,6 +422,9 @@ export async function main(
           throw error;
         const ws = new Workspace(resolve(path), slug);
         allow(ws, 'admin');
+        const { connectGateway, gatewayState } = await import(
+          './local-client.js'
+        );
         const connection = await connectGateway(ws);
         if (!connection) throw error;
         try {
@@ -475,6 +459,7 @@ export async function main(
     let turnRuntime: Awaited<ReturnType<typeof openRuntime>> | undefined;
     try {
       if (command === 'backup' && args[0] === 'restore' && args.length === 2) {
+        const { restoreBackup } = await import('./backup.js');
         console.log(
           JSON.stringify(await restoreBackup(rootPath, args[1], slug)),
         );
@@ -560,6 +545,7 @@ export async function main(
       );
       if (command === 'setup' || command === 'settings') {
         if (command === 'settings' && args.length) refuse('usage: settings');
+        const { setup } = await import('./setup.js');
         const rendered = await setup(
           { ws, store, trail, clock, json },
           args.includes('--nostr'),
@@ -574,6 +560,10 @@ export async function main(
       if (command === 'gateway' && args[0] === 'start' && args.length === 1) {
         allow(ws, 'admin');
         configuredModel(ws);
+        const { connectLocal, ensureGateway, gatewayState } = await import(
+          './local-client.js'
+        );
+        const { gatewayConfig } = await import('./channel.js');
         await ensureGateway(ws);
         (await connectLocal(ws)).close();
         const account = gatewayConfig(ws, true).nostr?.pubkey;
@@ -586,6 +576,7 @@ export async function main(
         return 0;
       }
       if (command === 'gateway' && args[0] === 'status' && args.length === 1) {
+        const { gatewayState } = await import('./local-client.js');
         console.log(JSON.stringify(await gatewayState(ws)));
         return 0;
       }
@@ -594,6 +585,10 @@ export async function main(
         return 0;
       }
       if ((command === 'serve' || command === 'gateway') && !args.length) {
+        const { gatewayConfig, runGateway } = await import('./channel.js');
+        const { nostr, nostrKey, nostrKeyPath, telegram } = await import(
+          './channel-transport.js'
+        );
         const config = gatewayConfig(ws, true);
         const stop = new AbortController();
         const shutdown = () => {
@@ -655,11 +650,13 @@ export async function main(
         args.length === 1 &&
         args[0] === 'receipts'
       ) {
+        const { channelReceipts } = await import('./channel.js');
         console.log(JSON.stringify(channelReceipts(ws)));
         return 0;
       }
       if (command === 'channels' && args[0] === 'npub') {
         if (args.length !== 1) refuse('usage: channels npub');
+        const { gatewayConfig } = await import('./channel.js');
         const account = gatewayConfig(ws, true).nostr?.pubkey;
         if (!account) refuse('Nostr is not configured; run hc setup --nostr');
         const npub = npubEncode(account);
@@ -668,6 +665,7 @@ export async function main(
       }
       const idle = async () => {
         if (!stat(ws.database)) return;
+        const { openRuntime } = await import('./pi/runtime.js');
         const runtime = await openRuntime(store, undefined, clock);
         try {
           const view = await runtime.harness!.inspect(ctx);
@@ -743,6 +741,8 @@ export async function main(
             'usage: turn PROVIDER MODEL REQUEST_ID PROMPT | resume PROVIDER MODEL SUBMISSION_ID | session turn REF PROVIDER MODEL REQUEST_ID PROMPT | session resume REF PROVIDER MODEL SUBMISSION_ID',
           );
         }
+        const { liveRef } = await import('./pi/sessions.js');
+        const { openRuntime } = await import('./pi/runtime.js');
         const id = ref ? liveRef(ws, ref) : ROOT_CONVERSATION_ID;
         turnRuntime = await openRuntime(store, { provider, modelId }, clock);
         const turnResult = await turnRuntime.turn(
@@ -772,6 +772,8 @@ export async function main(
           if (!b) selected = configuredModel(ws);
           else selected = c ? { provider: b, modelId: c } : namedModel(ws, b);
         }
+        const { liveRef, sessionView } = await import('./pi/sessions.js');
+        const { openRuntime } = await import('./pi/runtime.js');
         const runtime = await openRuntime(store, selected, clock);
         try {
           if (a === 'reset') result = await runtime.reset(liveRef(ws, b));
@@ -793,6 +795,8 @@ export async function main(
         (args.length === 2 || (a === 'import' && args.length === 3)) &&
         b
       ) {
+        const { archive } = await import('./archive.js');
+        const { openRuntime } = await import('./pi/runtime.js');
         const runtime = await openRuntime(store, undefined, clock);
         try {
           result = await archive(store, runtime.harness, a, b, boundary, c);
@@ -802,6 +806,7 @@ export async function main(
       } else if (command === 'history' && args.length === 0) {
         if (!stat(ws.database)) result = [];
         else {
+          const { openRuntime } = await import('./pi/runtime.js');
           const runtime = await openRuntime(store, undefined, clock);
           try {
             const conv = await runtime.harness!.conversation(
@@ -864,6 +869,7 @@ export async function main(
         });
       } else if (command === 'ingest' && args.length === 1) {
         await idle();
+        const { ingestPage } = await import('./web.js');
         const row = { identity: ws.identity, command: 'ingest' };
         trail.record('owner.attempt', row);
         result = await ingestPage(ws, args[0]);
@@ -881,14 +887,17 @@ export async function main(
           result = overview(store, clock);
         } else result = store.recall(a, b ? memoryCategory(b) : undefined);
       } else if (command === 'approve' && args.length >= 2) {
+        const { approve, approvalAction } = await import('./approvals.js');
         result = approve(ws, trail, approvalAction(a), args.slice(1));
       } else if (command === 'purge' && args.length === 3) {
         await idle();
+        const { consume } = await import('./approvals.js');
         consume(ws, trail, 'purge', [a, b], c);
         result = (categories as readonly string[]).includes(a)
           ? store.purge(b, memoryCategory(a))
           : new RecordStore(ws, storeName(a)).purge(b);
       } else if (command === 'tick' && !args.length) {
+        const { tickBackground } = await import('./background.js');
         const reminders = await tickReminders(
           new Reminders(ws, clock),
           tickBoundary,
