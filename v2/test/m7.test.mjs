@@ -1103,22 +1103,19 @@ test('settled synthetic day journals and reflects once without forgotten evidenc
     backgroundCalls++;
     backgroundRequests.push(JSON.stringify(request));
     if (system.includes('Extract only durable')) {
-      if (request.messages.at(-1).role === 'tool') return sse('Done.');
       const input = JSON.parse(
         request.messages.find((m) => m.role === 'user').content,
       );
       const entry = input.entries.find((e) => e.text === preference).entry;
       return sse(
-        {
-          tool: 'memory_save',
-          args: {
+        JSON.stringify([
+          {
             category: 'facts',
             title: 'Agenda preference',
             body: preference,
             entry,
           },
-        },
-        'tool_calls',
+        ]),
       );
     }
     if (system.includes('Review one settled conversation'))
@@ -1207,34 +1204,27 @@ test('explicit first-save acknowledges a persisted contextual preference with a 
     'Please remember that I prefer my meeting agendas to start with Cedar Lantern.';
   const colleague =
     'My colleague Jules prefers Marble Kite for their own agendas.';
-  const prompt = own + ' ' + colleague;
+  const other = 'I prefer to circulate meeting agendas on Fridays.';
+  const prompt = [own, colleague, other].join(' ');
   let phase = 'save';
   let source;
   let recalled;
   mockModel(t, (request, system) => {
     const last = request.messages.at(-1);
-    if (
-      system.includes('Extract only durable') ||
-      (typeof last.content === 'string' &&
-        last.content.includes('Classify these historical entries'))
-    ) {
-      if (last.role === 'tool') return sse('Done.');
+    if (system.includes('Extract only durable')) {
       const { entries } = JSON.parse(last.content);
       const entry = entries.find(({ text }) => text === prompt)?.entry;
-      if (!entry) return sse('Nothing new to save.');
-      // Extraction can choose a different title for an already saved claim.
-      // It must still learn the other claim, rather than skip the whole input.
       return sse(
-        [own, colleague].map((body, i) => ({
-          tool: 'memory_save',
-          args: {
-            category: 'facts',
-            title: 'Extracted agenda ' + i,
-            body,
-            entry,
-          },
-        })),
-        'tool_calls',
+        JSON.stringify(
+          entry
+            ? [own, other].map((body, i) => ({
+                category: 'facts',
+                title: 'Extracted agenda ' + i,
+                body,
+                entry,
+              }))
+            : [],
+        ),
       );
     }
     if (system.includes('Review one settled conversation'))
@@ -1245,7 +1235,7 @@ test('explicit first-save acknowledges a persisted contextual preference with a 
         return sse('I cannot add a new preference to an existing profile.');
       if (last.role !== 'tool')
         return sse({ tool: 'remember', args: { sentence: own } }, 'tool_calls');
-      assert.match(system, /created, attached or unchanged/);
+      assert.match(system, /Keep successful memory saves silent/);
       assert.equal(JSON.parse(last.content).status, 'created');
       return sse(
         'Saved: your meeting agendas should start with Cedar Lantern.',
@@ -1420,7 +1410,7 @@ test('a contextual preference correction updates one record without re-extractin
   let guidance;
   let replacementDescription;
   mockModel(t, (request, system) => {
-    if (system.includes('Extract only durable')) return sse('Done.');
+    if (system.includes('Extract only durable')) return sse('[]');
     guidance ??= system;
     const last = request.messages.at(-1);
     if (last.role === 'user')
@@ -1478,7 +1468,6 @@ test('standing preferences survive maintenance and restart without stripping one
   writeFileSync(config, JSON.stringify(settings));
   const preference = 'For future comparisons, please use compact tables.';
   const temporary = 'For this answer only, say READY.';
-  let extractionCalls = 0;
   let freshPrompt;
   mockModel(t, (request, system) => {
     if (system.includes('Extract only durable')) {
@@ -1488,34 +1477,28 @@ test('standing preferences survive maintenance and restart without stripping one
       assert.match(input.task, /historical entries/);
       assert.match(system, /complete sentence or the entire entry/);
       const entry = (text) => input.entries.find((e) => e.text === text).entry;
-      extractionCalls++;
-      if (extractionCalls <= 2)
-        return sse(
+      return sse(
+        JSON.stringify([
           {
-            tool: 'memory_save',
-            args: {
-              category: 'decisions',
-              title: 'Transient reply',
-              body: extractionCalls === 1 ? 'READY' : 'say READY.',
-              entry: entry(temporary),
-            },
+            category: 'decisions',
+            title: 'Transient reply',
+            body: 'READY',
+            entry: entry(temporary),
           },
-          'tool_calls',
-        );
-      if (extractionCalls === 3)
-        return sse(
           {
-            tool: 'memory_save',
-            args: {
-              category: 'facts',
-              title: 'Comparison format',
-              body: preference,
-              entry: entry(preference),
-            },
+            category: 'decisions',
+            title: 'Transient reply',
+            body: 'say READY.',
+            entry: entry(temporary),
           },
-          'tool_calls',
-        );
-      return sse('Done.');
+          {
+            category: 'facts',
+            title: 'Comparison format',
+            body: preference,
+            entry: entry(preference),
+          },
+        ]),
+      );
     }
     if (system.includes('Review one settled conversation'))
       return sse('{"lesson":null,"facts":[]}');
@@ -2019,7 +2002,7 @@ test('ordinary profile correction, forgetting and restoration keep recall and Ma
         JSON.stringify(request.messages),
         /Actually, use numbered agenda bullets from now on\.|Restore the agenda preference I asked you to forget\./,
       );
-      return sse('Done.');
+      return sse('[]');
     }
     if (system.includes('Review one settled conversation'))
       return sse('{"lesson":null,"facts":[]}');

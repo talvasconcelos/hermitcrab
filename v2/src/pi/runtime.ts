@@ -109,6 +109,7 @@ import { fetchPage, ingestPage, searchWeb, untrusted, webUrl } from '../web.js';
 import { instructions } from './guidance.js';
 import {
   directUserText,
+  durableClaimExclusions,
   resolvedSentence,
   sourceSentence,
   sourceSentences,
@@ -1148,8 +1149,7 @@ export async function openRuntime(
       tools.push(
         defineTool({
           name: 'remember',
-          description:
-            "Save one durable detail about the user from their own words: a routine, commitment, standing preference, or goal that will matter in a later conversation. Pass one complete sentence copied from the current user message. The host stores that exact sentence with provenance; a near-copy is resolved to the original. Do not use it for questions, one-off instructions, quotations, another person's details, or sensitive information.",
+          description: `Save one durable detail about the user from their own words: a routine, commitment, standing preference, or goal that will matter in a later conversation. Pass one complete sentence copied from the current user message. The host stores that exact sentence with provenance; a near-copy is resolved to the original. ${durableClaimExclusions}`,
           parameters: obj({
             sentence: str({
               description:
