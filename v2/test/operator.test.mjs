@@ -17,6 +17,7 @@ import { test } from 'node:test';
 import { decode } from 'nostr-tools/nip19';
 import { operator } from '../dist/operator.js';
 import { lockWorkspace, Workspace } from '../dist/workspace.js';
+import { cliRun } from './helpers.mjs';
 
 const source = fileURLToPath(new URL('./fixture', import.meta.url));
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
@@ -29,24 +30,7 @@ function fixture(t) {
   cpSync(source, root, { recursive: true });
   return root;
 }
-const run = (root, args, options = {}) =>
-  spawnSync(
-    process.execPath,
-    [
-      '--disable-warning=ExperimentalWarning',
-      cli,
-      '--workspace',
-      root,
-      '--identity',
-      options.identity ?? 'alpha',
-      ...args,
-    ],
-    {
-      encoding: 'utf8',
-      timeout: 20_000,
-      env: { ...env, ...options.env },
-    },
-  );
+const run = cliRun({ cli, env });
 const ok = (root, args, options) => {
   const result = run(root, args, options);
   assert.equal(result.status, 0, result.stderr);

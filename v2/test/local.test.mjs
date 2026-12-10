@@ -31,10 +31,12 @@ import { unwrapEvent, wrapEvent } from 'nostr-tools/nip17';
 import { npubEncode } from 'nostr-tools/nip19';
 import { isReadOnly } from '../dist/cli.js';
 import { localSocket, runGateway } from '../dist/channel.js';
+import { relayURL } from '../dist/channel-transport.js';
 import { connectLocal } from '../dist/local-client.js';
 import { MemoryStore } from '../dist/memory/store.js';
 import { openRuntime, prefixFor } from '../dist/pi/runtime.js';
 import { scopeOf } from '../dist/pi/sessions.js';
+import { defaultNostrRelays } from '../dist/setup.js';
 import { lockWorkspace, sha, Workspace } from '../dist/workspace.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
@@ -88,6 +90,15 @@ const run = (root, args, options = {}) =>
     },
   );
 
+const stopGateway = async (root, running) => {
+  const exited =
+    running.child.exitCode === null && running.child.signalCode === null
+      ? once(running.child, 'exit')
+      : undefined;
+  assert.equal(run(root, ['gateway', 'stop']).status, 0);
+  await exited;
+};
+
 async function gateway(t, root, gatewayEnv = {}) {
   const child = spawn(
     process.execPath,
@@ -106,8 +117,12 @@ async function gateway(t, root, gatewayEnv = {}) {
   child.stderr.on('data', (chunk) => (stderr += chunk));
   t.after(async () => {
     if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = once(child, 'exit');
     child.kill('SIGTERM');
-    await new Promise((resolve) => child.once('exit', resolve));
+    await Promise.race([
+      exited,
+      sleep(5_000).then(() => child.kill('SIGKILL')),
+    ]);
   });
   const socket = localSocket({
     state: join(root, 'system', 'hermitcrab-v2', 'alpha'),
@@ -296,7 +311,17 @@ test('a bare hc sets up a fresh home and reaches the first reply in one command'
   const url = `http://127.0.0.1:${server.address().port}/v1`;
   const child = spawn(
     'python3',
-    [pty, process.execPath, cli, root, 'alpha', 'bare', url, 'Help me start.'],
+    [
+      pty,
+      '--bare',
+      process.execPath,
+      cli,
+      root,
+      'alpha',
+      '-',
+      url,
+      'Help me start.',
+    ],
     { env: { ...env, HOME: home }, signal: AbortSignal.timeout(60_000) },
   );
   let output = '';
@@ -535,10 +560,7 @@ test('Nostr setup combines Faro defaults with the user relay without changing bi
   const config = JSON.parse(readFileSync(join(root, 'gateway.json'), 'utf8'));
   assert.deepEqual(config.nostr.relays, [
     'wss://personal.invalid/',
-    'wss://relay.damus.io/',
-    'wss://nos.lol/',
-    'wss://relay.primal.net/',
-    'wss://relay.nostr.com/',
+    ...defaultNostrRelays.map(relayURL),
   ]);
   assert.deepEqual(config.bindings, [
     {
@@ -840,9 +862,20 @@ test('local gateway owns writes while inspection stays available', async (t) => 
   const left = run(root, ['whats-left', '--json']);
   assert.equal(left.status, 0, left.stderr);
   assert.equal(typeof JSON.parse(left.stdout), 'object');
-  const forget = run(root, ['forget', fact.id]);
-  assert.equal(forget.status, 1);
-  assert.match(forget.stderr, /workspace already has a writer/);
+  const forget = run(root, ['forget', fact.id, '--json']);
+  assert.equal(forget.status, 0, forget.stderr);
+  assert.equal(JSON.parse(forget.stdout).status, 'forgotten');
+  assert.deepEqual(
+    JSON.parse(run(root, ['recall', 'Saffron', '--json']).stdout),
+    [],
+  );
+  const restore = run(root, ['restore', fact.id, '--json']);
+  assert.equal(restore.status, 0, restore.stderr);
+  assert.equal(JSON.parse(restore.stdout).status, 'restored');
+  assert.equal(
+    JSON.parse(run(root, ['show', fact.id, '--json']).stdout).revision,
+    fact.revision,
+  );
   const tick = run(root, ['tick']);
   assert.equal(tick.status, 1);
   assert.match(tick.stderr, /workspace already has a writer/);
@@ -850,9 +883,7 @@ test('local gateway owns writes while inspection stays available', async (t) => 
   assert.equal(login.status, 1);
   assert.doesNotMatch(login.stderr, /workspace already has a writer/);
 
-  const stop = run(root, ['gateway', 'stop']);
-  assert.equal(stop.status, 0, stop.stderr);
-  await new Promise((resolve) => running.child.once('exit', resolve));
+  await stopGateway(root, running);
   assert.equal(existsSync(running.socket), false);
 });
 
@@ -917,7 +948,16 @@ createServer(s => { s.on('error', () => {}); s.on('data', () => {
     { env, stdio: ['ignore', 'pipe', 'pipe'] },
   );
   t.after(() => foreign.kill('SIGKILL'));
-  await once(foreign.stdout, 'data');
+  let foreignStderr = '';
+  foreign.stderr.setEncoding('utf8').on('data', (chunk) => {
+    foreignStderr += chunk;
+  });
+  await Promise.race([
+    once(foreign.stdout, 'data'),
+    sleep(5_000).then(() =>
+      assert.fail(`foreign listener did not start: ${foreignStderr}`),
+    ),
+  ]);
   for (const [value, message] of [
     ['unrelated', /invalid local gateway status/],
     ['foreign-identity', /invalid local gateway status/],
@@ -1134,6 +1174,73 @@ test('a cut-off local answer is reported as incomplete once and keeps its tool e
     sessions(root).map((row) => row.entries),
     [3],
   );
+});
+
+test('gateway startup resumes its accepted local submission in place', async (t) => {
+  const root = workspace(t);
+  const ws = new Workspace(root, 'alpha');
+  const model = { provider: 'scripted', modelId: 'fixture' };
+  const requestId = 'c0d00000-0000-4000-8000-000000000001';
+  const content = 'An accepted message before restart.';
+  const storage = await openNodeSqliteStorage(ws.database, {
+    prefix: prefixFor(ws.identity),
+  });
+  const harness = await Harness.open(
+    storage,
+    { models: createModels(), registry: createRegistry() },
+    ctx,
+  );
+  let conversation;
+  let admitted;
+  try {
+    conversation = await harness.createConversation(
+      { ownership: { kind: 'ownerless' }, agent: { model, maxTurns: 6 } },
+      ctx,
+    );
+    admitted = await conversation.submit(
+      { type: 'input', requestId, content },
+      ctx,
+    );
+  } finally {
+    await harness.close(ctx);
+    await storage.close(ctx);
+  }
+  const ref = scopeOf(ws) + conversation.id;
+  const stop = new AbortController();
+  const running = runGateway(
+    new MemoryStore(ws),
+    [],
+    Date.now,
+    () => model,
+    stop.signal,
+  );
+  void running.catch(() => {});
+  try {
+    for (let i = 0; i < 100 && !existsSync(localSocket(ws)); i++)
+      await sleep(20);
+    const connection = await connectLocal(ws);
+    try {
+      const result = await connection.command('transcript', [ref]);
+      assert.deepEqual(
+        result.value.entries.map(({ text }) => text),
+        [content, 'No fixture action requested.'],
+      );
+      const reader = await openRuntime(new MemoryStore(ws));
+      try {
+        const handle = await reader.harness.submission(admitted.id, ctx);
+        const settled = await handle.status(ctx);
+        assert.equal(settled.status, 'done');
+        assert.equal(settled.answer, result.value.entries.at(-1).id);
+      } finally {
+        await reader.close();
+      }
+    } finally {
+      connection.close();
+    }
+  } finally {
+    stop.abort();
+    await running;
+  }
 });
 
 test('a resumed turn reports the same cut-off answer', async (t) => {
@@ -1581,7 +1688,8 @@ test('a model failure has a private bounded submission report after gateway rest
           apiKey: marker,
           baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
           models: [
-            { id: 'failure-fixture', contextWindow: 8192, maxTokens: 1024 },
+            // A realistic window: at 8192 the growing prompt compacts mid-test.
+            { id: 'failure-fixture', contextWindow: 32768, maxTokens: 1024 },
           ],
         },
       },
@@ -1940,7 +2048,7 @@ test('a due local reminder is delivered to the connected terminal', async (t) =>
     '11111111-1111-4111-8111-111111111111',
     prompt,
   );
-  assert.equal(typeof reply.text, 'string');
+  assert.ok(reply.text.trim().length > 0, 'turn returned no text');
   const deadline = Date.now() + 15_000;
   while (!reminder && Date.now() < deadline) await sleep(100);
   assert.ok(reminder, 'no local reminder delivered');
@@ -1975,11 +2083,10 @@ test('a due reminder is durable while no terminal is connected', async (t) => {
     }),
   );
   first.close();
-  run(root, ['gateway', 'stop']);
-  await new Promise((resolve) => running.child.once('exit', resolve));
+  await stopGateway(root, running);
+  // The spawned gateway has no injected clock; wait past the due time.
   await sleep(3600);
   running = await gateway(t, root);
-  await sleep(1500);
   const second = await connectLocal(ws);
   t.after(() => second.close());
   let reminder;
@@ -2017,8 +2124,7 @@ test('offline reminders survive readiness and unacknowledged disconnects until r
     );
   }
   scheduling.close();
-  assert.equal(run(root, ['gateway', 'stop']).status, 0);
-  await once(running.child, 'exit');
+  await stopGateway(root, running);
   await sleep(3200);
   running = await gateway(t, root);
   let queued = '';
@@ -2043,8 +2149,7 @@ test('offline reminders survive readiness and unacknowledged disconnects until r
     });
   });
   assert.equal(unacknowledged.title, 'OFFLINE_ONE');
-  assert.equal(run(root, ['gateway', 'stop']).status, 0);
-  await once(running.child, 'exit');
+  await stopGateway(root, running);
   running = await gateway(t, root);
   assert.equal(run(root, ['gateway', 'start']).status, 0);
 
@@ -2060,8 +2165,7 @@ test('offline reminders survive readiness and unacknowledged disconnects until r
   assert.match(plain, /OFFLINE_TWO/);
   assert.match(plain, /Second pending reminder/);
 
-  assert.equal(run(root, ['gateway', 'stop']).status, 0);
-  await once(running.child, 'exit');
+  await stopGateway(root, running);
   await gateway(t, root);
   const last = await connectLocal(ws);
   t.after(() => last.close());

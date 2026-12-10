@@ -446,6 +446,45 @@ export async function searchTranscript(
     }));
 }
 
+export async function readTranscriptEntry(
+  ws: Workspace,
+  harness: Harness,
+  ref: string,
+  offset: number,
+  before: number,
+  allows: (text: string, source: string) => boolean,
+) {
+  const target = parseRef(ref);
+  if (target.entry === undefined || !Number.isSafeInteger(offset) || offset < 0)
+    refuse(
+      'provide a transcript entry reference and a valid offset',
+      'bad_argument',
+    );
+  const view = await sessionView(ws, harness, 'show', ref);
+  if (
+    !('text' in view) ||
+    view.kind === 'reset' ||
+    (view.live && view.id >= before) ||
+    !allows(view.text, `pi:${ref}`)
+  )
+    refuse('session entry unavailable', 'not_approved');
+  if (
+    offset > view.text.length ||
+    /^[\udc00-\udfff]/u.test(view.text[offset] ?? '')
+  )
+    refuse('invalid transcript offset', 'bad_argument');
+  const text = view.text
+    .slice(offset, offset + 8_000)
+    .replace(/[\ud800-\udbff]$/u, '');
+  const end = offset + text.length;
+  return {
+    ref,
+    role: view.kind,
+    text,
+    next_offset: end < view.text.length ? end : null,
+  };
+}
+
 // Resolve one admitted record source through the owner session resolver. The
 // reference comes from visible record provenance, never from tool arguments, and
 // every unreadable or out-of-scope source reports unresolved instead of content.

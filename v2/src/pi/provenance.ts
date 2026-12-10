@@ -26,6 +26,13 @@ export function userRequest(message: string, request: unknown) {
   return direct && !quoted && request === direct ? direct : undefined;
 }
 
+const searchWords = new Intl.Segmenter('und', { granularity: 'word' });
+export function searchTerms(text: string) {
+  return [...searchWords.segment(text.toLowerCase())]
+    .filter(({ isWordLike }) => isWordLike)
+    .map(({ segment }) => segment);
+}
+
 const sentences = new Intl.Segmenter('und', { granularity: 'sentence' });
 
 export function sourceSentences(source: string) {
@@ -71,3 +78,20 @@ export function sourceSentence(source: string, evidence: string) {
       ))
   );
 }
+
+export function reminderOnlyRequest(text: string) {
+  const [sentence, ...rest] = sourceSentences(text);
+  return Boolean(
+    sentence &&
+    !rest.length &&
+    /^(?:(?:please|por favor)[, ]+)?(?:remind me\b|set (?:me )?a reminder\b|(?:lembra|lembre)-me\b|(?:cria|crie) (?:um )?lembrete\b)/iu.test(
+      sentence,
+    ) &&
+    !/[;]|\b(?:and (?:also )?(?:add|create|save)|e (?:também )?(?:adiciona|cria|guarda))\b/iu.test(
+      sentence,
+    ),
+  );
+}
+
+export const durableClaimExclusions =
+  "Exclude questions, one-off instructions, quotations, another person's details, and sensitive information. A sentence that cancels, withdraws, or apologizes for a previous statement is not a durable claim.";

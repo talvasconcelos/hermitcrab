@@ -1,7 +1,10 @@
 """Drive the interactive chat under a real pseudo-terminal.
 
 Usage: python3 pty.py NODE CLI WORKSPACE IDENTITY PASTE [cancel]
-Prints the captured terminal output.
+       python3 pty.py --bare NODE CLI WORKSPACE IDENTITY - URL MESSAGE
+Prints the captured terminal output. `--bare` walks the first-run setup wizard
+instead of `chat`; the PASTE slot always holds the message payload and is
+ignored in bare mode, which supplies its own URL and first message.
 """
 import os
 import pty
@@ -13,8 +16,9 @@ import time
 
 
 def main() -> int:
-    node, cli, workspace, identity, paste = sys.argv[1:6]
-    bare = sys.argv[5] == 'bare'
+    bare = '--bare' in sys.argv[1:]
+    args = [value for value in sys.argv[1:] if value != '--bare']
+    node, cli, workspace, identity, paste, *rest = args
     pid, fd = pty.fork()
     if pid == 0:
         termios.tcsetwinsize(0, (24, 80))
@@ -37,7 +41,7 @@ def main() -> int:
 
     if bare:
         # A fresh home: answer setup, then the same command talks.
-        url, message = sys.argv[6], sys.argv[7]
+        url, message = rest[0], rest[1]
         os.write(fd, b"1\r")
         wait_for("Local server address")
         os.write(fd, url.encode() + b"\r")

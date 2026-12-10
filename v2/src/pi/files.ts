@@ -75,6 +75,26 @@ const missing = (error: unknown) =>
 const hidden = (segment: string) => segment.startsWith('.');
 const bubblewrap = '/usr/bin/bwrap';
 const prlimit = '/usr/bin/prlimit';
+// Members the pinned read/write/edit tools call (read → openBinaryReader; write
+// → writeFile; edit → fileInfo/readTextFile/writeFile). Typing the sandbox env
+// as exactly this subset keeps every one of those signatures checked upstream.
+type ScopedFileEnv = Pick<
+  ExecutionEnv,
+  | 'id'
+  | 'cwd'
+  | 'absolutePath'
+  | 'canonicalPath'
+  | 'exists'
+  | 'openBinaryReader'
+  | 'fileInfo'
+  | 'readTextFile'
+  | 'writeFile'
+>;
+// The sandboxed bash tool calls only exec.
+type SandboxShellEnv = Pick<ExecutionEnv, 'cwd' | 'exec'>;
+// The one place the sandbox subset is widened to the tools' full ExecutionEnv.
+const toolEnv = (env: ScopedFileEnv | SandboxShellEnv) =>
+  env as unknown as ExecutionEnv;
 
 export function workspaceFileTools(
   ws: Workspace,
@@ -253,13 +273,9 @@ export function workspaceFileTools(
             !preimage,
           );
         },
-      } satisfies Partial<ExecutionEnv>;
+      } satisfies ScopedFileEnv;
       // Only these file primitives are visible to the pinned tools, with no shell or general filesystem fallback.
-      return tool.execute(
-        args,
-        { ...api, env: env as unknown as ExecutionEnv },
-        context,
-      );
+      return tool.execute(args, { ...api, env: toolEnv(env) }, context);
     },
   });
   const list = defineTool({
@@ -365,7 +381,9 @@ export function workspaceFileTools(
         const inputRoot = join(stage, 'inputs');
         const output = join(stage, 'result');
         mkdirSync(inputRoot, { mode: 0o700 });
-        for (const name of new Set(inputs)) {
+        for (const name of new Set(
+          inputs.map((value) => scope(value).parts.join(sep)),
+        )) {
           check();
           const snapshot = await file(name, (path) =>
             boundedBytes(path, editableBytes),
@@ -458,11 +476,11 @@ export function workspaceFileTools(
               },
               callContext,
             ),
-        } satisfies Partial<ExecutionEnv>;
+        } satisfies SandboxShellEnv;
         check();
         const result = await bash.execute(
           { command },
-          { ...api, env: env as ExecutionEnv },
+          { ...api, env: toolEnv(env) },
           context,
         );
         if (result.isError || !effect) return result;

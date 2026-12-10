@@ -1,5 +1,5 @@
 import { sessionReviewTitle, type MemoryStore } from './memory/store.js';
-import { checklistView, RecordStore } from './stores.js';
+import { RecordStore } from './stores.js';
 import { Reminders, type Clock } from './reminders.js';
 import { Refusal } from './workspace.js';
 
@@ -16,21 +16,7 @@ export function overview(store: MemoryStore, clock: Clock) {
     .memoryList('tasks')
     .filter(outstanding(['open', 'in_progress']));
   const goals = store.memoryList('goals').filter(outstanding(['active']));
-  const lists = new RecordStore(store.ws, 'lists').list().flatMap((row) => {
-    if (!('remainingCount' in row) || !row.remainingCount) return [];
-    const record = new RecordStore(store.ws, 'lists').checklistRecord(row.id);
-    if (!record) return [];
-    const view = checklistView(record.body);
-    return [
-      {
-        id: row.id,
-        title: row.title,
-        remaining: view.remainingCount,
-        completed: view.completedCount,
-        items: view.items.filter((item) => !item.done).slice(0, 10),
-      },
-    ];
-  });
+  const lists = new RecordStore(store.ws, 'lists').checklists();
   const projects = new RecordStore(store.ws, 'projects')
     .followUps()
     .flatMap((row) => {
@@ -221,7 +207,6 @@ export function promptContext(
     if (kept.length)
       sections.push(
         'Relevant memory records (saved by the user):\n' +
-          'If a record informs the answer, add a short "Memory used" note with its title or description and exact ID.\n' +
           kept
             .map((row) => {
               const title = line(row.title, 120);

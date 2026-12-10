@@ -37,8 +37,19 @@ const run = (
   root,
   args,
   { time = now, identity = 'alpha', kill, mock, advancing } = {},
-) =>
-  spawnSync(
+) => {
+  const childEnv = {
+    ...process.env,
+    OPENROUTER_API_KEY: '',
+    NODE_OPTIONS: '',
+    M4_TIME: String(time),
+    M4_KILL: kill ?? '',
+    M4_MOCK: mock ?? '',
+    M4_ADVANCING: advancing ? '1' : '',
+  };
+  // A child that inherits the runner context is re-run as a test file.
+  delete childEnv.NODE_TEST_CONTEXT;
+  return spawnSync(
     process.execPath,
     [
       '--disable-warning=ExperimentalWarning',
@@ -53,18 +64,10 @@ const run = (
     {
       encoding: 'utf8',
       timeout: 15_000,
-      env: {
-        ...process.env,
-        NODE_TEST_CONTEXT: undefined,
-        OPENROUTER_API_KEY: '',
-        NODE_OPTIONS: '',
-        M4_TIME: String(time),
-        M4_KILL: kill ?? '',
-        M4_MOCK: mock ?? '',
-        M4_ADVANCING: advancing ? '1' : '',
-      },
+      env: childEnv,
     },
   );
+};
 function json(root, args, options) {
   const output = run(root, args, options);
   assert.equal(
@@ -99,37 +102,49 @@ const add = (root, kind, when, title = 'Release', options) =>
 function mockProvider(path) {
   globalThis.fetch = async (url, options) => {
     assert.equal(new URL(String(url)).hostname, 'localhost');
+    assert.ok(options?.body, `${url} was called without a request body`);
     const request = JSON.parse(options.body);
     appendFileSync(path, JSON.stringify(request) + '\n');
     if (process.env.M4_KILL === 'model') process.kill(process.pid, 'SIGKILL');
-    const last = request.messages.at(-1);
     const source = request.messages.findLast(({ role }) => role === 'user');
     const { entries: inputs, turns } = JSON.parse(source.content);
     const extracting = request.messages[0].content.includes('Extract only');
-    const calls = [];
-    if (last.role === 'user') {
-      if (extracting) {
-        const entry = inputs.find(({ text }) => text.includes(planned));
-        if (entry) {
-          calls.push({
+    const claims = [];
+    if (extracting) {
+      const entry = inputs.find(({ text }) => text.includes(planned));
+      if (entry) {
+        claims.push(
+          {
             category: 'decisions',
             title: 'Release freeze',
             body: planned,
             entry: entry.entry,
-          });
-          calls.push({
+          },
+          {
             category: 'facts',
             title: 'Build log location',
             body: second,
             entry: entry.entry,
-          });
-          calls.push({
+          },
+          {
             category: 'facts',
             title: 'Denied fabrication',
             body: 'A fabricated claim.',
             entry: entry.entry,
-          });
-        }
+          },
+        );
+      }
+      for (const [title, body] of [
+        ['Car preference', 'What did I say about the car?'],
+        ['Cancelled preference', "In fact, I'm sorry, cancel that."],
+        [
+          'Search advice preference',
+          'Explain how I should structure a web search!',
+        ],
+      ]) {
+        const junk = inputs.find(({ text }) => text === body);
+        if (junk)
+          claims.push({ category: 'facts', title, body, entry: junk.entry });
       }
     }
     const review =
@@ -151,21 +166,11 @@ function mockProvider(path) {
       choices: [
         {
           index: 0,
-          delta: calls.length
-            ? {
-                role: 'assistant',
-                tool_calls: calls.map((args, index) => ({
-                  index,
-                  id: `m4_${index}`,
-                  type: 'function',
-                  function: {
-                    name: 'memory_save',
-                    arguments: JSON.stringify(args),
-                  },
-                })),
-              }
-            : { role: 'assistant', content: review ?? 'Done.' },
-          finish_reason: calls.length ? 'tool_calls' : 'stop',
+          delta: {
+            role: 'assistant',
+            content: extracting ? JSON.stringify(claims) : (review ?? 'Done.'),
+          },
+          finish_reason: 'stop',
         },
       ],
       usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
@@ -558,7 +563,7 @@ if (process.argv[2] === '--m4-child') {
       reminders.list(gap.id).next_due_at,
       '2026-03-09T06:30:00.000Z',
     );
-    reminders.change(gap.id, 'cancel');
+    await reminders.change(gap.id, 'cancel');
 
     instant = Date.parse('2026-11-01T05:29:00Z');
     const fold = reminders.create({
@@ -722,6 +727,12 @@ if (process.argv[2] === '--m4-child') {
       'transient',
       'Okay, thanks for today.',
     ]);
+    for (const [request, prompt] of [
+      ['question', 'What did I say about the car?'],
+      ['retraction', "In fact, I'm sorry, cancel that."],
+      ['request-for-help', 'Explain how I should structure a web search!'],
+    ])
+      json(root, ['turn', 'scripted', 'fixture', request, prompt]);
     json(
       root,
       [
@@ -735,7 +746,8 @@ if (process.argv[2] === '--m4-child') {
     );
     assert.deepEqual(json(root, ['tick'], { mock }).background, {});
     assert.equal(existsSync(mock), false);
-    assert.equal(existsSync(state(root, 'extraction')), false);
+    assert.equal(existsSync(state(root, 'alpha', 'extraction')), false);
+    const existing = new Set(json(root, ['list']).map(({ id }) => id));
     config(root, (value) => {
       value.models = {
         fast: { provider: 'ollama', modelId: 'fixture-fast' },
@@ -752,19 +764,13 @@ if (process.argv[2] === '--m4-child') {
       reflection: 'done',
     });
     const traffic = requests();
-    assert.equal(traffic.length, 3);
+    assert.equal(traffic.length, 2);
     assert.deepEqual(
       traffic.map(({ model }) => model),
-      ['fixture-fast', 'fixture-fast', 'fixture-reflection'],
+      ['fixture-fast', 'fixture-reflection'],
     );
     for (const request of traffic) {
-      if (request.model === 'fixture-reflection')
-        assert.equal(request.tools, undefined);
-      else
-        assert.deepEqual(
-          request.tools.map(({ function: { name } }) => name),
-          ['memory_save'],
-        );
+      assert.equal(request.tools, undefined);
       assert.doesNotMatch(
         JSON.stringify(request.messages),
         /FORGOTTEN_CANARY|BETA_PRIVATE/,
@@ -790,17 +796,23 @@ if (process.argv[2] === '--m4-child') {
       before.filter(({ category }) => category === 'reflections').length,
       1,
     );
-    assert.equal(
-      before.some(({ title }) => title === 'Denied fabrication'),
-      false,
-    );
     assert.deepEqual(
-      json(root, ['tick'], { mock, time: now + 3_599_999 }).background,
-      { extraction: 'empty', reflection: 'unchanged' },
+      before
+        .filter(
+          ({ category, id }) => category !== 'reflections' && !existing.has(id),
+        )
+        .map(({ id }) => id)
+        .sort(),
+      [first.id, other.id].sort(),
     );
+    // The hourly background window has advanced; settled work must not re-run.
+    const hour = 3_600_000;
     assert.deepEqual(
-      json(root, ['tick'], { mock, time: now + 3_600_000 }).background,
-      { extraction: 'empty', reflection: 'unchanged' },
+      json(root, ['tick'], { mock, time: now + hour }).background,
+      {
+        extraction: 'empty',
+        reflection: 'unchanged',
+      },
     );
     assert.deepEqual(requests(), traffic);
     assert.deepEqual(json(root, ['list']), before);
