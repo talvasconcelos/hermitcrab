@@ -174,9 +174,17 @@ export function createBackup(ws: Workspace, input: string) {
     refuse('backup destination must be empty');
   const checksum = treeDigest(ws.root);
   mkdirSync(destination, { recursive: true, mode: 0o700 });
-  copyDirectoryContents(ws.root, destination);
-  if (treeDigest(destination) !== checksum)
-    refuse('backup copy digest mismatch');
+  try {
+    copyDirectoryContents(ws.root, destination);
+    if (treeDigest(destination) !== checksum)
+      refuse('backup copy digest mismatch');
+  } catch (error) {
+    // A failed copy must stay retryable: the next attempt requires an empty
+    // destination, so remove whatever this one wrote.
+    for (const name of readdirSync(destination))
+      rmSync(join(destination, name), { recursive: true, force: true });
+    throw error;
+  }
   publish(join(destination, manifest), manifestFor(ws, checksum));
   return created(ws, destination, checksum, false);
 }

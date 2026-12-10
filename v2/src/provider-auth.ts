@@ -21,7 +21,15 @@ function deviceId(ws: Workspace) {
   if (existing && /^[a-f0-9-]{36}$/u.test(existing)) return existing;
   if (stat(path)) refuse('invalid device id');
   const id = randomUUID();
-  publish(path, id + '\n', true);
+  try {
+    publish(path, id + '\n', true);
+  } catch {
+    // Another process won the first-login race; reuse its id.
+    const winner = boundedBytes(path, 64)?.toString().trim();
+    if (!winner || !/^[a-f0-9-]{36}$/u.test(winner))
+      refuse('invalid device id');
+    return winner;
+  }
   return id;
 }
 
@@ -83,7 +91,11 @@ export function interaction(output: Writable = process.stdout) {
           );
           if (!answer) return options[0]?.id ?? '';
           const index = Number(answer);
-          return options[index - 1]?.id ?? options[0]?.id ?? '';
+          if (!Number.isInteger(index) || index < 1 || index > options.length)
+            refuse(
+              `invalid selection; expected a number between 1 and ${options.length}`,
+            );
+          return options[index - 1]!.id;
         }
         return ask(prompt.message);
       },
@@ -128,13 +140,42 @@ export async function loginProvider(
     refuse('local providers need no login; edit workspace models.json');
   const provider = models.getProvider(id);
   if (!provider) refuse('unknown provider; run provider list');
-  if (!process.stdin.isTTY)
-    refuse('provider login requires an interactive terminal');
   const oauth = provider.auth.oauth;
   const kind = type ?? (oauth ? 'oauth' : 'api_key');
   if (kind === 'oauth' && !oauth)
     refuse(`${provider.name} does not support OAuth; use --api-key`);
-  const session = interaction();
+  const env = `HERMITCRAB_${provider.id.toUpperCase().replace(/[^A-Z0-9]/gu, '_')}_API_KEY`;
+  const missingKey = `Use --api-key with ${env} or pipe one API key line on stdin.`;
+  if (!process.stdin.isTTY && type !== 'api_key')
+    refuse(`Provider login requires an interactive terminal. ${missingKey}`);
+  const session = process.stdin.isTTY
+    ? interaction()
+    : {
+        run: {
+          signal: undefined,
+          notify: () => {},
+          prompt: async ({ type }: { type: string }) => {
+            if (type !== 'secret')
+              refuse('Provider login requires an interactive terminal.');
+            const key = process.env[env]?.trim();
+            if (key) return key;
+            const rl = createInterface({
+              input: process.stdin,
+              crlfDelay: Infinity,
+            });
+            try {
+              for await (const line of rl) {
+                if (line.trim()) return line.trim();
+                break;
+              }
+            } finally {
+              rl.close();
+            }
+            return refuse(missingKey);
+          },
+        },
+        close: () => {},
+      };
   try {
     const credential = await models.login(id, kind, session.run, {
       agentName: 'HermitCrab',
@@ -146,7 +187,7 @@ export async function loginProvider(
       status: 'signed-in',
     };
   } catch (error) {
-    if (session.run.signal.aborted)
+    if (session.run.signal?.aborted)
       refuse(
         'Sign-in cancelled. Run setup or provider login again to continue.',
       );

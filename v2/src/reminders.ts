@@ -21,7 +21,8 @@ import {
 } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { stringify } from 'yaml';
-import { Audit } from './audit.js';
+import { Audit, debugEnabled } from './audit.js';
+import { MemoryStore } from './memory/store.js';
 import { allocate, metaOf, scan, sources } from './records.js';
 import {
   boundedBytes,
@@ -31,6 +32,7 @@ import {
   object,
   publish,
   refuse,
+  Refusal,
   sha,
   stat,
   uuid,
@@ -68,7 +70,10 @@ function timezone(value: unknown) {
     refuse('invalid identity timezone');
   }
 }
+const clocks = new Map<string, (at: number) => number>();
 function localClock(tz: string) {
+  const cached = clocks.get(tz);
+  if (cached) return cached;
   const format = new Intl.DateTimeFormat('en-CA', {
     timeZone: tz,
     calendar: 'iso8601',
@@ -82,7 +87,7 @@ function localClock(tz: string) {
     second: '2-digit',
     fractionalSecondDigits: 3,
   });
-  return (at: number) => {
+  const local = (at: number) => {
     const p = Object.fromEntries(
       format.formatToParts(at).map(({ type, value }) => [type, value]),
     );
@@ -90,6 +95,8 @@ function localClock(tz: string) {
       `${p.year.padStart(4, '0')}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}.${p.fractionalSecond}Z`,
     );
   };
+  clocks.set(tz, local);
+  return local;
 }
 // Sample both sides of any nearby offset transition, then round-trip the
 // possible instants. One-off reminders require an unambiguous wall time.
@@ -424,12 +431,13 @@ export class Reminders {
     input: ScheduleInput & {
       title: string;
       body: string;
-      source: string;
+      source?: string;
       operation?: string;
       destination?: string;
       actionModel?: ModelRef;
       delegated?: true;
       personId?: string;
+      taskToClose?: string;
     },
   ) {
     const title = input.title.trim();
@@ -451,16 +459,21 @@ export class Reminders {
       (typeof input.personId !== 'string' || !uuid.test(input.personId))
     )
       refuse('invalid follow-up contact');
-    const policy: { timezone?: unknown } = this.ws.authorize() as {
-      timezone?: unknown;
-    };
-    const tz = timezone(
-      policy.timezone === undefined ? 'UTC' : policy.timezone,
-    );
+    if (input.taskToClose !== undefined) {
+      const task = new MemoryStore(this.ws).show(input.taskToClose);
+      if (
+        task.category !== 'tasks' ||
+        task.status === 'done' ||
+        task.status === 'cancelled'
+      )
+        refuse('link requires a visible, unfinished task');
+    }
+    const tz = timezone(this.ws.authorize().timezone ?? 'UTC');
     const items = this.items();
     const matching = items.filter(({ record, meta }) =>
       input.operation === undefined
-        ? sources(record.raw).includes(input.source)
+        ? input.source !== undefined &&
+          sources(record.raw).includes(input.source)
         : meta.creation_operation === input.operation,
     );
     if (
@@ -483,7 +496,8 @@ export class Reminders {
           )
             return false;
           if (refs.includes(input.operation!)) return true;
-          if (!refs.includes(input.source)) return false;
+          if (input.source === undefined || !refs.includes(input.source))
+            return false;
           const proposed = scheduleOf(input, tz, this.clock());
           const previous = fields.schedule;
           return previous.kind === 'at'
@@ -540,9 +554,10 @@ export class Reminders {
           id,
           title,
           type: 'reminders',
-          provenance: [{ source: input.source }],
+          ...(input.source ? { provenance: [{ source: input.source }] } : {}),
           ...(input.operation ? { creation_operation: input.operation } : {}),
           ...(input.destination ? { delivery_route: input.destination } : {}),
+          ...(input.taskToClose ? { task_to_close: input.taskToClose } : {}),
           ...fields,
         },
         input.body,
@@ -551,7 +566,7 @@ export class Reminders {
     );
     return { ...fields, id, status: 'active' };
   }
-  change(id: string, action: 'pause' | 'resume' | 'cancel') {
+  async change(id: string, action: 'pause' | 'resume' | 'cancel') {
     if (!uuid.test(id)) refuse('invalid reminder ID');
     const item = this.items().find(({ record }) => record.id === id);
     if (!item?.fields) refuse('scheduled reminder not found');
@@ -559,7 +574,44 @@ export class Reminders {
     const status = (
       { pause: 'paused', resume: 'active', cancel: 'cancelled' } as const
     )[action];
-    if (value.status === status) return { id, ...value };
+    const closeTask = async () => {
+      const linked = item.meta.task_to_close;
+      if (
+        action !== 'cancel' ||
+        typeof linked !== 'string' ||
+        item.meta.task_close_settled === true
+      )
+        return;
+      const store = new MemoryStore(this.ws);
+      let task;
+      try {
+        task = store.show(linked);
+      } catch (error) {
+        if (!(error instanceof Refusal) || error.message !== 'fact not found')
+          throw error;
+      }
+      if (
+        task?.category === 'tasks' &&
+        task.status !== 'done' &&
+        task.status !== 'cancelled'
+      )
+        await store.setStatus(task.id, 'cancelled');
+      const current = this.items().find(({ record }) => record.id === id);
+      if (
+        !current?.fields ||
+        current.fields.status !== 'cancelled' ||
+        current.meta.task_to_close !== linked
+      )
+        refuse('reminder changed while closing its linked task');
+      this.save(
+        { ...current, meta: { ...current.meta, task_close_settled: true } },
+        current.fields,
+      );
+    };
+    if (value.status === status) {
+      await closeTask();
+      return { id, ...value };
+    }
     if (value.status === 'cancelled' || value.status === 'completed')
       refuse('reminder has ended');
     const now = this.clock();
@@ -577,6 +629,7 @@ export class Reminders {
     value.status = status;
     value.enabled = status === 'active';
     this.save(item, value);
+    await closeTask();
     return { id, ...value };
   }
   // Move the next occurrence without guessing about a delivery in flight. A queued
@@ -600,12 +653,7 @@ export class Reminders {
       refuse('reminder delivery in progress; inspect receipts');
     if (receipt?.status === 'uncertain')
       refuse('reminder delivery uncertain; inspect receipts');
-    const policy: { timezone?: unknown } = this.ws.authorize() as {
-      timezone?: unknown;
-    };
-    const tz = timezone(
-      policy.timezone === undefined ? 'UTC' : policy.timezone,
-    );
+    const tz = timezone(this.ws.authorize().timezone ?? 'UTC');
     const now = this.clock();
     const schedule = scheduleOf(input, tz, now);
     if (value.delegated && schedule.kind !== 'at')
@@ -751,7 +799,8 @@ class Receipts {
     return readdirSync(dir)
       .filter((name) => /^[a-f0-9]{64}\.jsonl$/.test(name))
       .map((name) => this.read(name))
-      .sort((a, b) => a!.due.localeCompare(b!.due));
+      .filter((row): row is Receipt => row !== undefined)
+      .sort((a, b) => a.due.localeCompare(b.due));
   }
 }
 export const reminderReceipts = (ws: Workspace) => new Receipts(ws).list();
@@ -780,6 +829,7 @@ export async function tickReminders(
   ) => Promise<'delivered' | 'failed' | 'uncertain'>,
 ) {
   const { ws, clock } = reminders;
+  const debug = debugEnabled();
   const audit = new Audit(join(ws.system, 'audit'));
   const receipts = new Receipts(ws);
   const task = defineTask<
@@ -805,12 +855,13 @@ export async function tickReminders(
           context,
         );
       },
-      deliver: async ({ input }, runtime, context) => {
+      deliver: async ({ input, id: task }, runtime, context) => {
         let result = 'skipped';
         const row = {
           identity: ws.identity,
           id: input.id,
           occurrence: sha(occurrenceKey(input)),
+          task: debug ? String(task) : undefined,
         };
         if (
           input.workspace !== ws.binding.workspace ||
@@ -835,6 +886,10 @@ export async function tickReminders(
           if (receipt?.status === 'queued') {
             receipt = { ...receipt, status: 'uncertain' };
             receipts.append(receipt);
+            audit.record('reminder.delivered', {
+              ...row,
+              status: receipt.status,
+            });
           }
           const item = reminders
             .items()
@@ -909,14 +964,11 @@ export async function tickReminders(
                 : {}),
             };
             receipts.append(receipt);
+            audit.record('reminder.delivered', { ...row, status });
             if (status === 'delivered') boundary?.('delivered');
           }
           if (receipt) {
             result = receipt.status;
-            if (receipt.status === 'failed')
-              audit.record('reminder.failed', row);
-            if (receipt.status === 'uncertain')
-              audit.record('reminder.uncertain', row);
             if (same) {
               if (value.schedule.kind === 'at')
                 reminders.save(item, {

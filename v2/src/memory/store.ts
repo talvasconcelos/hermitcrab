@@ -4,6 +4,7 @@ import { basename, join, relative } from 'node:path';
 import {
   categories,
   compose,
+  correctedRecord,
   fingerprint,
   key,
   record,
@@ -92,6 +93,21 @@ export type Boundary = (
     | 'restore-copy'
     | 'archive-staged',
 ) => Promise<void>;
+
+export async function changeSuppression(
+  store: MemoryStore,
+  audit: Audit,
+  command: 'forget' | 'restore',
+  id: string,
+) {
+  store.ws.authorize();
+  if (!uuid.test(id)) refuse('invalid fact ID');
+  const row = { identity: store.ws.identity, command, id };
+  audit.record('owner.attempt', row);
+  const result = await store[command](id);
+  audit.record('owner.result', { ...row, status: result.status });
+  return result;
+}
 
 export class MemoryStore {
   constructor(
@@ -797,10 +813,7 @@ export class MemoryStore {
       revision,
       taskId ? `pi:${taskId}` : `owner:${randomUUID()}`,
       sha(JSON.stringify([id, revision, body, ...(source ? [source] : [])])),
-      (fact) =>
-        source
-          ? withSource(Buffer.from(fact.header + body), source)
-          : Buffer.from(fact.header + body),
+      (fact) => correctedRecord(fact, body, source),
     );
   }
   undo(id: string, version?: number) {

@@ -19,7 +19,7 @@
     "format": "prettier --single-quote --write \"src/**/*.ts\" \"test/*.mjs\" README.md package.json package-lock.json tsconfig.json",
     "format:check": "prettier --single-quote --check \"src/**/*.ts\" \"test/*.mjs\" README.md package.json package-lock.json tsconfig.json",
     "typecheck": "tsc --noEmit",
-    "build": "tsc",
+    "build": "tsc && node scripts/stamp-build.mjs",
     "test": "npm run build && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/*.test.mjs",
     "prepack": "npm run build"
   },

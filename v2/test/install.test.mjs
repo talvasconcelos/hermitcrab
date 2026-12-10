@@ -30,9 +30,17 @@ printf '%s' '${archive}' > "$2"
 `,
       { mode: 0o700 },
     );
+    // The stub records the package and, unless asked otherwise, lays down the
+    // dist entry point the installer verifies after npm returns.
     writeFileSync(
       join(home, 'npm'),
-      '#!/bin/sh\nfor package do :; done\ncat "$package" > "$INSTALL_RECORD"\n',
+      `#!/bin/sh
+for package do :; done
+cat "$package" > "$INSTALL_RECORD"
+[ -n "$INSTALL_NO_DIST" ] && exit 0
+mkdir -p "$HERMITCRAB_INSTALL_PREFIX/lib/node_modules/hermitcrab-v2/dist"
+: > "$HERMITCRAB_INSTALL_PREFIX/lib/node_modules/hermitcrab-v2/dist/cli.js"
+`,
       { mode: 0o700 },
     );
     const installer = fileURLToPath(new URL('../install.sh', import.meta.url));
@@ -46,7 +54,7 @@ printf '%s' '${archive}' > "$2"
     });
     assert.equal(noHome.status, 1);
     assert.match(noHome.stderr, /Set HOME or HERMITCRAB_INSTALL_PREFIX/);
-    const run = (...args) =>
+    const run = (args = [], extra = {}) =>
       spawnSync(
         'sh',
         [installer, 'https://example.invalid/fixture.tgz', ...args],
@@ -57,17 +65,22 @@ printf '%s' '${archive}' > "$2"
             PATH: `${home}:${process.env.PATH}`,
             HERMITCRAB_INSTALL_PREFIX: home,
             INSTALL_RECORD: record,
+            ...extra,
           },
         },
       );
     const absent = run();
     assert.equal(absent.status, 1);
     assert.match(absent.stderr, /EXPECTED_SHA512/);
-    const mismatch = run('0'.repeat(128));
+    const mismatch = run(['0'.repeat(128)]);
     assert.equal(mismatch.status, 1);
     assert.match(mismatch.stderr, /SHA-512 digest does not match/);
     assert.equal(existsSync(record), false);
-    const valid = run(createHash('sha512').update(archive).digest('hex'));
+    const digest = createHash('sha512').update(archive).digest('hex');
+    const unpacked = run([digest], { INSTALL_NO_DIST: '1' });
+    assert.equal(unpacked.status, 1);
+    assert.match(unpacked.stderr, /has no dist\/cli\.js/);
+    const valid = run([digest]);
     assert.equal(valid.status, 0, valid.stderr);
     assert.equal(readFileSync(record, 'utf8'), archive);
   },

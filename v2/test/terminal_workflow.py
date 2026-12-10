@@ -1,5 +1,6 @@
 """Run commands in a PTY and report the visible screen, including erased rows."""
 import codecs
+import errno
 import json
 import os
 import pty
@@ -99,14 +100,26 @@ def main():
         seen = ''
         while time.monotonic() < deadline:
             if select.select([fd], [], [], .1)[0]:
-                chunk = os.read(fd, 65536)
+                try:
+                    chunk = os.read(fd, 65536)
+                except OSError as error:
+                    # Linux reports EIO, not EOF, once the child closes its side.
+                    if error.errno == errno.EIO:
+                        break
+                    raise
                 decoded = decoder.decode(chunk)
                 seen += decoded
                 screen.feed(decoded)
                 if marker in re.sub(r'\x1b\[[0-9;?]*[ -/]*[@-~]', '', seen) and marker in screen.text():
                     # Drain the rest of the completed render before taking a frame.
                     while select.select([fd], [], [], .1)[0]:
-                        screen.feed(decoder.decode(os.read(fd, 65536)))
+                        try:
+                            drained = os.read(fd, 65536)
+                        except OSError as error:
+                            if error.errno == errno.EIO:
+                                break
+                            raise
+                        screen.feed(decoder.decode(drained))
                     return
         raise RuntimeError(f'Missing screen marker {marker!r}: {screen.text()} raw={seen[-1000:]!r}')
 

@@ -11,7 +11,7 @@ import {
 import { join } from 'node:path';
 import { MemoryStore } from './memory/store.js';
 import { directUserText } from './pi/provenance.js';
-import { record, withSource } from './records.js';
+import { correctedRecord, record } from './records.js';
 import { allow } from './policy.js';
 import {
   boundedBytes,
@@ -27,6 +27,7 @@ import {
 
 const stateLimit = 4096;
 const auditLimit = 512 * 1024;
+const auditArchives = 5;
 const profileLimit = 64 * 1024;
 // Onboarding phases out instead of stopping cold: a normal user needs weeks of
 // ordinary conversations before the assistant has met them properly.
@@ -240,11 +241,18 @@ export class Onboarding {
       }) + '\n';
     if (current && !current.isFile()) refuse('invalid onboarding audit');
     if (current && current.size + Buffer.byteLength(row) > auditLimit) {
-      const rotated = join(dir, 'audit.1.jsonl');
-      if (stat(rotated) && !stat(rotated)?.isFile())
-        refuse('invalid onboarding audit');
-      if (current.size > auditLimit) unlinkSync(path);
-      else renameSync(path, rotated);
+      // Keep the evidence reviewable: a rotated log is archived, never dropped.
+      const archive = folder(join(dir, 'archive'), true);
+      const stamp = this.now().replace(/[:.]/gu, '-');
+      let name = `onboarding-audit-${stamp}.jsonl`;
+      for (let n = 2; stat(join(archive, name)); n += 1)
+        name = `onboarding-audit-${stamp}-${n}.jsonl`;
+      renameSync(path, join(archive, name));
+      const archived = readdirSync(archive)
+        .filter((entry) => /^onboarding-audit-.+\.jsonl$/u.test(entry))
+        .sort();
+      while (archived.length > auditArchives)
+        unlinkSync(join(archive, archived.shift()!));
     }
     // Atomic rows cost up to one 512 KiB read and rewrite each, but a killed
     // writer cannot leave a partial JSONL row.
@@ -407,16 +415,33 @@ export class Onboarding {
     return rows as Record<string, Removed>;
   }
 
-  private visibleLine(line: string) {
+  private factLookup() {
+    const facts = new Map<
+      string,
+      ReturnType<MemoryStore['show']> | undefined
+    >();
+    return (source: string) => {
+      if (!facts.has(source)) {
+        let value: ReturnType<MemoryStore['show']> | undefined;
+        try {
+          value = new MemoryStore(this.ws).show(source);
+        } catch (error) {
+          if (!(error instanceof Refusal)) throw error;
+        }
+        facts.set(source, value);
+      }
+      return facts.get(source);
+    };
+  }
+  private visibleLine(
+    line: string,
+    facts: (source: string) => ReturnType<MemoryStore['show']> | undefined,
+  ) {
     const source = preferenceSource.exec(line)?.[1];
     if (!source) return line;
-    try {
-      const fact = new MemoryStore(this.ws).show(source);
-      if (fact.category === 'facts' && bullet(fact.body) === displayLine(line))
-        return displayLine(line);
-    } catch (error) {
-      if (!(error instanceof Refusal)) throw error;
-    }
+    const fact = facts(source);
+    if (fact?.category === 'facts' && bullet(fact.body) === displayLine(line))
+      return displayLine(line);
     return undefined;
   }
 
@@ -480,12 +505,14 @@ export class Onboarding {
         closeSync(fd);
       }
       const removed = this.removed(target);
+      // One lookup per source sentence, not one full vault scan per profile line.
+      const fact = this.factLookup();
       const visible = text
         .split(/\r?\n/u)
         .flatMap((line) => {
           if (!printable(line) || Object.hasOwn(removed, this.id(target, line)))
             return [];
-          const visible = this.visibleLine(line);
+          const visible = this.visibleLine(line, fact);
           return visible === undefined ? [] : [withSources ? line : visible];
         })
         .join('\n')
@@ -777,13 +804,14 @@ export class Onboarding {
     const removed = this.removed(target);
     const revision = sha(JSON.stringify([sha(raw ?? ''), removed]));
     const headings = target === 'USER.md' ? [section, about] : [section];
+    const fact = this.factLookup();
     const visible = headings
       .flatMap((heading) =>
         managed(text, heading).bullets.map((line) => ({
           id: this.id(target, line),
           heading,
           line,
-          bullet: this.visibleLine(line),
+          bullet: this.visibleLine(line, fact),
         })),
       )
       .filter(
@@ -880,14 +908,7 @@ export class Onboarding {
             id: source,
             action: args.action,
             before: state.revision,
-            after: sha(
-              args.source
-                ? withSource(
-                    Buffer.from(record(state.raw).header + body),
-                    args.source,
-                  )
-                : Buffer.from(record(state.raw).header + body),
-            ),
+            after: sha(correctedRecord(record(state.raw), body, args.source)),
             body,
             ...(args.source ? { reference: args.source } : {}),
           };

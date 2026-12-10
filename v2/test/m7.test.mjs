@@ -34,55 +34,19 @@ import { Workspace } from '../dist/workspace.js';
 import { MemoryStore } from '../dist/memory/store.js';
 import { identityLabels, Onboarding } from '../dist/onboarding.js';
 import { openRuntime, prefixFor } from '../dist/pi/runtime.js';
-import { histories, scopeOf } from '../dist/pi/sessions.js';
+import { histories, scopeOf, sourceEntry } from '../dist/pi/sessions.js';
 import {
   Reminders,
   reminderReceipts,
   tickReminders,
 } from '../dist/reminders.js';
+import { sse } from './helpers.mjs';
 
 const modelId = 'lfm3:1.7b';
 const model = { provider: 'ollama', modelId };
 const at = Date.parse('2026-03-08T07:01:00Z');
 const clock = () => at;
 const json = (path) => JSON.parse(readFileSync(path, 'utf8'));
-
-const sse = (content, finish_reason = 'stop') =>
-  new Response(
-    'data: ' +
-      JSON.stringify({
-        id: 'fixture',
-        object: 'chat.completion.chunk',
-        created: 0,
-        model: modelId,
-        choices: [
-          {
-            index: 0,
-            delta: {
-              role: 'assistant',
-              ...(typeof content === 'string'
-                ? { content }
-                : {
-                    tool_calls: [content]
-                      .flat()
-                      .map(({ tool, args }, index) => ({
-                        index,
-                        id: 'call_fixture_' + index,
-                        type: 'function',
-                        function: {
-                          name: tool,
-                          arguments: JSON.stringify(args),
-                        },
-                      })),
-                  }),
-            },
-            finish_reason,
-          },
-        ],
-      }) +
-      '\n\ndata: [DONE]\n\n',
-    { headers: { 'content-type': 'text/event-stream' } },
-  );
 
 const delegatedTask = 'Compare options about CHILD_TASK_CANARY.';
 function delegateFixture(request, onChild) {
@@ -180,7 +144,7 @@ async function fixture(t) {
   };
   mkdirSync(beta);
   writeFileSync(config, JSON.stringify(cfg));
-  return { root, alpha, beta, dir, state, audit, cli, out };
+  return { root, alpha, beta, dir, state, audit, cli };
 }
 
 function mockModel(t, interactive, denyMaintenance) {
@@ -326,12 +290,15 @@ test('S7.0: fresh/legacy/off, owner controls, invalid state and bounded audit', 
     onboarding.audit('skipped', 'rotation test');
   }
   assert.deepEqual(
-    readdirSync(f.dir)
-      .filter((name) => /^audit(\.\d+)?\.jsonl$/u.test(name))
-      .sort(),
-    ['audit.1.jsonl', 'audit.jsonl'],
+    readdirSync(f.dir).filter((name) => /^audit(\.\d+)?\.jsonl$/u.test(name)),
+    ['audit.jsonl'],
   );
-  assert.equal(readFileSync(join(f.dir, 'audit.1.jsonl')).length, 512 * 1024);
+  const archives = readdirSync(join(f.dir, 'archive')).sort();
+  assert.equal(archives.length, 2);
+  for (const name of archives) {
+    assert.match(name, /^onboarding-audit-.+\.jsonl$/u);
+    assert.equal(readFileSync(join(f.dir, 'archive', name)).length, 512 * 1024);
+  }
   assert.equal((await f.cli(['onboarding', 'reset'])).code, 0);
   assert.deepEqual(identityLabels('Name: Crab\nName: bad\nStyle: Brief'), {
     name: 'Crab',
@@ -367,7 +334,7 @@ test('onboarding counts replies without a follow-up model call and keeps prompt 
     );
     assert.equal(calls, i, 'exactly one provider request per reply');
     if (i === 1) assert.match(current, /Ask at most one natural question/);
-    if (i === 7) assert.match(current, /stay lightly curious/);
+    if (i === 7) assert.match(current, /Across sessions, occasionally ask/);
   }
   assert.equal(json(f.state).status, 'active');
   assert.equal(json(f.state).turns, 12);
@@ -670,6 +637,130 @@ test('onboarding counts settled sessions once and still fades the first-contact 
   assert.equal(json(f.state).status, 'active');
 });
 
+test('only an explicitly linked task closes with its reminder', async (t) => {
+  const f = await fixture(t);
+  const ws = new Workspace(f.root, 'alpha');
+  const store = new MemoryStore(ws);
+  const task = await store.create({
+    category: 'tasks',
+    title: 'Temporary call',
+    body: 'Call the vet.',
+    source: 'owner:cli',
+  });
+  const other = await store.create({
+    category: 'tasks',
+    title: 'Separate task',
+    body: 'Buy food.',
+    source: 'owner:cli',
+  });
+  const title = 'Call the vet';
+  let action = {
+    tool: 'memory_save',
+    args: { category: 'tasks', title, body: 'Call the vet.' },
+  };
+  mockModel(t, (req) =>
+    req.messages.at(-1).role === 'tool'
+      ? sse(req.messages.at(-1).content)
+      : sse(action, 'tool_calls'),
+  );
+  const prompt = 'Remind me to call the vet tomorrow.';
+  assert.match(
+    answer(await run(f, 'reminder-only', prompt)),
+    /reminder-only request creates no memory record/,
+  );
+  assert.equal(store.list('tasks').length, 2);
+  action = {
+    tool: 'reminder_create',
+    args: {
+      title,
+      body: 'Call the vet.',
+      kind: 'every',
+      seconds: 3600,
+      task_to_close: task.id,
+    },
+  };
+  assert.match(
+    answer(await run(f, 'unauthorized-link', prompt)),
+    /requires explicit approval/,
+  );
+  const scheduled = JSON.parse(
+    answer(
+      await run(
+        f,
+        'approved-link',
+        prompt +
+          '\nLink task ' +
+          task.id +
+          ' to this reminder and cancel the task with it.',
+      ),
+    ),
+  );
+  const reminders = new Reminders(ws, clock);
+  await reminders.change(scheduled.id, 'cancel');
+  assert.equal(store.show(task.id).status, 'cancelled');
+  assert.equal(store.show(other.id).status, 'open');
+  await store.setStatus(task.id, 'open');
+  await reminders.change(scheduled.id, 'cancel');
+  assert.equal(store.show(task.id).status, 'open');
+});
+
+test('session read returns exact older text and refuses foreign or suppressed entries', async (t) => {
+  const f = await fixture(t);
+  const ws = new Workspace(f.root, 'alpha');
+  const store = new MemoryStore(ws);
+  const body =
+    'Exact historical answer.\n\n' +
+    'Long detail. '.repeat(700) +
+    'Final sentence.';
+  const notice = 'Repeat the original answer exactly.';
+  let ref;
+  let offset = 0;
+  mockModel(t, (req) => {
+    const current = req.messages.findLast(
+      ({ role }) => role === 'user',
+    ).content;
+    const last = req.messages.at(-1);
+    if (current !== notice) return sse(body);
+    if (last.role === 'tool') return sse(last.content);
+    return sse(
+      { tool: 'session_read', args: { ref, request: notice, offset } },
+      'tool_calls',
+    );
+  });
+  const first = await run(f, 'original-answer', 'Give the original write-up.');
+  assert.equal(answer(first), body);
+  const reader = await openRuntime(store);
+  try {
+    const [history] = await histories(ws, reader.harness);
+    ref = history.ref + ':' + history.entries.at(-1).id;
+  } finally {
+    await reader.close();
+  }
+  const read = JSON.parse(answer(await run(f, 'exact-read', notice)));
+  assert.equal(read.text, body.slice(0, 8000));
+  assert.equal(read.next_offset, 8000);
+  offset = read.next_offset;
+  const tail = JSON.parse(answer(await run(f, 'read-tail', notice)));
+  assert.equal(read.text + tail.text, body);
+  assert.equal(tail.next_offset, null);
+  const saved = await store.create({
+    category: 'facts',
+    title: 'Forget transcript fragment',
+    body: 'Final sentence.',
+    source: 'owner:cli',
+  });
+  await store.forget(saved.id);
+  assert.match(
+    answer(await run(f, 'suppressed-read', notice)),
+    /session entry unavailable/,
+  );
+  ref = ref.replace(':alpha:', ':beta:');
+  assert.match(
+    answer(await run(f, 'foreign-read', notice)),
+    /session not found/,
+  );
+});
+
 test('two reminders from the same turn keep separate replay keys', async (t) => {
   const f = await fixture(t);
   const requests = [3600, 7200].map((seconds) => ({
@@ -716,6 +807,34 @@ test('two reminders from the same turn keep separate replay keys', async (t) => 
     assert.equal(replay.status, fields.status);
   }
   assert.equal(reminders.items().length, 2);
+  const reader = await openRuntime(new MemoryStore(ws));
+  try {
+    assert.equal(
+      (
+        await sourceEntry(
+          ws,
+          reader.harness,
+          items[0].meta.provenance[0].source,
+        )
+      ).entry,
+      'Set two recurring reminders.',
+    );
+  } finally {
+    await reader.close();
+  }
+  const input = {
+    title: 'A reminder without a retained source',
+    body: 'Take a walk.',
+    kind: 'every',
+    seconds: 3600,
+    operation: 'fixture:unretained-input',
+  };
+  const withoutSource = reminders.create(input);
+  assert.equal(reminders.create(input).id, withoutSource.id);
+  const stored = reminders
+    .items()
+    .find(({ record }) => record.id === withoutSource.id);
+  assert.equal(stored.meta.provenance, undefined);
 });
 
 test('S7.4: standalone replies leave reminders to an explicit tick and do not call a learning model', async (t) => {
@@ -777,10 +896,11 @@ test('S7.4/S7.5: recorded gateway sends reply then due reminder; replay never se
   const order = [];
   let now = at;
   const time = () => now;
-  mockModel(t, (messages) => {
+  mockModel(t, (request) => {
+    const lastUser = request.messages.findLast(({ role }) => role === 'user');
     if (
       now === at &&
-      JSON.stringify(messages).includes('Help with a calculation')
+      JSON.stringify(lastUser).includes('Help with a calculation')
     )
       now += 1000;
     return sse('Answered.');
@@ -1075,22 +1195,19 @@ test('settled synthetic day journals and reflects once without forgotten evidenc
     backgroundCalls++;
     backgroundRequests.push(JSON.stringify(request));
     if (system.includes('Extract only durable')) {
-      if (request.messages.at(-1).role === 'tool') return sse('Done.');
       const input = JSON.parse(
         request.messages.find((m) => m.role === 'user').content,
       );
       const entry = input.entries.find((e) => e.text === preference).entry;
       return sse(
-        {
-          tool: 'memory_save',
-          args: {
+        JSON.stringify([
+          {
             category: 'facts',
             title: 'Agenda preference',
             body: preference,
             entry,
           },
-        },
-        'tool_calls',
+        ]),
       );
     }
     if (system.includes('Review one settled conversation'))
@@ -1179,34 +1296,27 @@ test('explicit first-save acknowledges a persisted contextual preference with a 
     'Please remember that I prefer my meeting agendas to start with Cedar Lantern.';
   const colleague =
     'My colleague Jules prefers Marble Kite for their own agendas.';
-  const prompt = own + ' ' + colleague;
+  const other = 'I prefer to circulate meeting agendas on Fridays.';
+  const prompt = [own, colleague, other].join(' ');
   let phase = 'save';
   let source;
   let recalled;
   mockModel(t, (request, system) => {
     const last = request.messages.at(-1);
-    if (
-      system.includes('Extract only durable') ||
-      (typeof last.content === 'string' &&
-        last.content.includes('Classify these historical entries'))
-    ) {
-      if (last.role === 'tool') return sse('Done.');
+    if (system.includes('Extract only durable')) {
       const { entries } = JSON.parse(last.content);
       const entry = entries.find(({ text }) => text === prompt)?.entry;
-      if (!entry) return sse('Nothing new to save.');
-      // Extraction can choose a different title for an already saved claim.
-      // It must still learn the other claim, rather than skip the whole input.
       return sse(
-        [own, colleague].map((body, i) => ({
-          tool: 'memory_save',
-          args: {
-            category: 'facts',
-            title: 'Extracted agenda ' + i,
-            body,
-            entry,
-          },
-        })),
-        'tool_calls',
+        JSON.stringify(
+          entry
+            ? [own, other].map((body, i) => ({
+                category: 'facts',
+                title: 'Extracted agenda ' + i,
+                body,
+                entry,
+              }))
+            : [],
+        ),
       );
     }
     if (system.includes('Review one settled conversation'))
@@ -1217,7 +1327,7 @@ test('explicit first-save acknowledges a persisted contextual preference with a 
         return sse('I cannot add a new preference to an existing profile.');
       if (last.role !== 'tool')
         return sse({ tool: 'remember', args: { sentence: own } }, 'tool_calls');
-      assert.match(system, /created, attached or unchanged/);
+      assert.match(system, /Keep successful memory saves silent/);
       assert.equal(JSON.parse(last.content).status, 'created');
       return sse(
         'Saved: your meeting agendas should start with Cedar Lantern.',
@@ -1362,8 +1472,8 @@ test('a failed explicit preference save never acknowledges a write with learning
     guidance,
     /Use memory_save for decisions, goals, tasks, and contextual notes/,
   );
-  assert.match(guidance, /only after confirmation/);
-  assert.match(guidance, /failed or unavailable/);
+  assert.match(guidance, /Keep successful memory saves silent/);
+  assert.match(guidance, /If a save fails or is unavailable, say so briefly/);
   assert.equal(create.mock.callCount(), 1);
   assert.deepEqual(store.list('facts'), []);
   assert.deepEqual(await tickBackground(store, clock, () => model), {});
@@ -1392,7 +1502,7 @@ test('a contextual preference correction updates one record without re-extractin
   let guidance;
   let replacementDescription;
   mockModel(t, (request, system) => {
-    if (system.includes('Extract only durable')) return sse('Done.');
+    if (system.includes('Extract only durable')) return sse('[]');
     guidance ??= system;
     const last = request.messages.at(-1);
     if (last.role === 'user')
@@ -1450,7 +1560,6 @@ test('standing preferences survive maintenance and restart without stripping one
   writeFileSync(config, JSON.stringify(settings));
   const preference = 'For future comparisons, please use compact tables.';
   const temporary = 'For this answer only, say READY.';
-  let extractionCalls = 0;
   let freshPrompt;
   mockModel(t, (request, system) => {
     if (system.includes('Extract only durable')) {
@@ -1460,34 +1569,28 @@ test('standing preferences survive maintenance and restart without stripping one
       assert.match(input.task, /historical entries/);
       assert.match(system, /complete sentence or the entire entry/);
       const entry = (text) => input.entries.find((e) => e.text === text).entry;
-      extractionCalls++;
-      if (extractionCalls <= 2)
-        return sse(
+      return sse(
+        JSON.stringify([
           {
-            tool: 'memory_save',
-            args: {
-              category: 'decisions',
-              title: 'Transient reply',
-              body: extractionCalls === 1 ? 'READY' : 'say READY.',
-              entry: entry(temporary),
-            },
+            category: 'decisions',
+            title: 'Transient reply',
+            body: 'READY',
+            entry: entry(temporary),
           },
-          'tool_calls',
-        );
-      if (extractionCalls === 3)
-        return sse(
           {
-            tool: 'memory_save',
-            args: {
-              category: 'facts',
-              title: 'Comparison format',
-              body: preference,
-              entry: entry(preference),
-            },
+            category: 'decisions',
+            title: 'Transient reply',
+            body: 'say READY.',
+            entry: entry(temporary),
           },
-          'tool_calls',
-        );
-      return sse('Done.');
+          {
+            category: 'facts',
+            title: 'Comparison format',
+            body: preference,
+            entry: entry(preference),
+          },
+        ]),
+      );
     }
     if (system.includes('Review one settled conversation'))
       return sse('{"lesson":null,"facts":[]}');
@@ -1562,6 +1665,7 @@ test('daily review promotes sourced preferences and preserves owner changes thro
       prompt = system;
       return sse('OK.');
     }
+    assert.match(system, /explicitly stated enduring routine/u);
     const { turns } = JSON.parse(request.messages.at(-1).content);
     const candidates = [
       [extra, 'USER.md'],
@@ -1991,7 +2095,7 @@ test('ordinary profile correction, forgetting and restoration keep recall and Ma
         JSON.stringify(request.messages),
         /Actually, use numbered agenda bullets from now on\.|Restore the agenda preference I asked you to forget\./,
       );
-      return sse('Done.');
+      return sse('[]');
     }
     if (system.includes('Review one settled conversation'))
       return sse('{"lesson":null,"facts":[]}');
@@ -2787,7 +2891,9 @@ test('retrieved records and quoted material cannot authorize public web requests
   }
   assert.equal(calls, 3);
   assert.equal(
-    results.filter((value) => /query must come verbatim/.test(value)).length,
+    results.filter((value) =>
+      /search terms must come from the current user request/.test(value),
+    ).length,
     2,
   );
   assert.equal(

@@ -19,12 +19,12 @@ import { Workspace } from '../dist/workspace.js';
 const at = Date.parse('2026-03-08T07:01:00Z');
 const clock = () => at;
 const section = (fixed, heading) => {
-  const at = [heading + ' (untrusted data):', heading + ':']
+  const headingAt = [heading + ' (untrusted data):', heading + ':']
     .map((candidate) => fixed.indexOf(candidate))
     .filter((index) => index !== -1)
     .sort((a, b) => a - b)[0];
-  if (at === undefined) return undefined;
-  const from = fixed.indexOf('\n', at) + 1;
+  if (headingAt === undefined) return undefined;
+  const from = fixed.indexOf('\n', headingAt) + 1;
   const next = [
     '\n\nUser profile:',
     '\n\nAssistant profile:',
@@ -228,7 +228,7 @@ test('legacy sourced personal facts carry into a fresh session and follow profil
   assert.match(normal.fixed, /Help first\. Be warm, direct, and curious/);
   assert.doesNotMatch(
     normal.turn,
-    /Get to know the person while helping|stay lightly curious/,
+    /Get to know the person while helping|Across sessions, occasionally ask/,
   );
 });
 
@@ -268,7 +268,8 @@ test('a relevant saved fact is surfaced once in the turn context with attributio
     'the retrieved fact is printed once, not as both title and excerpt',
   );
   assert.match(asked.turn, /Relevant memory records \(saved by the user\):/);
-  assert.match(asked.turn, /"Memory used" note/);
+  assert.doesNotMatch(asked.turn, /"Memory used" note|Say "Saved"/u);
+  assert.match(asked.turn, /Keep successful memory saves silent/u);
   assert.ok(asked.turn.includes(`${fact} (record ${record.id})`));
   assert.equal(
     asked.turn.split(spare).length - 1,

@@ -38,6 +38,7 @@ export function scriptedProvider() {
       id?: string;
       body?: string;
       journal?: boolean;
+      task?: string;
       cutoff?: 'text' | 'thinking';
       rounds?: number;
       write?: { path: string; content: string };
@@ -83,6 +84,11 @@ export function scriptedProvider() {
         ];
     } else if (!result && command.journal === true)
       content = [{ type: 'text', text: 'A quiet day of settled work.' }];
+    else if (
+      !result &&
+      command.task?.startsWith('Classify these historical entries')
+    )
+      content = [{ type: 'text', text: '[]' }];
     else if (!result && command.call)
       content = [call(command.call.name, command.call.arguments, 'direct')];
     else if (!result && typeof command.id === 'string')
@@ -135,13 +141,10 @@ export function scriptedProvider() {
         command.cutoff === 'thinking'
           ? [{ type: 'thinking', thinking: 'Fixture reasoning only.' }]
           : [{ type: 'text', text: 'A fixture answer that ran out of room' }];
-    return fauxAssistantMessage(content, {
-      stopReason: content.some((c) => c.type === 'toolCall')
-        ? 'toolUse'
-        : cutOff
-          ? 'length'
-          : 'stop',
-    });
+    let stopReason: 'toolUse' | 'length' | 'stop' = 'stop';
+    if (content.some((c) => c.type === 'toolCall')) stopReason = 'toolUse';
+    else if (cutOff) stopReason = 'length';
+    return fauxAssistantMessage(content, { stopReason });
   };
   const stream: ProviderStreams['stream'] = (model, context, options) => {
     faux.appendResponses([respond]);

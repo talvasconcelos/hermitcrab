@@ -32,10 +32,12 @@ export async function pauseChild(t, argv, env, step) {
     env: { ...env, HC_TEST_PAUSE: step },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
-  const exit = once(child, 'exit');
+  // 'close' fires after the stdio streams are drained, so a returned stderr
+  // can never be truncated.
+  const closed = once(child, 'close');
   t.after(async () => {
     if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL');
-    await exit;
+    await closed;
   });
   let stderr = '';
   child.stderr.on('data', (chunk) => {
@@ -46,7 +48,7 @@ export async function pauseChild(t, argv, env, step) {
     assert.equal(
       await Promise.race([
         once(lines, 'line').then(([line]) => line),
-        exit.then(([code]) => `exit ${code}: ${stderr}`),
+        closed.then(([code]) => `exit ${code}: ${stderr}`),
       ]),
       `BOUNDARY ${step}`,
     );
@@ -55,7 +57,7 @@ export async function pauseChild(t, argv, env, step) {
   }
   return async () => {
     child.kill('SIGKILL');
-    assert.deepEqual(await exit, [null, 'SIGKILL']);
+    assert.deepEqual(await closed, [null, 'SIGKILL']);
     return stderr;
   };
 }

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { renameSync } from 'node:fs';
+import { readdirSync, renameSync, unlinkSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Audit } from './audit.js';
 import { allow } from './policy.js';
@@ -76,6 +76,27 @@ export function approve(
     expires: new Date(Date.now() + lifetime).toISOString(),
   };
   const dir = folder(join(ws.system, 'approvals'), true);
+  // A consumed token is recorded in the audit ledger and an expired one can no
+  // longer be spent, so neither has to stay on disk for the workspace lifetime.
+  for (const name of readdirSync(dir)) {
+    if (/^[a-f0-9-]{36}\.json\.used$/u.test(name)) {
+      unlinkSync(join(dir, name));
+      continue;
+    }
+    if (!/^[a-f0-9-]{36}\.json$/u.test(name)) continue;
+    let row: unknown;
+    try {
+      row = JSON.parse(boundedBytes(join(dir, name), 8192)?.toString() ?? '');
+    } catch {
+      row = undefined;
+    }
+    if (
+      !object(row) ||
+      typeof row.expires !== 'string' ||
+      !(Date.parse(row.expires) > Date.now())
+    )
+      unlinkSync(join(dir, name));
+  }
   publish(join(dir, `${value.id}.json`), JSON.stringify(value, null, 2), true);
   audit.record('approval.issued', {
     identity: ws.identity,

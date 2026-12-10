@@ -337,7 +337,7 @@ export async function setup(
                 api: 'openai-completions',
                 baseUrl,
                 apiKey: 'local',
-                models: [{ id: modelId, contextWindow: 8192, maxTokens: 2048 }],
+                models: [{ id: modelId }],
               };
               publish(path, JSON.stringify(saved, null, 2) + '\n');
             } finally {
