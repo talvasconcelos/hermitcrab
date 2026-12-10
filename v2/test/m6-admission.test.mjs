@@ -526,7 +526,7 @@ test('destination removal after claim prevents outbound delivery; due reminder u
 test('local ticks skip channel reminders, and remote delivery failures are settled and audited', async (t) => {
   const { ws } = workspace(t);
   const lock = lockWorkspace(ws.root);
-  let now = Date.now();
+  let now = Date.parse('2026-11-20T12:00:00Z');
   const reminders = new Reminders(ws, () => now);
   try {
     const base = {
@@ -585,8 +585,17 @@ test('local ticks skip channel reminders, and remote delivery failures are settl
       ['delivered', 'failed', 'uncertain'],
     );
     const audit = readFileSync(join(ws.system, 'audit', 'audit.jsonl'), 'utf8');
-    assert.match(audit, /reminder\.failed/);
-    assert.match(audit, /reminder\.uncertain/);
+    const rows = audit.trim().split('\n').map(JSON.parse);
+    const claims = rows.filter((row) => row.event === 'reminder.claim');
+    const outcomes = rows.filter((row) => row.event === 'reminder.delivered');
+    assert.equal(outcomes.length, 3);
+    for (const receipt of reminderReceipts(ws)) {
+      const claim = claims.find((row) => row.id === receipt.id);
+      const outcome = outcomes.find((row) => row.id === receipt.id);
+      assert.match(claim?.occurrence, /^[a-f0-9]{64}$/u);
+      assert.equal(outcome?.occurrence, claim.occurrence);
+      assert.equal(outcome.status, receipt.status);
+    }
   } finally {
     lock.close();
   }

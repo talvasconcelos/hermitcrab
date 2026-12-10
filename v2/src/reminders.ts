@@ -835,6 +835,10 @@ export async function tickReminders(
           if (receipt?.status === 'queued') {
             receipt = { ...receipt, status: 'uncertain' };
             receipts.append(receipt);
+            audit.record('reminder.delivered', {
+              ...row,
+              status: receipt.status,
+            });
           }
           const item = reminders
             .items()
@@ -909,14 +913,11 @@ export async function tickReminders(
                 : {}),
             };
             receipts.append(receipt);
+            audit.record('reminder.delivered', { ...row, status });
             if (status === 'delivered') boundary?.('delivered');
           }
           if (receipt) {
             result = receipt.status;
-            if (receipt.status === 'failed')
-              audit.record('reminder.failed', row);
-            if (receipt.status === 'uncertain')
-              audit.record('reminder.uncertain', row);
             if (same) {
               if (value.schedule.kind === 'at')
                 reminders.save(item, {
