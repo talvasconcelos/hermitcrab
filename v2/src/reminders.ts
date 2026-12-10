@@ -21,7 +21,7 @@ import {
 } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { stringify } from 'yaml';
-import { Audit } from './audit.js';
+import { Audit, debugEnabled } from './audit.js';
 import { allocate, metaOf, scan, sources } from './records.js';
 import {
   boundedBytes,
@@ -782,6 +782,7 @@ export async function tickReminders(
   ) => Promise<'delivered' | 'failed' | 'uncertain'>,
 ) {
   const { ws, clock } = reminders;
+  const debug = debugEnabled();
   const audit = new Audit(join(ws.system, 'audit'));
   const receipts = new Receipts(ws);
   const task = defineTask<
@@ -807,12 +808,13 @@ export async function tickReminders(
           context,
         );
       },
-      deliver: async ({ input }, runtime, context) => {
+      deliver: async ({ input, id: task }, runtime, context) => {
         let result = 'skipped';
         const row = {
           identity: ws.identity,
           id: input.id,
           occurrence: sha(occurrenceKey(input)),
+          task: debug ? String(task) : undefined,
         };
         if (
           input.workspace !== ws.binding.workspace ||

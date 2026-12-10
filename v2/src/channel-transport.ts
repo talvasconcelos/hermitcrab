@@ -104,7 +104,12 @@ export async function telegram(
     timeout = 35_000,
     stop = signal,
     authorize = () => true,
+    report?: (
+      reason: 'aborted' | 'timeout' | 'transport',
+      httpStatus?: number,
+    ) => void,
   ) {
+    const deadline = AbortSignal.timeout(timeout);
     try {
       if (signal.aborted || stop.aborted || !authorize()) return;
       const res = await fetcher(
@@ -116,10 +121,13 @@ export async function telegram(
             : { headers: { 'content-type': 'application/json' } }),
           redirect: 'error',
           body: payload instanceof FormData ? payload : JSON.stringify(payload),
-          signal: AbortSignal.any([signal, stop, AbortSignal.timeout(timeout)]),
+          signal: AbortSignal.any([signal, stop, deadline]),
         },
       );
-      if (!res.ok || !res.body) return;
+      if (!res.ok || !res.body) {
+        report?.('transport', res.status);
+        return;
+      }
       const chunks: Uint8Array[] = [];
       let size = 0;
       for await (const chunk of res.body) {
@@ -130,6 +138,13 @@ export async function telegram(
       const value: unknown = JSON.parse(Buffer.concat(chunks).toString());
       if (object(value) && value.ok === true) return value.result;
     } catch {
+      report?.(
+        signal.aborted || stop.aborted
+          ? 'aborted'
+          : deadline.aborted
+            ? 'timeout'
+            : 'transport',
+      );
       // Never expose a fetch error, response body or token-bearing URL.
     }
   }
@@ -177,7 +192,7 @@ export async function telegram(
         if (!Array.isArray(rows)) {
           unavailable =
             'Telegram polling unavailable (check network and competing webhook/poller); retrying automatically.';
-          if (!stop.aborted) io.warn(unavailable);
+          if (!stop.aborted) io.warn(unavailable, 'telegram_poll_failed');
           await sleep(3000, undefined, { signal: stop }).catch(() => {});
           continue;
         }
@@ -348,7 +363,7 @@ export async function telegram(
         await sleep(4000, undefined, { signal: stop }).catch(() => {});
       }
     },
-    async sendFile(chat, file, authorize, message, stop = signal) {
+    async sendFile(chat, file, authorize, message, stop = signal, report) {
       if (
         !verified ||
         !numericId(chat) ||
@@ -377,7 +392,14 @@ export async function telegram(
             allow_sending_without_reply: true,
           }),
         );
-      const result = await call('sendDocument', body, 12_000, stop, authorize);
+      const result = await call(
+        'sendDocument',
+        body,
+        12_000,
+        stop,
+        authorize,
+        report,
+      );
       return object(result) &&
         object(result.chat) &&
         String(result.chat.id) === chat &&
@@ -385,7 +407,7 @@ export async function telegram(
         ? 'delivered'
         : 'uncertain';
     },
-    async send(chat, text, authorize, message, stop = signal) {
+    async send(chat, text, authorize, message, stop = signal, report) {
       if (!verified) return 'failed';
       let start = 0;
       let sent = false;
@@ -411,6 +433,7 @@ export async function telegram(
           12_000,
           stop,
           authorize,
+          report,
         );
         if (
           !object(result) ||

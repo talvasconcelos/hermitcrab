@@ -140,6 +140,21 @@ V2 pins the Pi family, including Durable, to 1.8.0. Pi AI now retries OpenRouter
 
 Pi Durable 1.8.0 upgrades an existing SQLite database to schema 3 when opened. To roll back a workspace to Pi 1.7.0, restore a backup taken before the upgrade. Create one with `hc backup create PATH` on the old build before opening an existing workspace. The dependency checks use disposable synthetic workspaces. Live providers, channel clients and terminal visuals require separate checks. Node 22.19.0 or newer is required.
 
+## Debugging
+
+Set `HERMITCRAB_DEBUG=1` on the process that runs the turn. Use
+`HERMITCRAB_DEBUG=1 hc serve` to trace CLI, Telegram, and Nostr through the
+gateway. For a standalone CLI turn, set the same variable on that command.
+Restart the gateway without the variable to turn tracing off.
+
+Read `system/hermitcrab-v2/audit/audit.jsonl` inside the workspace. In debug
+mode, `turn.result`, `tool.result`, and `channel.*` identify the build and
+carry transcript entry IDs when available. External sends report the gateway
+attempt count, duration and a fixed failure cause, plus Telegram's HTTP status
+when available. Gateway warnings have timestamps and a run ID. Traces exclude
+message bodies, raw tool arguments and credentials. Authorized web-search
+phrases are recorded as web egress evidence in either mode.
+
 ## Verify changes
 
 For a code change, run these from `v2/` after the last edit. Use at most two test-file workers on this host; `npm test` uses the same cap. Reduce to `--test-concurrency=1` if the machine is under memory pressure. Gateway tests need local sockets. Shell tests need Bubblewrap and `prlimit`. The offline installer test also uses Bubblewrap to deny external network access with an empty npm cache; packaging has its own measured 180-second deadline, and failures identify the step and subprocess error.

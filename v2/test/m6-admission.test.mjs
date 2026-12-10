@@ -2519,3 +2519,175 @@ test('a restart after Markdown delivery does not resend the attachment', async (
     'delivered',
   );
 });
+
+test('opt-in debug joins CLI, Telegram and Nostr turns to safe diagnostic metadata', async (t) => {
+  const prior = process.env.HERMITCRAB_DEBUG;
+  t.after(() => {
+    if (prior === undefined) delete process.env.HERMITCRAB_DEBUG;
+    else process.env.HERMITCRAB_DEBUG = prior;
+  });
+  const { ws } = workspace(t);
+  const store = new MemoryStore(ws);
+  const clock = () => Date.parse('2026-11-20T12:00:00Z');
+  const audit = () =>
+    readFileSync(join(ws.system, 'audit', 'audit.jsonl'), 'utf8');
+  const rows = () => audit().trim().split('\n').map(JSON.parse);
+  const logs = t.mock.method(console, 'error', () => {});
+  const cli = async (request) => {
+    const runtime = await openRuntime(store, scriptedRef, clock);
+    try {
+      await runtime.turn({
+        request,
+        prompt: JSON.stringify({ id: 'PRIVATE_TOOL_ARGUMENT' }),
+      });
+    } finally {
+      await runtime.close();
+    }
+  };
+  delete process.env.HERMITCRAB_DEBUG;
+  await cli('debug-off');
+  assert.equal(
+    rows().some((row) => row.build || row.event === 'turn.result'),
+    false,
+  );
+  process.env.HERMITCRAB_DEBUG = '1';
+  await cli('debug-on');
+  const tool = rows().find((row) => row.event === 'tool.result' && row.build);
+  assert.deepEqual(tool.keys, ['id']);
+  assert.equal(tool.channel, 'cli');
+  assert.equal(tool.status, 'denied');
+  assert.ok(tool.reason);
+  assert.ok(Number.isSafeInteger(tool.entry));
+  assert.ok(Number.isSafeInteger(tool.duration_ms));
+
+  const stop = new AbortController();
+  const token = '900:' + 'X'.repeat(32);
+  const bot = await telegram(
+    { botId: '900' },
+    token,
+    stop.signal,
+    async (url) => {
+      const method = String(url).split('/').at(-1);
+      if (method === 'sendMessage')
+        return Response.json(
+          { description: 'PRIVATE_RESPONSE_BODY' },
+          { status: 503 },
+        );
+      const data = {
+        getMe: { id: 900, is_bot: true },
+        getUpdates: [
+          {
+            update_id: 1,
+            message: {
+              message_id: 7,
+              from: { id: 123, is_bot: false },
+              chat: { id: 123, type: 'private' },
+              text: 'PRIVATE_TELEGRAM_TEXT',
+            },
+          },
+        ],
+        sendChatAction: true,
+      };
+      assert.ok(Object.hasOwn(data, method));
+      return Response.json({ ok: true, result: data[method] });
+    },
+  );
+  const account = '1'.repeat(64);
+  const peer = '2'.repeat(64);
+  const nostrBinding = {
+    channel: 'nostr',
+    account,
+    sender: peer,
+    chat: peer,
+    identity: 'alpha',
+  };
+  writeFileSync(
+    join(ws.root, 'gateway.json'),
+    JSON.stringify({
+      telegram: { botId: '900' },
+      nostr: { pubkey: account, relays: ['wss://example.test/'] },
+      bindings: [binding, nostrBinding],
+    }),
+  );
+  let nostrDone = false;
+  let telegramDone = false;
+  const finish = () => {
+    if (nostrDone && telegramDone) stop.abort();
+  };
+  await runGateway(
+    store,
+    [
+      {
+        ...bot,
+        listen: (io, signal) =>
+          bot.listen(
+            {
+              ...io,
+              advance: (offset) => {
+                io.advance(offset);
+                telegramDone = true;
+                finish();
+              },
+            },
+            signal,
+          ),
+      },
+      {
+        name: 'nostr',
+        account,
+        async listen(io) {
+          io.warn('Synthetic relay interruption.', 'nostr_unavailable');
+          await io.accept({
+            sender: peer,
+            chat: peer,
+            message: '3'.repeat(64),
+            text: 'PRIVATE_NOSTR_TEXT',
+          });
+          nostrDone = true;
+          finish();
+        },
+        async send(_chat, _text, authorize) {
+          assert.equal(authorize(), true);
+          return 'failed';
+        },
+      },
+    ],
+    clock,
+    () => scriptedRef,
+    stop.signal,
+  );
+  const audited = rows();
+  for (const [channel, kind] of [
+    ['telegram', 'uncertain'],
+    ['nostr', 'failed'],
+  ]) {
+    const send = audited.find(
+      (row) => row.event === 'channel.' + kind && row.channel === channel,
+    );
+    const turn = audited.find(
+      (row) => row.event === 'turn.result' && row.channel === channel,
+    );
+    assert.ok(Number.isSafeInteger(send.entry));
+    assert.equal(send.entry, turn.entry);
+    assert.equal(send.task, turn.task);
+    assert.equal(send.conversation_id, turn.conversation_id);
+    assert.equal(send.cause, 'transport');
+    assert.equal(send.attempt, 1);
+    assert.equal(send.model, scriptedRef.modelId);
+    assert.match(send.build, /^0\.1\.0\+(?:[a-f0-9]{12}\+)?[a-f0-9]{12}$/u);
+    assert.equal(send.http_status, channel === 'telegram' ? 503 : undefined);
+  }
+  assert.ok(
+    audited.some(
+      (row) =>
+        row.event === 'gateway.warning' &&
+        row.reason === 'nostr_unavailable' &&
+        row.run,
+    ),
+  );
+  assert.match(
+    logs.mock.calls[0].arguments[0],
+    /^2026-11-20T12:00:00\.000Z WARN gateway\.warning /u,
+  );
+  assert.doesNotMatch(audit(), /PRIVATE_|900:XXX/u);
+});
