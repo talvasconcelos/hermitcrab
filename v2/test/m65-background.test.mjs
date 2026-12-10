@@ -513,7 +513,9 @@ test('named memory jobs use their exact models after restart and never fall back
             content:
               body.model === 'reflection-fixture'
                 ? '{"lesson":null,"facts":[]}'
-                : 'Synthetic summary.',
+                : body.model === 'lfm3:1.7b'
+                  ? '[]'
+                  : 'Synthetic summary.',
           },
           finish_reason: 'stop',
         },
@@ -611,52 +613,18 @@ test('background extraction retains complete English and CJK evidence without ad
         const input = JSON.parse(
           payload.messages.findLast((m) => m.role === 'user').content,
         );
-        const last = payload.messages.at(-1);
-        let call;
-        let content = 'No accepted memory.';
-        if (input.task && last.role !== 'tool')
-          call = payload.tools.some(
-            (tool) => tool.function.name === 'memory_save',
-          )
-            ? [
-                'memory_save',
-                {
-                  category: 'facts',
-                  title: 'Reply preference',
-                  body: evidence,
-                  entry: '1',
-                },
-              ]
-            : ['tool_search', { query: 'memory_save', limit: 1 }];
-        else if (input.task && last.name === 'tool_search')
-          call = [
-            'memory_save',
-            {
-              category: 'facts',
-              title: 'Reply preference',
-              body: evidence,
-              entry: '1',
-            },
-          ];
-
-        const delta = call
-          ? {
-              role: 'assistant',
-              tool_calls: [
-                {
-                  index: 0,
-                  id: 'sentence-tool-' + payload.messages.length,
-                  type: 'function',
-                  function: {
-                    name: call[0],
-                    arguments: JSON.stringify(call[1]),
-                  },
-                },
-              ],
-            }
-          : { role: 'assistant', content };
+        assert.match(input.task, /return lasting claims as JSON/u);
+        assert.equal(payload.tools, undefined);
+        const content = JSON.stringify([
+          {
+            category: 'facts',
+            title: 'Reply preference',
+            body: evidence,
+            entry: '1',
+          },
+        ]);
         return new Response(
-          `data: ${JSON.stringify({ id: 'sentence-fixture', object: 'chat.completion.chunk', model: local.modelId, choices: [{ index: 0, delta, finish_reason: call ? 'tool_calls' : 'stop' }] })}\n\ndata: [DONE]\n\n`,
+          `data: ${JSON.stringify({ id: 'sentence-fixture', object: 'chat.completion.chunk', model: local.modelId, choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
           { headers: { 'content-type': 'text/event-stream' } },
         );
       });

@@ -38,6 +38,7 @@ export function scriptedProvider() {
       id?: string;
       body?: string;
       journal?: boolean;
+      task?: string;
       cutoff?: 'text' | 'thinking';
       rounds?: number;
       write?: { path: string; content: string };
@@ -83,6 +84,11 @@ export function scriptedProvider() {
         ];
     } else if (!result && command.journal === true)
       content = [{ type: 'text', text: 'A quiet day of settled work.' }];
+    else if (
+      !result &&
+      command.task?.startsWith('Classify these historical entries')
+    )
+      content = [{ type: 'text', text: '[]' }];
     else if (!result && command.call)
       content = [call(command.call.name, command.call.arguments, 'direct')];
     else if (!result && typeof command.id === 'string')

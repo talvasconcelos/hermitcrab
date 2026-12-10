@@ -71,3 +71,6 @@ export function sourceSentence(source: string, evidence: string) {
       ))
   );
 }
+
+export const durableClaimExclusions =
+  "Exclude questions, one-off instructions, quotations, another person's details, and sensitive information. A sentence that cancels, withdraws, or apologizes for a previous statement is not a durable claim.";

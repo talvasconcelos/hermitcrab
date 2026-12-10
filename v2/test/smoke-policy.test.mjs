@@ -47,7 +47,7 @@ function fixture(t) {
     );
     const last = req.messages.at(-1);
     const loaded =
-      !planned || req.tools.some((t) => t.function.name === planned.name);
+      !planned || req.tools?.some((t) => t.function.name === planned.name);
     const done =
       extracting ||
       !planned ||
@@ -59,7 +59,7 @@ function fixture(t) {
       ? {
           role: 'assistant',
           content: extracting
-            ? '{"skip":true,"insights":[]}'
+            ? '[]'
             : last.role === 'tool'
               ? last.content
               : 'Done.',
