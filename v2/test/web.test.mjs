@@ -360,6 +360,19 @@ for (const identity of ['alpha', 'beta'])
       assert.deepEqual(calls.at(-1), ['web_search', { query: 'arkade' }]);
       assert.deepEqual(searches, denied ? [] : ['arkade']);
       assert.ok(webResult);
+      const egress = readFileSync(
+        join(ws.system, 'audit', 'audit.jsonl'),
+        'utf8',
+      )
+        .trim()
+        .split('\n')
+        .map(JSON.parse)
+        .filter((row) => row.event === 'tool.egress');
+      assert.deepEqual(
+        egress.map((row) => row.query),
+        denied ? [] : ['arkade'],
+      );
+      if (!denied) assert.match(egress[0].args, /^[a-f0-9]{16}$/u);
     });
 
 test('research guidance remains general and summaries cite only inspected sources across topics', async (t) => {
@@ -487,6 +500,17 @@ test('research guidance remains general and summaries cite only inspected source
     inspected,
     pages.map((p) => p.url),
   );
+  const ws = new Workspace(root, 'alpha');
+  const egress = readFileSync(join(ws.system, 'audit', 'audit.jsonl'), 'utf8')
+    .trim()
+    .split('\n')
+    .map(JSON.parse)
+    .filter((row) => row.event === 'tool.egress');
+  assert.deepEqual(
+    egress.map((row) => row.host),
+    pages.map((page) => new URL(page.url).hostname),
+  );
+  assert.ok(egress.every((row) => !('url' in row)));
 });
 
 test('web tools are registered and refuse a private URL without network', (t) => {
