@@ -555,16 +555,34 @@ export async function openRuntime(
       description:
         'knowledge, people, lists, projects, reminders or scratchpads',
     });
-    const save = async (api: { conversationId: Conversation['id'] }) => {
+    const sourceReference = async (
+      id: Conversation['id'],
+      requireRetained = false,
+    ) => {
       const input = await sourceSubmission?.status(ctx);
       if (
         input?.type !== 'input' ||
         input.entry === undefined ||
-        input.conversationId !== api.conversationId
+        input.conversationId !== id
       )
-        refuse('source entry unavailable for this turn');
-      return `pi:${store.ws.binding.workspace}:${store.ws.identity}:${api.conversationId}:${input.entry}`;
+        return;
+      if (requireRetained) {
+        const conv = await writer?.conversation(id, ctx);
+        const entry = await conv?.commit(
+          (tx) => tx.entry(UserEntry, input.entry!),
+          ctx,
+        );
+        if (
+          entry?.conversationId !== id ||
+          !entry.model?.some((part) => part.role === 'user')
+        )
+          return;
+      }
+      return `pi:${scopeOf(store.ws)}${id}:${input.entry}`;
     };
+    const save = async (api: { conversationId: Conversation['id'] }) =>
+      (await sourceReference(api.conversationId)) ??
+      refuse('source entry unavailable for this turn');
     const admittedText = async (id: Conversation['id']) => {
       const input = await sourceSubmission?.status(ctx);
       const conv = await writer?.conversation(id, ctx);
@@ -1921,7 +1939,7 @@ export async function openRuntime(
                   return new Reminders(store.ws, clock).create({
                     ...args,
                     body,
-                    source: await save(api),
+                    source: await sourceReference(api.conversationId, true),
                     operation: `pi:${scopeOf(store.ws)}${api.conversationId}:${api.taskId}`,
                     destination: channel?.destination,
                     ...(name === 'schedule_action'
@@ -2036,7 +2054,7 @@ export async function openRuntime(
                     kind: args.kind,
                     at: args.at,
                     seconds: args.seconds,
-                    source: await save(api),
+                    source: await sourceReference(api.conversationId, true),
                     operation: `pi:${scopeOf(store.ws)}${api.conversationId}:${api.taskId}`,
                     destination: channel.destination,
                     personId: person.id,
@@ -2254,7 +2272,7 @@ export async function openRuntime(
                     title: 'Delegated task',
                     body: args.task,
                     kind: 'at',
-                    source: await save(api),
+                    source: await sourceReference(api.conversationId, true),
                     operation: `pi:${scopeOf(store.ws)}${api.conversationId}:${api.taskId}`,
                     destination: channel.destination,
                     actionModel: selected,
