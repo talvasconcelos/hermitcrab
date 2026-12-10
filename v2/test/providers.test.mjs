@@ -404,6 +404,22 @@ test('a refused correction exposes only current source sentences and accepts an 
       ),
     );
     assert.doesNotMatch(feedback, /Quoted-99|Fenced-99/);
+    const auditText = readFileSync(
+      join(ws.system, 'audit', 'audit.jsonl'),
+      'utf8',
+    );
+    const refusal = auditText
+      .trim()
+      .split('\n')
+      .map(JSON.parse)
+      .find(
+        (row) =>
+          row.event === 'tool.result' &&
+          row.tool === 'memory_correct' &&
+          row.status === 'denied',
+      );
+    assert.equal(refusal?.reason, 'tainted_write');
+    assert.doesNotMatch(auditText, /Dune-48|This turn read untrusted content/);
     assert.doesNotMatch(JSON.stringify(seen), /Foreign-66/);
     assert.equal(revisionAtRefusal, original.revision);
     assert.equal(store.show(original.id).body, updated);

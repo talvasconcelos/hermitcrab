@@ -19,9 +19,16 @@ import {
 } from 'node:fs';
 import { dirname, join, resolve, basename } from 'node:path';
 
-export class Refusal extends Error {}
-export function refuse(message: string): never {
-  throw new Refusal(message);
+export class Refusal extends Error {
+  readonly code: string;
+
+  constructor(message: string, code: string | ErrorOptions = 'refused') {
+    super(message, typeof code === 'string' ? undefined : code);
+    this.code = typeof code === 'string' ? code : 'refused';
+  }
+}
+export function refuse(message: string, code?: string): never {
+  throw new Refusal(message, code);
 }
 export const uuid =
   /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
