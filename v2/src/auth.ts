@@ -23,6 +23,8 @@ function credential(value: unknown): Credential {
       refuse('invalid stored credential');
     if (value.env !== undefined && !object(value.env))
       refuse('invalid stored credential');
+    if (value.key === undefined && value.env === undefined)
+      refuse('invalid stored credential');
     return value as unknown as Credential;
   }
   if (value.type === 'oauth') {
@@ -84,7 +86,9 @@ export class FileCredentialStore implements CredentialStore {
     const fd = openSync(this.ws.state, 'r');
     try {
       await new Promise<void>((resolve, reject) => {
-        const child = spawn('flock', ['-x', '3'], {
+        // A bounded wait: a hung credential writer must not block every later
+        // mutation forever without a diagnostic.
+        const child = spawn('flock', ['-x', '-w', '30', '3'], {
           stdio: ['ignore', 'ignore', 'ignore', fd],
           signal: options?.signal,
         });
@@ -93,6 +97,9 @@ export class FileCredentialStore implements CredentialStore {
           if (code === 0) resolve();
           else reject(new Error('credential writer lock unavailable'));
         });
+      }).catch((error: unknown) => {
+        options?.signal?.throwIfAborted();
+        throw error;
       });
       options?.signal?.throwIfAborted();
       return await work();

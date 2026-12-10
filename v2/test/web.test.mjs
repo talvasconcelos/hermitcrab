@@ -196,15 +196,36 @@ test('URL ingestion keeps provenance, deduplicates and updates changed text', as
 });
 
 for (const identity of ['alpha', 'beta'])
-  for (const scenario of ['original request', 'catalog miss', 'quoted topic'])
+  for (const scenario of [
+    'original request',
+    'catalog miss',
+    'quoted topic',
+    'rephrased query',
+    'unapproved saved detail',
+  ])
     test(`research search: ${identity}, ${scenario}`, async (t) => {
       const root = fixture(t);
       const ws = new Workspace(root, identity);
-      const denied = scenario === 'quoted topic';
+      const denied =
+        scenario === 'quoted topic' || scenario === 'unapproved saved detail';
       // Entry 75's research request contains no private user data.
-      const prompt = denied
-        ? 'Summarize this quoted sample locally.\n> research about arkade'
-        : 'yeah, in the meantime, research about arkade for me please, just give me a summary of what it is';
+      const prompt =
+        scenario === 'quoted topic'
+          ? 'Summarize this quoted sample locally.\n> research about arkade'
+          : 'yeah, in the meantime, research about arkade for me please, just give me a summary of what it is';
+      const query =
+        scenario === 'rephrased query'
+          ? 'arkade summary'
+          : scenario === 'unapproved saved detail'
+            ? 'arkade BETA_PRIVATE'
+            : 'arkade';
+      const search = {
+        query,
+        ...(scenario === 'rephrased query' ||
+        scenario === 'unapproved saved detail'
+          ? { request: prompt }
+          : {}),
+      };
       const searches = [];
       t.mock.method(dns, 'lookup', async (host) => {
         assert.equal(host, 'html.duckduckgo.com');
@@ -291,7 +312,7 @@ for (const identity of ['alpha', 'beta'])
           call =
             scenario === 'catalog miss'
               ? ['tool_search', { query: 'arkade', limit: 1 }]
-              : ['web_search', { query: 'arkade' }];
+              : ['web_search', search];
         } else if (
           last.role === 'tool' &&
           last.content === 'No matching tools found.'
@@ -299,13 +320,13 @@ for (const identity of ['alpha', 'beta'])
           assert.equal(scenario, 'catalog miss');
           assert.ok(offered.includes('web_search'));
           sawMiss = true;
-          call = ['web_search', { query: 'arkade' }];
+          call = ['web_search', search];
         } else {
           webResult = last.content;
           assert.match(
             webResult,
             denied
-              ? /search query must come verbatim/
+              ? /search terms must come from the current user request/
               : /Synthetic Arkade source/,
           );
         }
@@ -357,8 +378,8 @@ for (const identity of ['alpha', 'beta'])
         await runtime.close();
       }
       assert.equal(sawMiss, scenario === 'catalog miss');
-      assert.deepEqual(calls.at(-1), ['web_search', { query: 'arkade' }]);
-      assert.deepEqual(searches, denied ? [] : ['arkade']);
+      assert.deepEqual(calls.at(-1), ['web_search', search]);
+      assert.deepEqual(searches, denied ? [] : [query]);
       assert.ok(webResult);
       const egress = readFileSync(
         join(ws.system, 'audit', 'audit.jsonl'),
@@ -370,7 +391,7 @@ for (const identity of ['alpha', 'beta'])
         .filter((row) => row.event === 'tool.egress');
       assert.deepEqual(
         egress.map((row) => row.query),
-        denied ? [] : ['arkade'],
+        denied ? [] : [query],
       );
       if (!denied) assert.match(egress[0].args, /^[a-f0-9]{16}$/u);
     });
@@ -441,12 +462,12 @@ test('research guidance remains general and summaries cite only inspected source
     )
       call = ['web_fetch', { url: pages[current].url }];
     // Scripted completion verifies context/wiring, not an actual model's factual judgment.
-    const summary =
-      current === 0
-        ? `Arkade Assets adds issued assets to Arkade. The article says offchain operations use signer validation without an external asset indexer; onchain asset transitions require indexers. [ArkLabs](${pages[0].url})`
-        : current === 1
-          ? `A VTXO is a virtual Bitcoin output, distinct from issued assets. Unilateral exit requires transaction data, broadcasting and confirmations, fees and timelocks, before batch expiry. The documented presigned BTC-only helper excludes asset-bearing VTXOs. [SDK](${pages[1].url})`
-          : `Mix dry leaves and vegetable scraps, keep the pile moist and exclude meat scraps. [Garden guidance](${pages[2].url})`;
+    const summaries = [
+      `Arkade Assets adds issued assets to Arkade. The article says offchain operations use signer validation without an external asset indexer; onchain asset transitions require indexers. [ArkLabs](${pages[0].url})`,
+      `A VTXO is a virtual Bitcoin output, distinct from issued assets. Unilateral exit requires transaction data, broadcasting and confirmations, fees and timelocks, before batch expiry. The documented presigned BTC-only helper excludes asset-bearing VTXOs. [SDK](${pages[1].url})`,
+      `Mix dry leaves and vegetable scraps, keep the pile moist and exclude meat scraps. [Garden guidance](${pages[2].url})`,
+    ];
+    const summary = summaries[current];
     const delta = call
       ? {
           role: 'assistant',
@@ -471,9 +492,14 @@ test('research guidance remains general and summaries cite only inspected source
   );
   try {
     for (current = 0; current < pages.length; current++) {
+      const instructions = [
+        'give a brief summary of Arkade Assets',
+        'explain VTXOs and unilateral exit constraints briefly',
+        'summarize home compost advice briefly',
+      ];
       const turn = await runtime.turn({
         request: `source-${current}`,
-        prompt: `Inspect ${pages[current].url} and ${current === 2 ? 'summarize home compost advice briefly' : current ? 'explain VTXOs and unilateral exit constraints briefly' : 'give a brief summary of Arkade Assets'}.`,
+        prompt: `Inspect ${pages[current].url} and ${instructions[current]}.`,
       });
       assert.equal(turn.status, 'done');
       const answer = turn.answer

@@ -21,7 +21,15 @@ function deviceId(ws: Workspace) {
   if (existing && /^[a-f0-9-]{36}$/u.test(existing)) return existing;
   if (stat(path)) refuse('invalid device id');
   const id = randomUUID();
-  publish(path, id + '\n', true);
+  try {
+    publish(path, id + '\n', true);
+  } catch {
+    // Another process won the first-login race; reuse its id.
+    const winner = boundedBytes(path, 64)?.toString().trim();
+    if (!winner || !/^[a-f0-9-]{36}$/u.test(winner))
+      refuse('invalid device id');
+    return winner;
+  }
   return id;
 }
 
@@ -83,7 +91,11 @@ export function interaction(output: Writable = process.stdout) {
           );
           if (!answer) return options[0]?.id ?? '';
           const index = Number(answer);
-          return options[index - 1]?.id ?? options[0]?.id ?? '';
+          if (!Number.isInteger(index) || index < 1 || index > options.length)
+            refuse(
+              `invalid selection; expected a number between 1 and ${options.length}`,
+            );
+          return options[index - 1]!.id;
         }
         return ask(prompt.message);
       },

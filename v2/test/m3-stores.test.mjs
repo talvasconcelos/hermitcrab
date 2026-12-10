@@ -296,12 +296,9 @@ test('everyday stores write records, journal appends, and removals move to trash
   );
 
   ok(root, 'alpha', ['journal', 'append', 'Reviewed the deploy notes.']);
+  const [day] = ok(root, 'alpha', ['journal', 'list']);
   const first = readFileSync(
-    join(
-      identity(root),
-      'journal',
-      `${new Date().toISOString().slice(0, 10)}.md`,
-    ),
+    join(identity(root), 'journal', `${day}.md`),
     'utf8',
   );
   ok(root, 'alpha', [
@@ -310,11 +307,7 @@ test('everyday stores write records, journal appends, and removals move to trash
     'Second entry stays on the same day.',
   ]);
   const second = readFileSync(
-    join(
-      identity(root),
-      'journal',
-      `${new Date().toISOString().slice(0, 10)}.md`,
-    ),
+    join(identity(root), 'journal', `${day}.md`),
     'utf8',
   );
   assert.match(
@@ -434,6 +427,7 @@ test('archive covers stores and journal, merges only under approval, and reports
     'Restart the daemon.',
   ]);
   ok(source, 'alpha', ['journal', 'append', 'Wrote the runbook.']);
+  const [journalDay] = ok(source, 'alpha', ['journal', 'list']);
   const bundle = join(mkdtempSync(join(tmpdir(), 'hc-m3b-')), 'alpha.json');
   t.after(() => rmSync(join(bundle, '..'), { recursive: true, force: true }));
   const exported = ok(source, 'alpha', ['archive', 'export', bundle]);
@@ -441,10 +435,7 @@ test('archive covers stores and journal, merges only under approval, and reports
   const raw = JSON.parse(readFileSync(bundle, 'utf8'));
   assert.deepEqual(
     raw.stores.map((row) => row.path).sort(),
-    [
-      `journal/${new Date().toISOString().slice(0, 10)}.md`,
-      'knowledge/notes/runbook.md',
-    ].sort(),
+    [`journal/${journalDay}.md`, 'knowledge/notes/runbook.md'].sort(),
   );
 
   const target = mkdtempSync(join(tmpdir(), 'hc-m3t-'));

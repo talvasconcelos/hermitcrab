@@ -104,10 +104,10 @@ async function host(
             await ready?.();
             controller.abort();
           },
-          async send(chat, text, authorize) {
+          async send(chat, text, authorize, _message, _signal, report) {
             assert.equal(authorize(), true);
             sent.push([chat, text]);
-            return write ? write() : 'delivered';
+            return write ? write(report) : 'delivered';
           },
         },
       ],
@@ -415,6 +415,62 @@ test('restart resumes an admitted Pi request, but never retries a queued or ambi
   );
 });
 
+test('confirmed unsent replies retry after restart and uncertain replies surface once', async (t) => {
+  const { ws, config } = workspace(t);
+  let now = Date.parse('2026-11-20T12:00:00Z');
+  const clock = () => now;
+  const first = await host(ws, [event], {
+    clock,
+    write(report) {
+      report('transport', 429);
+      return 'failed';
+    },
+  });
+  assert.equal(first.length, 1);
+  assert.equal(channelReceipts(ws)[0].status, 'failed');
+  now += 5_000;
+  const retried = await host(ws, [], {
+    clock,
+    ready: async () => {
+      for (let i = 0; i < 50; i++) {
+        if (channelReceipts(ws)[0].status === 'delivered') return;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.fail('known unsent reply did not retry');
+    },
+  });
+  assert.deepEqual(retried, first);
+  const second = { ...event, message: '8' };
+  const failed = await host(ws, [second], { clock, write: () => 'uncertain' });
+  assert.equal(failed.length, 1);
+  assert.deepEqual(await host(ws, [second], { clock }), []);
+  const [delivered] = await host(ws, [{ ...event, message: '9' }], { clock });
+  assert.match(delivered[1], /^An earlier reply may not have reached you/u);
+  const [later] = await host(ws, [{ ...event, message: '10' }], { clock });
+  assert.equal(later[1], 'No fixture action requested.');
+  await host(ws, [{ ...event, message: '11' }], {
+    clock,
+    write(report) {
+      report('transport', 429);
+      return 'failed';
+    },
+  });
+  config([{ ...binding, chat: '321', sender: '321' }]);
+  now += 5_000;
+  const revoked = await host(ws, [], {
+    clock,
+    ready: async () => {
+      const outbox = join(ws.state, 'gateway', 'reply-outbox');
+      for (let i = 0; i < 50; i++) {
+        if (!readdirSync(outbox).some((name) => name.endsWith('.json'))) return;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.fail('revoked reply stayed queued');
+    },
+  });
+  assert.deepEqual(revoked, []);
+});
+
 test('serialized inbox recovery and a refused admitted turn do not strand later input', async (t) => {
   const { ws } = workspace(t);
   await assert.rejects(
@@ -660,7 +716,8 @@ test(
         ],
         {
           env: {
-            PATH: process.env.PATH,
+            ...process.env,
+            NODE_OPTIONS: '',
             HERMITCRAB_TELEGRAM_TOKEN: '900:' + 'x'.repeat(32),
             FIXTURE_MODE: mode,
           },
@@ -842,7 +899,8 @@ test('Telegram typing refreshes only while authorized and stops on abort without
   await adapter.typing('321', () => false, controller.signal);
   assert.equal(actions.length, 0);
   const working = adapter.typing('123', () => allowed, controller.signal);
-  while (actions.length < 2)
+  const typingDeadline = Date.now() + 10_000;
+  while (actions.length < 2 && Date.now() < typingDeadline)
     await new Promise((resolve) => setTimeout(resolve, 20));
   controller.abort();
   await working;
@@ -1023,6 +1081,7 @@ test('NIP-17 admits randomized wraps using the verified rumor ID and never conne
     },
     destroy() {},
   });
+  t.after(() => adapter.close());
   const seen = [];
   await adapter.listen(
     {
@@ -1033,6 +1092,9 @@ test('NIP-17 admits randomized wraps using the verified rumor ID and never conne
         seen.push(event);
         if (seen.length === 2) controller.abort();
       },
+      // The fixture puts 501 wraps in one second, so a truncation warning is expected.
+      warn: (text) =>
+        assert.match(text, /truncated catch-up within one second/),
     },
     controller.signal,
   );
@@ -1121,7 +1183,6 @@ test('NIP-17 admits randomized wraps using the verified rumor ID and never conne
     () => nostrKey(ws.root, ws.root + '-missing'),
     /HERMITCRAB_NOSTR_KEY_FILE/,
   );
-  adapter.close();
 });
 
 test(
@@ -1259,19 +1320,19 @@ test('Telegram flags captioned photos, bare photos and voice notes as attachment
     '900:' + 'x'.repeat(32),
     stop.signal,
     async (url) => {
-      const result = url.endsWith('/getMe')
-        ? { id: 900, is_bot: true }
-        : !polled
-          ? messages.map((msg, i) => ({
-              update_id: i,
-              message: {
-                ...msg,
-                message_id: i + 1,
-                from: { id: 123, is_bot: false },
-                chat: { id: 123, type: 'private' },
-              },
-            }))
-          : [];
+      let result;
+      if (url.endsWith('/getMe')) result = { id: 900, is_bot: true };
+      else if (!polled)
+        result = messages.map((msg, i) => ({
+          update_id: i,
+          message: {
+            ...msg,
+            message_id: i + 1,
+            from: { id: 123, is_bot: false },
+            chat: { id: 123, type: 'private' },
+          },
+        }));
+      else result = [];
       if (url.endsWith('/getUpdates')) {
         if (polled) stop.abort();
         polled = true;

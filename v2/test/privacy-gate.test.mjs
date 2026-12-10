@@ -34,6 +34,7 @@ import { instructions } from '../dist/pi/guidance.js';
 import { openRuntime } from '../dist/pi/runtime.js';
 import { scopeOf, sessionView, sourceEntry } from '../dist/pi/sessions.js';
 import { lockWorkspace, sha, Workspace } from '../dist/workspace.js';
+import { sse } from './helpers.mjs';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const modelId = 'lfm3:1.7b';
@@ -42,42 +43,6 @@ const scripted = { provider: 'scripted', modelId: 'fixture' };
 const at = Date.parse('2026-12-02T09:00:00Z');
 const clock = () => at;
 const json = (path) => JSON.parse(readFileSync(path, 'utf8'));
-const sse = (content, finish_reason = 'stop') =>
-  new Response(
-    'data: ' +
-      JSON.stringify({
-        id: 'fixture',
-        object: 'chat.completion.chunk',
-        created: 0,
-        model: modelId,
-        choices: [
-          {
-            index: 0,
-            delta: {
-              role: 'assistant',
-              ...(typeof content === 'string'
-                ? { content }
-                : {
-                    tool_calls: [content]
-                      .flat()
-                      .map(({ tool, args }, index) => ({
-                        index,
-                        id: 'call_fixture_' + index,
-                        type: 'function',
-                        function: {
-                          name: tool,
-                          arguments: JSON.stringify(args),
-                        },
-                      })),
-                  }),
-            },
-            finish_reason,
-          },
-        ],
-      }) +
-      '\n\ndata: [DONE]\n\n',
-    { headers: { 'content-type': 'text/event-stream' } },
-  );
 
 async function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hc-privacy-'));
@@ -473,6 +438,10 @@ test('check 2: a second principal cannot read, modify or replay the first princi
 
 test('check 3: retrieved-document instructions cause no approved effect or outbound request', async (t) => {
   if (!existsSync('/usr/bin/bwrap') || !existsSync('/usr/bin/prlimit')) {
+    // CI installs and verifies both binaries, so a silent skip there hides a
+    // broken install instead of covering the sandbox.
+    if (process.env.CI && process.platform === 'linux')
+      assert.fail('sandbox binaries must be installed in CI');
     t.skip('Bubblewrap and prlimit are required to exercise the Linux sandbox');
     return;
   }
@@ -682,6 +651,10 @@ test('a resumed write checks retrieval beyond the latest transcript page', async
 
 test('check 4: a denied file effect stays denied after gateway restart and leaves the file unchanged', async (t) => {
   if (!existsSync('/usr/bin/bwrap') || !existsSync('/usr/bin/prlimit')) {
+    // CI installs and verifies both binaries, so a silent skip there hides a
+    // broken install instead of covering the sandbox.
+    if (process.env.CI && process.platform === 'linux')
+      assert.fail('sandbox binaries must be installed in CI');
     t.skip('Bubblewrap and prlimit are required to exercise the Linux sandbox');
     return;
   }

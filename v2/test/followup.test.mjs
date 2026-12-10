@@ -9,47 +9,12 @@ import { runGateway } from '../dist/channel.js';
 import { sha, Workspace } from '../dist/workspace.js';
 import { MemoryStore } from '../dist/memory/store.js';
 import { Reminders, reminderReceipts } from '../dist/reminders.js';
+import { sse } from './helpers.mjs';
 
 const modelId = 'lfm3:1.7b';
 const model = { provider: 'ollama', modelId };
 const at = Date.parse('2026-03-08T07:01:00Z');
 const due = new Date(at + 1000).toISOString();
-const sse = (content, finish_reason = 'stop') =>
-  new Response(
-    'data: ' +
-      JSON.stringify({
-        id: 'fixture',
-        object: 'chat.completion.chunk',
-        created: 0,
-        model: modelId,
-        choices: [
-          {
-            index: 0,
-            delta: {
-              role: 'assistant',
-              ...(typeof content === 'string'
-                ? { content }
-                : {
-                    tool_calls: [content]
-                      .flat()
-                      .map(({ tool, args }, index) => ({
-                        index,
-                        id: 'call_fixture_' + index,
-                        type: 'function',
-                        function: {
-                          name: tool,
-                          arguments: JSON.stringify(args),
-                        },
-                      })),
-                  }),
-            },
-            finish_reason,
-          },
-        ],
-      }) +
-      '\n\ndata: [DONE]\n\n',
-    { headers: { 'content-type': 'text/event-stream' } },
-  );
 
 async function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hc-followup-'));
@@ -157,6 +122,14 @@ test('a requested follow-up reaches its route once after restart', async (t) => 
       return 'delivered';
     },
   };
+  const until = async (done, what) => {
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline) {
+      if (done()) return;
+      await sleep(25);
+    }
+    throw new Error(`timed out waiting for ${what}`);
+  };
   // Run the gateway until the caller supplies a stop signal.
   const cycle = async (settle) => {
     const stop = new AbortController();
@@ -168,6 +141,7 @@ test('a requested follow-up reaches its route once after restart', async (t) => 
       stop.signal,
     );
     running.catch(() => {});
+    // Run until the condition holds, or for the bounded window when it never will.
     for (let attempt = 0; attempt < 200 && !settle(); attempt++)
       await sleep(25);
     stop.abort();
@@ -182,8 +156,7 @@ test('a requested follow-up reaches its route once after restart', async (t) => 
     () => model,
     chat.signal,
   );
-  for (let attempt = 0; attempt < 200 && sent.length < 2; attempt++)
-    await sleep(25);
+  await until(() => sent.length >= 2, 'two delivered replies');
   chat.abort();
   await chatting;
   assert.deepEqual(sent, [
@@ -222,7 +195,7 @@ test('a requested follow-up reaches its route once after restart', async (t) => 
     source: 'owner:cli:cancelled',
     destination: route('200'),
   });
-  reminders.change(cancelled.id, 'cancel');
+  await reminders.change(cancelled.id, 'cancel');
   // Revoke one route before its follow-up is due, and fail another send.
   configure(row('200'), row('203'));
   const revoked = reminders.create({

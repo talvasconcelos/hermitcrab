@@ -179,8 +179,9 @@ export function workspaceMcpTools(
             ],
           };
         } finally {
+          // The config recheck below must not replace whatever this call
+          // produced; every path already rechecked before returning a result.
           await client.close();
-          recheck();
         }
       },
     }),

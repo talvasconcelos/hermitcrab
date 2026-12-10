@@ -55,15 +55,11 @@ function fixture(t) {
     const call = loaded
       ? planned
       : { name: 'tool_search', arguments: { query: planned.name, limit: 1 } };
+    let content = 'Done.';
+    if (extracting) content = '[]';
+    else if (last.role === 'tool') content = last.content;
     const delta = done
-      ? {
-          role: 'assistant',
-          content: extracting
-            ? '[]'
-            : last.role === 'tool'
-              ? last.content
-              : 'Done.',
-        }
+      ? { role: 'assistant', content }
       : {
           role: 'assistant',
           tool_calls: [
@@ -95,15 +91,12 @@ function fixture(t) {
     },
     advance: (ms) => (now += ms),
     async ask(identity, prompt, name, args, channel) {
-      planned = name && {
-        name,
-        arguments:
-          name === 'assistant_name'
-            ? { evidence: prompt, ...args }
-            : name === 'web_search'
-              ? { request: prompt, ...args }
-              : args,
-      };
+      let plannedArguments = args;
+      if (name === 'assistant_name')
+        plannedArguments = { evidence: prompt, ...args };
+      else if (name === 'web_search')
+        plannedArguments = { request: prompt, ...args };
+      planned = name && { name, arguments: plannedArguments };
       const runtime = await openRuntime(
         new MemoryStore(ws(identity)),
         model,
@@ -345,6 +338,9 @@ for (const identity of ['alpha', 'beta'])
         assert.deepEqual(queries, ['arkade']);
         if (scenario === 'revoked') assert.equal(refusals, 1);
         if (scenario !== 'revoked')
-          assert.match(result.text, /search query must come verbatim/);
+          assert.match(
+            result.text,
+            /search terms must come from the current user request/,
+          );
       }
     });
