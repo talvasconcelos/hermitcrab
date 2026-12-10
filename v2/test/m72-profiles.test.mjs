@@ -268,7 +268,8 @@ test('a relevant saved fact is surfaced once in the turn context with attributio
     'the retrieved fact is printed once, not as both title and excerpt',
   );
   assert.match(asked.turn, /Relevant memory records \(saved by the user\):/);
-  assert.match(asked.turn, /"Memory used" note/);
+  assert.doesNotMatch(asked.turn, /"Memory used" note|Say "Saved"/u);
+  assert.match(asked.turn, /Keep successful memory saves silent/u);
   assert.ok(asked.turn.includes(`${fact} (record ${record.id})`));
   assert.equal(
     asked.turn.split(spare).length - 1,

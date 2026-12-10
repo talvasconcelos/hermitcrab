@@ -221,7 +221,6 @@ export function promptContext(
     if (kept.length)
       sections.push(
         'Relevant memory records (saved by the user):\n' +
-          'If a record informs the answer, add a short "Memory used" note with its title or description and exact ID.\n' +
           kept
             .map((row) => {
               const title = line(row.title, 120);
