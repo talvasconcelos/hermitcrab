@@ -153,7 +153,7 @@ const commandHelp = new Map(
     'provider models':
       'provider models PROVIDER\n  List exact model IDs for a provider. Run provider list for provider IDs.',
     'provider login':
-      'provider login PROVIDER [--oauth|--api-key]\n  Sign in at an interactive terminal. Defaults to OAuth if available. This does not select a model or grant consent to send it conversation data.',
+      'provider login PROVIDER [--oauth|--api-key]\n  Defaults to OAuth at an interactive terminal if available. Headless --api-key reads HERMITCRAB_<PROVIDER>_API_KEY (uppercase, hyphens become underscores) or one key line from stdin. This does not select a model or grant consent to send it conversation data.',
     config:
       'config show | set timezone TZ|--clear | set default-model NAME|--clear | set hosted PROVIDER/MODEL|off | set background.JOB NAME|--default|--off | set interactive-max-turns N|--clear',
     'config set':
