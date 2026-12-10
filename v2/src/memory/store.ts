@@ -4,7 +4,7 @@ import { basename, join, relative } from 'node:path';
 import {
   categories,
   compose,
-  derivedTitle,
+  correctedRecord,
   fingerprint,
   key,
   record,
@@ -17,7 +17,6 @@ import {
   vaultLink,
   withSource,
   withStatus,
-  withTitle,
   type Category,
 } from '../records.js';
 import {
@@ -799,14 +798,7 @@ export class MemoryStore {
       revision,
       taskId ? `pi:${taskId}` : `owner:${randomUUID()}`,
       sha(JSON.stringify([id, revision, body, ...(source ? [source] : [])])),
-      (fact) => {
-        const updated = Buffer.from(fact.header + body);
-        const titled =
-          fact.title === derivedTitle(fact.body)
-            ? withTitle(record(updated), derivedTitle(body))
-            : updated;
-        return source ? withSource(titled, source) : titled;
-      },
+      (fact) => correctedRecord(fact, body, source),
     );
   }
   undo(id: string, version?: number) {

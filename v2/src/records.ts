@@ -311,6 +311,15 @@ export function withSource(raw: Buffer, source: string) {
   );
 }
 
+export function correctedRecord(item: Item, body: string, source?: string) {
+  const updated = Buffer.from(item.header + body);
+  const titled =
+    item.title === derivedTitle(item.body)
+      ? withTitle(record(updated), derivedTitle(body))
+      : updated;
+  return source ? withSource(titled, source) : titled;
+}
+
 export function allocate(dir: string, title: string) {
   const base = slug(title);
   let name = `${base}.md`;

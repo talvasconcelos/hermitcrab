@@ -457,12 +457,11 @@ export class Reminders {
     const tz = timezone(
       policy.timezone === undefined ? 'UTC' : policy.timezone,
     );
-    if (input.source === undefined && input.operation === undefined)
-      refuse('reminder creation requires an operation or source');
     const items = this.items();
     const matching = items.filter(({ record, meta }) =>
       input.operation === undefined
-        ? sources(record.raw).includes(input.source!)
+        ? input.source !== undefined &&
+          sources(record.raw).includes(input.source)
         : meta.creation_operation === input.operation,
     );
     if (

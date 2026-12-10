@@ -1380,8 +1380,8 @@ test('a failed explicit preference save never acknowledges a write with learning
     guidance,
     /Use memory_save for decisions, goals, tasks, and contextual notes/,
   );
-  assert.match(guidance, /only after confirmation/);
-  assert.match(guidance, /failed or unavailable/);
+  assert.match(guidance, /Keep successful memory saves silent/);
+  assert.match(guidance, /If a save fails or is unavailable, say so briefly/);
   assert.equal(create.mock.callCount(), 1);
   assert.deepEqual(store.list('facts'), []);
   assert.deepEqual(await tickBackground(store, clock, () => model), {});

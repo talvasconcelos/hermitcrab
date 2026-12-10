@@ -11,7 +11,7 @@ import {
 import { join } from 'node:path';
 import { MemoryStore } from './memory/store.js';
 import { directUserText } from './pi/provenance.js';
-import { record, withSource } from './records.js';
+import { correctedRecord, record } from './records.js';
 import { allow } from './policy.js';
 import {
   boundedBytes,
@@ -880,14 +880,7 @@ export class Onboarding {
             id: source,
             action: args.action,
             before: state.revision,
-            after: sha(
-              args.source
-                ? withSource(
-                    Buffer.from(record(state.raw).header + body),
-                    args.source,
-                  )
-                : Buffer.from(record(state.raw).header + body),
-            ),
+            after: sha(correctedRecord(record(state.raw), body, args.source)),
             body,
             ...(args.source ? { reference: args.source } : {}),
           };
