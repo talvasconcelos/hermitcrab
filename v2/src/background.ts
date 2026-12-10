@@ -22,6 +22,7 @@ import {
 } from './pi/runtime.js';
 import { inboundFileScope, parseRef } from './pi/sessions.js';
 import { directUserText, sourceSentence } from './pi/provenance.js';
+import { derivedTitle } from './records.js';
 import { Journal } from './stores.js';
 import type { Clock } from './reminders.js';
 import {
@@ -629,10 +630,7 @@ function reviewProposals(
     const cited = evidence(row, profile === undefined ? 2 : 3);
     if (!cited) return;
     const { sentence: body, source } = cited;
-    const title = body
-      .replace(/\s+/gu, ' ')
-      .slice(0, 160)
-      .replace(/[\ud800-\udbff]$/u, '');
+    const title = derivedTitle(body);
     proposals.push({ category: 'facts', title, body, source, profile });
   }
   return proposals;
