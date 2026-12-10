@@ -205,10 +205,12 @@ export function editItem(
   const { start, end, done } = matches[0];
   if (operation === 'remove') return body.slice(0, start) + body.slice(end);
   if (done === (operation === 'check')) return body;
+  // The bullet and the bracket need not be one space apart in a hand-written line.
+  const mark = start + body.slice(start, end).indexOf('[') + 1;
   return (
-    body.slice(0, start + 3) +
+    body.slice(0, mark) +
     (operation === 'check' ? 'x' : ' ') +
-    body.slice(start + 4)
+    body.slice(mark + 1)
   );
 }
 
@@ -410,6 +412,32 @@ export class RecordStore {
           if (!(error instanceof Refusal)) throw error;
           return { ...row, invalidChecklist: true };
         }
+      });
+  }
+  // Checklist rows with their parsed items in title order, from one scan. Callers
+  // that need the items must not re-read each record by ID.
+  checklists() {
+    if (this.name !== 'lists') refuse('checklists are available for lists');
+    return [...this.scan().values()]
+      .sort((a, b) => a.title.localeCompare(b.title))
+      .flatMap((item) => {
+        let view;
+        try {
+          view = checklistView(item.body);
+        } catch (error) {
+          if (!(error instanceof Refusal)) throw error;
+          return [];
+        }
+        if (!view.remainingCount) return [];
+        return [
+          {
+            id: item.id,
+            title: item.title,
+            remaining: view.remainingCount,
+            completed: view.completedCount,
+            items: view.items.filter((row) => !row.done).slice(0, 10),
+          },
+        ];
       });
   }
   show(id: string) {
@@ -623,16 +651,19 @@ export class Journal {
       );
     return { day, path };
   }
-  append(text: string, key?: string, links: readonly string[] = []) {
+  append(text: string, idempotencyKey?: string, links: readonly string[] = []) {
     const body = text.trim();
     if (!body || body.length > 4000 || body.includes('\0'))
       refuse('invalid journal entry');
-    if (key !== undefined && !/^[a-f0-9]{64}$/u.test(key))
+    if (idempotencyKey !== undefined && !/^[a-f0-9]{64}$/u.test(idempotencyKey))
       refuse('invalid journal entry key');
     const at = this.now();
     const { day, path } = this.ensure(at);
     const existing = bytes(path)?.toString() ?? '';
-    if (key && existing.includes(`<!-- journal:${key} -->`))
+    if (
+      idempotencyKey &&
+      existing.includes(`<!-- journal:${idempotencyKey} -->`)
+    )
       return { status: 'unchanged', date: day, revision: sha(existing) };
     const related = links.length
       ? `\nRelated memory: ${links.join(', ')}\n`
@@ -644,7 +675,7 @@ export class Journal {
         .slice(
           11,
           16,
-        )} UTC\n${key ? `<!-- journal:${key} -->\n` : ''}\n${body}\n${related}`,
+        )} UTC\n${idempotencyKey ? `<!-- journal:${idempotencyKey} -->\n` : ''}\n${body}\n${related}`,
       { mode: 0o600, flag: 'a' },
     );
     return { status: 'appended', date: day, revision: sha(bytes(path)!) };

@@ -256,11 +256,11 @@ function journalDates(value: unknown) {
 function sessionEntries(value: unknown) {
   // A conversation view carries its entries; search and a single entry do not.
   const container = object(value) ? value : {};
-  const entries = Array.isArray((container as { entries?: unknown }).entries)
-    ? rowsOf((container as { entries: unknown }).entries)
-    : rowsOf(value).length
-      ? rowsOf(value)
-      : [value];
+  const listed = (container as { entries?: unknown }).entries;
+  let entries: unknown[];
+  if (Array.isArray(listed)) entries = rowsOf(listed);
+  else if (Array.isArray(value)) entries = rowsOf(value);
+  else entries = [value];
   const shared = field(value, 'ref');
   const live = object(value) && (value as { live?: boolean }).live === true;
   return entries
@@ -752,7 +752,7 @@ function tidy(ws: Workspace): Check {
       0,
     ]),
   ];
-  const walk = (at: string, left: number, label: string) => {
+  const walk = (at: string, left: number) => {
     if (!stat(at)) return;
     for (const name of readdirSync(folder(at)).sort()) {
       if (name.startsWith('.')) continue;
@@ -765,7 +765,7 @@ function tidy(ws: Workspace): Check {
         continue;
       }
       if (info?.isDirectory()) {
-        if (left > 0) walk(path, left - 1, label);
+        if (left > 0) walk(path, left - 1);
         else buried.push(path);
         continue;
       }
@@ -780,7 +780,7 @@ function tidy(ws: Workspace): Check {
       }
     }
   };
-  for (const [root, depth] of roots) walk(root, depth, root);
+  for (const [root, depth] of roots) walk(root, depth);
   const problems = stray.length + unreadable.length + buried.length;
   const sample = [
     ...unreadable.slice(0, 1),

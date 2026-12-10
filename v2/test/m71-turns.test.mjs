@@ -329,7 +329,8 @@ test(
         signal: stop.signal,
       },
     });
-    const cancelled = running.then((turn) => turn);
+    // Observe a rejection that lands between abort() and the await below.
+    const cancelled = running;
     void cancelled.catch(() => {});
     await started.promise;
     stop.abort();

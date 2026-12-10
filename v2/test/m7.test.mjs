@@ -40,49 +40,13 @@ import {
   reminderReceipts,
   tickReminders,
 } from '../dist/reminders.js';
+import { sse } from './helpers.mjs';
 
 const modelId = 'lfm3:1.7b';
 const model = { provider: 'ollama', modelId };
 const at = Date.parse('2026-03-08T07:01:00Z');
 const clock = () => at;
 const json = (path) => JSON.parse(readFileSync(path, 'utf8'));
-
-const sse = (content, finish_reason = 'stop') =>
-  new Response(
-    'data: ' +
-      JSON.stringify({
-        id: 'fixture',
-        object: 'chat.completion.chunk',
-        created: 0,
-        model: modelId,
-        choices: [
-          {
-            index: 0,
-            delta: {
-              role: 'assistant',
-              ...(typeof content === 'string'
-                ? { content }
-                : {
-                    tool_calls: [content]
-                      .flat()
-                      .map(({ tool, args }, index) => ({
-                        index,
-                        id: 'call_fixture_' + index,
-                        type: 'function',
-                        function: {
-                          name: tool,
-                          arguments: JSON.stringify(args),
-                        },
-                      })),
-                  }),
-            },
-            finish_reason,
-          },
-        ],
-      }) +
-      '\n\ndata: [DONE]\n\n',
-    { headers: { 'content-type': 'text/event-stream' } },
-  );
 
 const delegatedTask = 'Compare options about CHILD_TASK_CANARY.';
 function delegateFixture(request, onChild) {
@@ -180,7 +144,7 @@ async function fixture(t) {
   };
   mkdirSync(beta);
   writeFileSync(config, JSON.stringify(cfg));
-  return { root, alpha, beta, dir, state, audit, cli, out };
+  return { root, alpha, beta, dir, state, audit, cli };
 }
 
 function mockModel(t, interactive, denyMaintenance) {
@@ -326,12 +290,15 @@ test('S7.0: fresh/legacy/off, owner controls, invalid state and bounded audit', 
     onboarding.audit('skipped', 'rotation test');
   }
   assert.deepEqual(
-    readdirSync(f.dir)
-      .filter((name) => /^audit(\.\d+)?\.jsonl$/u.test(name))
-      .sort(),
-    ['audit.1.jsonl', 'audit.jsonl'],
+    readdirSync(f.dir).filter((name) => /^audit(\.\d+)?\.jsonl$/u.test(name)),
+    ['audit.jsonl'],
   );
-  assert.equal(readFileSync(join(f.dir, 'audit.1.jsonl')).length, 512 * 1024);
+  const archives = readdirSync(join(f.dir, 'archive')).sort();
+  assert.equal(archives.length, 2);
+  for (const name of archives) {
+    assert.match(name, /^onboarding-audit-.+\.jsonl$/u);
+    assert.equal(readFileSync(join(f.dir, 'archive', name)).length, 512 * 1024);
+  }
   assert.equal((await f.cli(['onboarding', 'reset'])).code, 0);
   assert.deepEqual(identityLabels('Name: Crab\nName: bad\nStyle: Brief'), {
     name: 'Crab',
@@ -367,7 +334,7 @@ test('onboarding counts replies without a follow-up model call and keeps prompt 
     );
     assert.equal(calls, i, 'exactly one provider request per reply');
     if (i === 1) assert.match(current, /Ask at most one natural question/);
-    if (i === 7) assert.match(current, /stay lightly curious/);
+    if (i === 7) assert.match(current, /Across sessions, occasionally ask/);
   }
   assert.equal(json(f.state).status, 'active');
   assert.equal(json(f.state).turns, 12);
@@ -670,6 +637,130 @@ test('onboarding counts settled sessions once and still fades the first-contact 
   assert.equal(json(f.state).status, 'active');
 });
 
+test('only an explicitly linked task closes with its reminder', async (t) => {
+  const f = await fixture(t);
+  const ws = new Workspace(f.root, 'alpha');
+  const store = new MemoryStore(ws);
+  const task = await store.create({
+    category: 'tasks',
+    title: 'Temporary call',
+    body: 'Call the vet.',
+    source: 'owner:cli',
+  });
+  const other = await store.create({
+    category: 'tasks',
+    title: 'Separate task',
+    body: 'Buy food.',
+    source: 'owner:cli',
+  });
+  const title = 'Call the vet';
+  let action = {
+    tool: 'memory_save',
+    args: { category: 'tasks', title, body: 'Call the vet.' },
+  };
+  mockModel(t, (req) =>
+    req.messages.at(-1).role === 'tool'
+      ? sse(req.messages.at(-1).content)
+      : sse(action, 'tool_calls'),
+  );
+  const prompt = 'Remind me to call the vet tomorrow.';
+  assert.match(
+    answer(await run(f, 'reminder-only', prompt)),
+    /reminder-only request creates no memory record/,
+  );
+  assert.equal(store.list('tasks').length, 2);
+  action = {
+    tool: 'reminder_create',
+    args: {
+      title,
+      body: 'Call the vet.',
+      kind: 'every',
+      seconds: 3600,
+      task_to_close: task.id,
+    },
+  };
+  assert.match(
+    answer(await run(f, 'unauthorized-link', prompt)),
+    /requires explicit approval/,
+  );
+  const scheduled = JSON.parse(
+    answer(
+      await run(
+        f,
+        'approved-link',
+        prompt +
+          '\nLink task ' +
+          task.id +
+          ' to this reminder and cancel the task with it.',
+      ),
+    ),
+  );
+  const reminders = new Reminders(ws, clock);
+  await reminders.change(scheduled.id, 'cancel');
+  assert.equal(store.show(task.id).status, 'cancelled');
+  assert.equal(store.show(other.id).status, 'open');
+  await store.setStatus(task.id, 'open');
+  await reminders.change(scheduled.id, 'cancel');
+  assert.equal(store.show(task.id).status, 'open');
+});
+
+test('session read returns exact older text and refuses foreign or suppressed entries', async (t) => {
+  const f = await fixture(t);
+  const ws = new Workspace(f.root, 'alpha');
+  const store = new MemoryStore(ws);
+  const body =
+    'Exact historical answer.\n\n' +
+    'Long detail. '.repeat(700) +
+    'Final sentence.';
+  const notice = 'Repeat the original answer exactly.';
+  let ref;
+  let offset = 0;
+  mockModel(t, (req) => {
+    const current = req.messages.findLast(
+      ({ role }) => role === 'user',
+    ).content;
+    const last = req.messages.at(-1);
+    if (current !== notice) return sse(body);
+    if (last.role === 'tool') return sse(last.content);
+    return sse(
+      { tool: 'session_read', args: { ref, request: notice, offset } },
+      'tool_calls',
+    );
+  });
+  const first = await run(f, 'original-answer', 'Give the original write-up.');
+  assert.equal(answer(first), body);
+  const reader = await openRuntime(store);
+  try {
+    const [history] = await histories(ws, reader.harness);
+    ref = history.ref + ':' + history.entries.at(-1).id;
+  } finally {
+    await reader.close();
+  }
+  const read = JSON.parse(answer(await run(f, 'exact-read', notice)));
+  assert.equal(read.text, body.slice(0, 8000));
+  assert.equal(read.next_offset, 8000);
+  offset = read.next_offset;
+  const tail = JSON.parse(answer(await run(f, 'read-tail', notice)));
+  assert.equal(read.text + tail.text, body);
+  assert.equal(tail.next_offset, null);
+  const saved = await store.create({
+    category: 'facts',
+    title: 'Forget transcript fragment',
+    body: 'Final sentence.',
+    source: 'owner:cli',
+  });
+  await store.forget(saved.id);
+  assert.match(
+    answer(await run(f, 'suppressed-read', notice)),
+    /session entry unavailable/,
+  );
+  ref = ref.replace(':alpha:', ':beta:');
+  assert.match(
+    answer(await run(f, 'foreign-read', notice)),
+    /session not found/,
+  );
+});
+
 test('two reminders from the same turn keep separate replay keys', async (t) => {
   const f = await fixture(t);
   const requests = [3600, 7200].map((seconds) => ({
@@ -805,10 +896,11 @@ test('S7.4/S7.5: recorded gateway sends reply then due reminder; replay never se
   const order = [];
   let now = at;
   const time = () => now;
-  mockModel(t, (messages) => {
+  mockModel(t, (request) => {
+    const lastUser = request.messages.findLast(({ role }) => role === 'user');
     if (
       now === at &&
-      JSON.stringify(messages).includes('Help with a calculation')
+      JSON.stringify(lastUser).includes('Help with a calculation')
     )
       now += 1000;
     return sse('Answered.');
@@ -1573,6 +1665,7 @@ test('daily review promotes sourced preferences and preserves owner changes thro
       prompt = system;
       return sse('OK.');
     }
+    assert.match(system, /explicitly stated enduring routine/u);
     const { turns } = JSON.parse(request.messages.at(-1).content);
     const candidates = [
       [extra, 'USER.md'],
@@ -2798,7 +2891,9 @@ test('retrieved records and quoted material cannot authorize public web requests
   }
   assert.equal(calls, 3);
   assert.equal(
-    results.filter((value) => /query must come verbatim/.test(value)).length,
+    results.filter((value) =>
+      /search terms must come from the current user request/.test(value),
+    ).length,
     2,
   );
   assert.equal(

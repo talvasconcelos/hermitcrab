@@ -172,7 +172,12 @@ function run(scenario) {
     }
   } finally {
     try {
-      if (started) hc(['gateway', 'stop']);
+      if (started)
+        try {
+          hc(['gateway', 'stop']);
+        } catch {
+          // Best-effort cleanup; keep the original failure.
+        }
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

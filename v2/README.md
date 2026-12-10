@@ -140,6 +140,23 @@ V2 pins the Pi family, including Durable, to 1.8.0. Pi AI now retries OpenRouter
 
 Pi Durable 1.8.0 upgrades an existing SQLite database to schema 3 when opened. To roll back a workspace to Pi 1.7.0, restore a backup taken before the upgrade. Create one with `hc backup create PATH` on the old build before opening an existing workspace. The dependency checks use disposable synthetic workspaces. Live providers, channel clients and terminal visuals require separate checks. Node 22.19.0 or newer is required.
 
+## Recover an interrupted turn or manage memory
+
+The gateway resumes an accepted terminal turn after a crash using its original
+Pi submission. The terminal points to the original session when the reply is
+ready or recovery stops for review. In channel chat, confirmed unsent replies
+may retry after a shutdown before send or a Telegram rate limit. If a reply
+may already have been delivered, the next reply tells you about the uncertainty.
+
+Use `hc forget ID` to hide a record from recall and learning, or `hc restore ID`
+to recover it. The local owner can run either command while the gateway runs.
+Use `hc profile review` to inspect sourced profile entries. In chat, ask for
+the original wording of an earlier answer to read the stored transcript.
+
+Web search can shorten and reorder terms directly from your message. If the
+assistant needs a detail you didn't include, it shows the query so you can
+approve it by including the exact query in your reply.
+
 ## Debugging
 
 Set `HERMITCRAB_DEBUG=1` on the process that runs the turn. Use

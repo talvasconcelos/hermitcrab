@@ -7,7 +7,12 @@ import { pathToFileURL } from 'node:url';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable';
 import { npubEncode } from 'nostr-tools/nip19';
-import { MemoryStore, memoryCategory, type Boundary } from './memory/store.js';
+import {
+  changeSuppression,
+  MemoryStore,
+  memoryCategory,
+  type Boundary,
+} from './memory/store.js';
 import { initOnboarding, initProfiles, Onboarding } from './onboarding.js';
 import { allow } from './policy.js';
 import { Audit } from './audit.js';
@@ -15,7 +20,6 @@ import { archive } from './archive.js';
 import {
   channelReceipts,
   gatewayConfig,
-  localSocket,
   runGateway,
   type Channel,
 } from './channel.js';
@@ -396,8 +400,8 @@ export async function main(
       const ws = new Workspace(resolved, slug);
       ws.authorize();
       allow(ws, 'admin');
-      if (existsSync(localSocket(ws))) {
-        const connection = await connectLocal(ws);
+      const connection = await connectGateway(ws);
+      if (connection) {
         try {
           const approval = await connection.command(
             'approve-shell',
@@ -423,10 +427,40 @@ export async function main(
       // A first run set up its own short leases, then hands off to chat, which
       // must not fight the gateway for the writer lease.
       firstRun;
-    const lock =
-      isReadOnly(selected, args) || settingsOnly
-        ? undefined
-        : lockWorkspace(path);
+    let lock: ReturnType<typeof lockWorkspace> | undefined;
+    if (!isReadOnly(selected, args) && !settingsOnly) {
+      try {
+        lock = lockWorkspace(path);
+      } catch (error) {
+        if (
+          !(error instanceof Refusal) ||
+          error.code !== 'writer_busy' ||
+          (command !== 'forget' && command !== 'restore') ||
+          args.length !== 1
+        )
+          throw error;
+        const ws = new Workspace(resolve(path), slug);
+        allow(ws, 'admin');
+        const connection = await connectGateway(ws);
+        if (!connection) throw error;
+        try {
+          await gatewayState(ws, connection);
+          const { value } = await connection.command(command, args);
+          console.log(
+            json ? JSON.stringify(value) : human(command, args, value),
+          );
+          return 0;
+        } catch (failure) {
+          refuse(
+            failure instanceof Error
+              ? failure.message
+              : 'local memory change failed',
+          );
+        } finally {
+          connection.close();
+        }
+      }
+    }
     const rootPath = lock
       ? lock.root
       : (() => {
@@ -733,14 +767,11 @@ export async function main(
             'usage: session list|show REF|search TEXT|export REF|reset REF|new [MODEL | PROVIDER MODEL]|failure SUBMISSION_REF',
           );
         }
-        const selected =
-          a === 'new'
-            ? b
-              ? c
-                ? { provider: b, modelId: c }
-                : namedModel(ws, b)
-              : configuredModel(ws)
-            : undefined;
+        let selected: ReturnType<typeof configuredModel> | undefined;
+        if (a === 'new') {
+          if (!b) selected = configuredModel(ws);
+          else selected = c ? { provider: b, modelId: c } : namedModel(ws, b);
+        }
         const runtime = await openRuntime(store, selected, clock);
         try {
           if (a === 'reset') result = await runtime.reset(liveRef(ws, b));
@@ -926,7 +957,7 @@ export async function main(
             id: b,
           };
           trail.record('owner.attempt', row);
-          const value = reminders.change(b, a);
+          const value = await reminders.change(b, a);
           trail.record('owner.result', { ...row, status: value.status });
           result = value;
         } else refuse(`usage: ${reminderUsage}`);
@@ -968,7 +999,10 @@ export async function main(
         } else refuse('usage: journal list|show [YYYY-MM-DD]|append TEXT');
       } else if (
         command === 'list' &&
-        (args.length === 0 || (args.length === 1 && a))
+        (args.length === 0 ||
+          (args.length === 1 &&
+            a &&
+            !['add', 'show', 'check', 'uncheck', 'remove', 'undo'].includes(a)))
       ) {
         result = a ? store.memoryList(memoryCategory(a)) : store.list();
       } else if (
@@ -976,7 +1010,7 @@ export async function main(
         ['add', 'show', 'check', 'uncheck', 'remove', 'undo'].includes(
           a ?? '',
         ) &&
-        args.length >= 2
+        args.length >= 1
       ) {
         // A checklist is addressed by a title, which may contain spaces.
         const operation = a!;
@@ -1048,20 +1082,23 @@ export async function main(
       } else if (command === 'show' && args.length === 1)
         result = store.show(a);
       else if (
+        (command === 'forget' || command === 'restore') &&
+        args.length === 1
+      ) {
+        await idle();
+        result = await changeSuppression(store, trail, command, a);
+      } else if (
         (command === 'correct' && args.length === 3) ||
         (command === 'undo' &&
-          (args.length === 1 ||
-            (args.length === 2 && /^[1-9][0-9]*$/.test(b)))) ||
-        ((command === 'forget' || command === 'restore') && args.length === 1)
+          (args.length === 1 || (args.length === 2 && /^[1-9][0-9]*$/.test(b))))
       ) {
         await idle();
         const owner = { identity: ws.identity, command, id: a };
         trail.record('owner.attempt', owner);
-        if (command === 'correct') result = await store.correct(a, b, c);
-        else if (command === 'undo')
-          result = await store.undo(a, b ? Number(b) : undefined);
-        else if (command === 'forget') result = await store.forget(a);
-        else result = await store.restore(a);
+        result =
+          command === 'correct'
+            ? await store.correct(a, b, c)
+            : await store.undo(a, b ? Number(b) : undefined);
         trail.record('owner.result', {
           ...owner,
           status:

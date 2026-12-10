@@ -94,6 +94,21 @@ export type Boundary = (
     | 'archive-staged',
 ) => Promise<void>;
 
+export async function changeSuppression(
+  store: MemoryStore,
+  audit: Audit,
+  command: 'forget' | 'restore',
+  id: string,
+) {
+  store.ws.authorize();
+  if (!uuid.test(id)) refuse('invalid fact ID');
+  const row = { identity: store.ws.identity, command, id };
+  audit.record('owner.attempt', row);
+  const result = await store[command](id);
+  audit.record('owner.result', { ...row, status: result.status });
+  return result;
+}
+
 export class MemoryStore {
   constructor(
     readonly ws: Workspace,

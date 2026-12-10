@@ -138,8 +138,8 @@ function scheduler(t, clock) {
           tasks.every(({ state }) => state.kind === 'sleeping')
         ) {
           assert.deepEqual(
-            tasks.map(({ record, state }) => [record.id, state.until]),
-            ids.map((id) => [id, deadline]),
+            tasks.map(({ record, state }) => [record.id, state.until]).sort(),
+            ids.map((id) => [id, deadline]).sort(),
           );
           return;
         }

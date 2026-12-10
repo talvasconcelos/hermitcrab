@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import {
   cpSync,
   existsSync,
@@ -27,6 +26,7 @@ import { coreTools, openRuntime, releasePhase } from '../dist/pi/runtime.js';
 import { metaOf } from '../dist/records.js';
 import { RecordStore } from '../dist/stores.js';
 import { Workspace } from '../dist/workspace.js';
+import { cliRun } from './helpers.mjs';
 
 const source = fileURLToPath(new URL('./fixture', import.meta.url));
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
@@ -39,24 +39,7 @@ function fixture(t) {
   cpSync(source, root, { recursive: true });
   return root;
 }
-const run = (root, args, options = {}) =>
-  spawnSync(
-    process.execPath,
-    [
-      '--disable-warning=ExperimentalWarning',
-      cli,
-      '--workspace',
-      root,
-      '--identity',
-      options.identity ?? 'alpha',
-      ...args,
-    ],
-    {
-      encoding: 'utf8',
-      timeout: 30_000,
-      env: { ...env, ...options.env },
-    },
-  );
+const run = cliRun({ cli, env });
 const ok = (root, args, options) => {
   const result = run(root, args, options);
   assert.equal(result.status, 0, result.stderr);
@@ -64,7 +47,11 @@ const ok = (root, args, options) => {
 };
 const json = (root, args, options) =>
   JSON.parse(
-    ok(root, args.includes('--json') ? args : [...args, '--json'], options),
+    ok(
+      root,
+      args.includes('--json') ? args : [...args, '--json'],
+      options,
+    ).trim(),
   );
 const refused = (root, args, pattern) => {
   const result = run(root, args);

@@ -186,12 +186,16 @@ export function hostedAllowed(
   policy: { hosted: { enabled: boolean; models: string[] } },
   selected: { provider: string; modelId: string },
 ) {
+  if (!policy.hosted.enabled) return false;
+  if (policy.hosted.models.includes(`${selected.provider}/${selected.modelId}`))
+    return true;
+  // Some OpenRouter routes are written as `openrouter/<model>`, which is also
+  // the stored short form for provider `openrouter`. Accept only that shape: a
+  // direct-provider grant such as `anthropic/<model>` must never authorize the
+  // same model id through OpenRouter.
   return (
-    policy.hosted.enabled &&
-    (policy.hosted.models.includes(
-      `${selected.provider}/${selected.modelId}`,
-    ) ||
-      (selected.provider === 'openrouter' &&
-        policy.hosted.models.includes(selected.modelId)))
+    selected.provider === 'openrouter' &&
+    selected.modelId.startsWith('openrouter/') &&
+    policy.hosted.models.includes(selected.modelId)
   );
 }

@@ -49,6 +49,10 @@ case "$1" in
       exit 1
     }
     ;;
+  http://*|ftp://*|file://*)
+    printf 'Only https:// downloads are supported; pass a local archive path instead.\n' >&2
+    exit 1
+    ;;
   *)
     [ "$#" -eq 1 ] || usage
     [ -f "$1" ] || { printf 'Package archive not found.\n' >&2; exit 1; }
@@ -56,4 +60,8 @@ case "$1" in
     package=$(realpath "$1") ;;
 esac
 npm install --global --prefix "$prefix" --ignore-scripts --no-audit --no-fund -- "$package"
+[ -f "$prefix/lib/node_modules/hermitcrab-v2/dist/cli.js" ] || {
+  printf 'Installed package has no dist/cli.js; the archive was packed without a build.\n' >&2
+  exit 1
+}
 printf '\nInstalled HermitCrab. Run:\n  %s/bin/hc setup\n  %s/bin/hc chat\n' "$prefix" "$prefix"

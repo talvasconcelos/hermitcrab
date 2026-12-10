@@ -141,13 +141,10 @@ export function scriptedProvider() {
         command.cutoff === 'thinking'
           ? [{ type: 'thinking', thinking: 'Fixture reasoning only.' }]
           : [{ type: 'text', text: 'A fixture answer that ran out of room' }];
-    return fauxAssistantMessage(content, {
-      stopReason: content.some((c) => c.type === 'toolCall')
-        ? 'toolUse'
-        : cutOff
-          ? 'length'
-          : 'stop',
-    });
+    let stopReason: 'toolUse' | 'length' | 'stop' = 'stop';
+    if (content.some((c) => c.type === 'toolCall')) stopReason = 'toolUse';
+    else if (cutOff) stopReason = 'length';
+    return fauxAssistantMessage(content, { stopReason });
   };
   const stream: ProviderStreams['stream'] = (model, context, options) => {
     faux.appendResponses([respond]);

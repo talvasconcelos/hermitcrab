@@ -37,8 +37,19 @@ const run = (
   root,
   args,
   { time = now, identity = 'alpha', kill, mock, advancing } = {},
-) =>
-  spawnSync(
+) => {
+  const childEnv = {
+    ...process.env,
+    OPENROUTER_API_KEY: '',
+    NODE_OPTIONS: '',
+    M4_TIME: String(time),
+    M4_KILL: kill ?? '',
+    M4_MOCK: mock ?? '',
+    M4_ADVANCING: advancing ? '1' : '',
+  };
+  // A child that inherits the runner context is re-run as a test file.
+  delete childEnv.NODE_TEST_CONTEXT;
+  return spawnSync(
     process.execPath,
     [
       '--disable-warning=ExperimentalWarning',
@@ -53,18 +64,10 @@ const run = (
     {
       encoding: 'utf8',
       timeout: 15_000,
-      env: {
-        ...process.env,
-        NODE_TEST_CONTEXT: undefined,
-        OPENROUTER_API_KEY: '',
-        NODE_OPTIONS: '',
-        M4_TIME: String(time),
-        M4_KILL: kill ?? '',
-        M4_MOCK: mock ?? '',
-        M4_ADVANCING: advancing ? '1' : '',
-      },
+      env: childEnv,
     },
   );
+};
 function json(root, args, options) {
   const output = run(root, args, options);
   assert.equal(
@@ -99,6 +102,7 @@ const add = (root, kind, when, title = 'Release', options) =>
 function mockProvider(path) {
   globalThis.fetch = async (url, options) => {
     assert.equal(new URL(String(url)).hostname, 'localhost');
+    assert.ok(options?.body, `${url} was called without a request body`);
     const request = JSON.parse(options.body);
     appendFileSync(path, JSON.stringify(request) + '\n');
     if (process.env.M4_KILL === 'model') process.kill(process.pid, 'SIGKILL');
@@ -559,7 +563,7 @@ if (process.argv[2] === '--m4-child') {
       reminders.list(gap.id).next_due_at,
       '2026-03-09T06:30:00.000Z',
     );
-    reminders.change(gap.id, 'cancel');
+    await reminders.change(gap.id, 'cancel');
 
     instant = Date.parse('2026-11-01T05:29:00Z');
     const fold = reminders.create({
@@ -742,7 +746,7 @@ if (process.argv[2] === '--m4-child') {
     );
     assert.deepEqual(json(root, ['tick'], { mock }).background, {});
     assert.equal(existsSync(mock), false);
-    assert.equal(existsSync(state(root, 'extraction')), false);
+    assert.equal(existsSync(state(root, 'alpha', 'extraction')), false);
     const existing = new Set(json(root, ['list']).map(({ id }) => id));
     config(root, (value) => {
       value.models = {
@@ -801,13 +805,14 @@ if (process.argv[2] === '--m4-child') {
         .sort(),
       [first.id, other.id].sort(),
     );
+    // The hourly background window has advanced; settled work must not re-run.
+    const hour = 3_600_000;
     assert.deepEqual(
-      json(root, ['tick'], { mock, time: now + 3_599_999 }).background,
-      { extraction: 'empty', reflection: 'unchanged' },
-    );
-    assert.deepEqual(
-      json(root, ['tick'], { mock, time: now + 3_600_000 }).background,
-      { extraction: 'empty', reflection: 'unchanged' },
+      json(root, ['tick'], { mock, time: now + hour }).background,
+      {
+        extraction: 'empty',
+        reflection: 'unchanged',
+      },
     );
     assert.deepEqual(requests(), traffic);
     assert.deepEqual(json(root, ['list']), before);

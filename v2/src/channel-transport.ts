@@ -244,12 +244,13 @@ export async function telegram(
                 'venue',
                 'poll',
               ].filter((key) => Object.hasOwn(msg, key));
-              const candidate =
-                attachment.length === 1 && !msg.media_group_id
-                  ? Array.isArray(msg.photo)
-                    ? msg.photo.at(-1)
-                    : msg.document
-                  : undefined;
+              const candidate = (() => {
+                if (attachment.length !== 1 || msg.media_group_id)
+                  return undefined;
+                return Array.isArray(msg.photo)
+                  ? msg.photo.at(-1)
+                  : msg.document;
+              })();
               const file = object(candidate)
                 ? {
                     id: candidate.file_id,
@@ -416,6 +417,7 @@ export async function telegram(
         if (end < text.length && /[\uDC00-\uDFFF]/u.test(text[end])) end--;
         if (signal.aborted || stop.aborted || !authorize())
           return sent ? 'uncertain' : 'failed';
+        let throttled = false;
         const result = await call(
           'sendMessage',
           {
@@ -433,7 +435,10 @@ export async function telegram(
           12_000,
           stop,
           authorize,
-          report,
+          (reason, status) => {
+            throttled = status === 429;
+            report?.(reason, status);
+          },
         );
         if (
           !object(result) ||
@@ -441,7 +446,7 @@ export async function telegram(
           String(result.chat.id) !== chat ||
           !numericId(String(result.message_id))
         )
-          return 'uncertain';
+          return throttled && !sent ? 'failed' : 'uncertain';
         sent = true;
         start = end;
       }
@@ -639,7 +644,7 @@ export function nostr(
         const hits = new Map(
           [...batch, ...sameSecond].map((wrap) => [wrap.id, wrap]),
         );
-        if (sameSecond.length <= limit)
+        if (sameSecond.length >= limit)
           io.warn('Nostr relay may have truncated catch-up within one second');
         yield* hits.values();
       }

@@ -208,7 +208,9 @@ export function modelSpec(value: unknown): RegistryModel {
 
 // Validate the complete workspace document before any read or write. Writes
 // publish only after this passes, so an invalid update leaves the old file.
-export function validateWorkspace(value: unknown): WorkspacePolicy {
+export function validateWorkspace(
+  value: unknown,
+): Omit<WorkspacePolicy, 'policy'> {
   if (!object(value) || value.version !== 2 || value.disposable !== true)
     refuse('expected disposable v2 workspace');
   if (typeof value.id !== 'string' || !uuid.test(value.id))
@@ -339,7 +341,6 @@ export function validateWorkspace(value: unknown): WorkspacePolicy {
     refuse('invalid workspace.owner (expected a configured identity slug)');
   return {
     id: value.id,
-    policy: {} as Identity,
     owner: typeof value.owner === 'string' ? value.owner : undefined,
     models,
     ...(modelTuning ? { modelTuning } : {}),
@@ -361,7 +362,8 @@ export function lockWorkspace(input: string) {
     const lock = spawnSync('flock', ['-n', '-E', '73', '3'], {
       stdio: ['ignore', 'ignore', 'ignore', fd],
     });
-    if (lock.status === 73) refuse('workspace already has a writer');
+    if (lock.status === 73)
+      refuse('workspace already has a writer', 'writer_busy');
     if (lock.status !== 0)
       refuse('workspace writer lock unavailable (requires util-linux flock)');
     return { root, close: () => closeSync(fd) };

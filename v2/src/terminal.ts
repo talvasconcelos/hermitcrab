@@ -294,7 +294,7 @@ export async function interactiveChat(
       true,
       text.startsWith('/') && text !== '/resume'
         ? 'Waiting for gateway…'
-        : undefined,
+        : 'Sending · Esc to stop',
     );
     try {
       if (text.startsWith('/')) {

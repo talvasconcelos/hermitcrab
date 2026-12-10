@@ -74,7 +74,7 @@ test('one normalized claim from a source stays one record while distinct claims 
     body: 'I prefer Ceylon tea in the morning.',
     source,
   });
-  assert.equal('id' in tea, true, JSON.stringify(tea));
+  assert.ok('id' in tea, JSON.stringify(tea));
   assert.equal(
     store.findSourceRecord(
       'facts',

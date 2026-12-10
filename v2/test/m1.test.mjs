@@ -16,7 +16,7 @@ import fs, {
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
@@ -95,11 +95,28 @@ const tool = (entries, name) =>
   entries
     .flatMap((e) => (e.kind === 'pi.tool-result' ? e.model : []))
     .filter((e) => e.toolName === name);
+// Every file a replay could write, keyed by its path so same-named files in
+// different subdirectories stay distinct: records, version snapshots,
+// suppression copies and correction intents.
 const manifest = (root) =>
-  readdirSync(memory(root), { recursive: true, withFileTypes: true })
-    .filter((e) => e.isFile())
-    .map((e) => [e.name, sha(readFileSync(join(e.parentPath, e.name)))])
-    .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+  [
+    memory(root),
+    join(root, system, 'alpha', 'memory'),
+    join(root, system, 'alpha', 'corrections'),
+  ]
+    .flatMap((tree) => {
+      if (!existsSync(tree)) return [];
+      return (
+        readdirSync(tree, { recursive: true, withFileTypes: true })
+          // `.status` marks a correction as resumed; it is operational, not evidence.
+          .filter((entry) => entry.isFile() && !entry.name.endsWith('.status'))
+          .map((entry) => {
+            const path = join(entry.parentPath, entry.name);
+            return [relative(root, path), sha(readFileSync(path))];
+          })
+      );
+    })
+    .sort((a, b) => a[0].localeCompare(b[0]));
 
 async function inspect(root, identity = 'alpha') {
   const storage = await openNodeSqliteStorage(join(root, system, 'pi.sqlite'), {
@@ -554,12 +571,12 @@ for (const field of ['original', 'intended']) {
       );
       const intent = JSON.parse(readFileSync(path, 'utf8'));
       const canonical = intent.data[field];
-      intent.data[field] =
-        encoding === 'invalid-character'
-          ? `!${canonical}`
-          : encoding === 'whitespace'
-            ? `${canonical}\n`
-            : `${canonical}=`;
+      const tampered = {
+        'invalid-character': `!${canonical}`,
+        whitespace: `${canonical}\n`,
+        'excess-padding': `${canonical}=`,
+      };
+      intent.data[field] = tampered[encoding];
       assert.deepEqual(
         Buffer.from(intent.data[field], 'base64'),
         Buffer.from(canonical, 'base64'),
@@ -843,7 +860,9 @@ const hostedTurn = (model = hostedModel) => [
   'hosted-request',
   'Synthetic fixture request.',
 ];
-const setHosted = (root, enabled, models = [hostedModel]) => {
+// Consent is stored as `provider/modelId`: the OpenRouter route needs its own
+// entry and must not inherit a direct-provider grant for the same model id.
+const setHosted = (root, enabled, models = [`openrouter/${hostedModel}`]) => {
   const path = join(root, config);
   const value = JSON.parse(readFileSync(path));
   value.identities.alpha.hosted = { enabled, models };
@@ -873,7 +892,7 @@ test('hosted policy denies before transport and revocation preserves the origina
     run(root, 'alpha', hostedTurn(), { testHost: true }),
     /credentials missing; run provider login openrouter/,
   );
-  setHosted(root, true, ['openai/not-a-model']);
+  setHosted(root, true, ['openrouter/openai/not-a-model']);
   deniedWithoutRequest(
     run(root, 'alpha', hostedTurn('openai/not-a-model'), hosted),
     /model not in the .* catalog/,
