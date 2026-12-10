@@ -7,11 +7,12 @@ const event = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*$/u;
 const field = /^[a-z][a-z0-9_]{0,47}$/u;
 const archive = /^audit-[0-9A-Za-z]+(?:-[0-9]+)?\.jsonl$/u;
 const maxValue = 200;
+const egressLimits: Record<string, number> = { query: 500, host: 253 };
 
-// Append-only JSONL evidence for owner and model actions. Rows carry event names,
-// identity, record IDs and digests only: never fact bodies, prompts, tool arguments
-// or credentials. A mutation is recorded before it runs, so an unavailable trail
-// blocks it rather than leaving an unrecorded write.
+// Append-only JSONL evidence for owner and model actions. Web egress records the
+// authorized search phrase or URL host. Other rows carry metadata and digests,
+// never fact bodies, prompts, raw tool arguments or credentials. A mutation is
+// recorded before it runs, so an unavailable trail blocks it.
 export class Audit {
   constructor(
     readonly dir: string,
@@ -34,7 +35,9 @@ export class Audit {
       if (!field.test(key)) refuse('invalid audit field');
       if (typeof item === 'string') {
         if (/[\u0000-\u001f\u007f]/u.test(item)) refuse('invalid audit value');
-        row[key] = item.length > maxValue ? item.slice(0, maxValue) : item;
+        const limit =
+          name === 'tool.egress' ? (egressLimits[key] ?? maxValue) : maxValue;
+        row[key] = item.slice(0, limit);
       } else if (typeof item === 'number') {
         if (!Number.isFinite(item)) refuse('invalid audit value');
         row[key] = item;

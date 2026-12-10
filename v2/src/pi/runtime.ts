@@ -464,7 +464,9 @@ export async function openRuntime(
       args: Record<string, unknown>,
       id: Conversation['id'],
       task: string,
-      action: () => unknown,
+      action: (
+        recordEgress: (details: { query: string } | { host: string }) => void,
+      ) => unknown,
       failure = 'memory operation failed',
     ) => {
       const row = {
@@ -481,7 +483,9 @@ export async function openRuntime(
       audit.record('tool.attempt', row);
       try {
         guard(id);
-        const value = await action();
+        const value = await action((details) =>
+          audit.record('tool.egress', { ...row, ...details }),
+        );
         if (
           typeof value === 'object' &&
           value !== null &&
@@ -1483,14 +1487,13 @@ export async function openRuntime(
               args,
               api.conversationId,
               String(api.taskId),
-              async () => {
-                const page = await fetchPage(
-                  await allowedWebUrl(api.conversationId, args.url),
-                  {
-                    authorize: () => guard(api.conversationId),
-                    signal: context.abortSignal,
-                  },
-                );
+              async (recordEgress) => {
+                const url = await allowedWebUrl(api.conversationId, args.url);
+                recordEgress({ host: new URL(url).hostname });
+                const page = await fetchPage(url, {
+                  authorize: () => guard(api.conversationId),
+                  signal: context.abortSignal,
+                });
                 const clipped = page.text.slice(0, 12_000);
                 return {
                   url: page.url,
@@ -1523,7 +1526,7 @@ export async function openRuntime(
               args,
               api.conversationId,
               String(api.taskId),
-              async () => {
+              async (recordEgress) => {
                 const requested = args.query.trim().replace(/\s+/gu, ' ');
                 const current = await admittedText(api.conversationId);
                 const phrase = (message: string) =>
@@ -1602,6 +1605,7 @@ export async function openRuntime(
                     'not_approved',
                   );
                 guard(api.conversationId);
+                recordEgress({ query });
                 const results = await searchWeb(
                   query,
                   args.count === undefined ? 5 : args.count,
