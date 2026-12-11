@@ -105,6 +105,14 @@ function mockProvider(path) {
           name: 'list_remove',
           args: { list: 'Groceries', item: 'milk' },
         });
+      else if (
+        results.length === 1 &&
+        /may have partially run/u.test(results[0].content)
+      )
+        calls.push({
+          name: 'list_remove',
+          args: { list: 'Groceries', item: 'milk chocolate' },
+        });
     } else if (tick) {
       if (results.length === 0)
         calls.push({ name: 'list_items', args: { list: 'Groceries' } });
@@ -150,7 +158,7 @@ function mockProvider(path) {
           role: 'assistant',
           tool_calls: calls.map(({ name, args }, index) => ({
             index,
-            id: `m5_${index}`,
+            id: remove ? `m5_remove_${results.length}_${index}` : `m5_${index}`,
             type: 'function',
             function: { name, arguments: JSON.stringify(args) },
           })),
@@ -684,10 +692,13 @@ if (process.argv[2] === '--m5-child') {
       'milk chocolate',
     ]);
 
-    assert.equal(
-      ok(root, 'alpha', ['resume', 'ollama', model, token], options).status,
-      'done',
+    const resumed = ok(
+      root,
+      'alpha',
+      ['resume', 'ollama', model, token],
+      options,
     );
+    assert.equal(resumed.status, 'done');
     assert.deepEqual(ok(root, 'alpha', ['list', 'show', id]).remaining, [
       'milk chocolate',
     ]);
@@ -702,10 +713,14 @@ if (process.argv[2] === '--m5-child') {
       .trim()
       .split('\n')
       .map(JSON.parse);
-    const result = requests
+    const results = requests
       .at(-1)
-      .messages.findLast(({ role }) => role === 'tool');
-    assert.match(result?.content, /interrupted and may have partially run/);
+      .messages.filter(({ role }) => role === 'tool')
+      .map(({ content }) => content)
+      .join('\n');
+    assert.match(results, /interrupted and may have partially run/u);
+    assert.match(results, /paused.*prior tool action/iu);
+    assert.match(resumed.warning, /paused.*prior tool action/iu);
   });
 
   test('chat creates a checklist and ticks it in a new session', async (t) => {

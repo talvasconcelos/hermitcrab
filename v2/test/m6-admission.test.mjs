@@ -41,6 +41,7 @@ import { channelReceipts, gatewayConfig, runGateway } from '../dist/channel.js';
 import { nostr, nostrKey, telegram } from '../dist/channel-transport.js';
 import { lockWorkspace, Refusal, sha, Workspace } from '../dist/workspace.js';
 import { MemoryStore } from '../dist/memory/store.js';
+import { initOnboarding, Onboarding } from '../dist/onboarding.js';
 import { RecordStore } from '../dist/stores.js';
 import { scriptedRef } from '../dist/pi/scripted.js';
 import { openRuntime, prefixFor } from '../dist/pi/runtime.js';
@@ -419,6 +420,12 @@ test('confirmed unsent replies retry after restart and uncertain replies surface
   const { ws, config } = workspace(t);
   let now = Date.parse('2026-11-20T12:00:00Z');
   const clock = () => now;
+  initOnboarding(ws.state, now);
+  const onboarding = new Onboarding(ws, clock);
+  const receipt = () =>
+    channelReceipts(ws).find(({ event: key }) =>
+      key.endsWith(':' + event.message),
+    );
   const first = await host(ws, [event], {
     clock,
     write(report) {
@@ -427,19 +434,45 @@ test('confirmed unsent replies retry after restart and uncertain replies surface
     },
   });
   assert.equal(first.length, 1);
-  assert.equal(channelReceipts(ws)[0].status, 'failed');
+  assert.equal(receipt().status, 'failed');
+  assert.equal(onboarding.state().turns, 0);
+  const retryPath = join(
+    ws.state,
+    'gateway',
+    'reply-outbox',
+    sha(receipt().event) + '.json',
+  );
+  const retained = readFileSync(retryPath);
+  await host(ws, [{ ...event, message: '71' }], { clock });
+  assert.equal(onboarding.state().turns, 1);
   now += 5_000;
   const retried = await host(ws, [], {
     clock,
     ready: async () => {
       for (let i = 0; i < 50; i++) {
-        if (channelReceipts(ws)[0].status === 'delivered') return;
+        if (receipt().status === 'delivered') return;
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
       assert.fail('known unsent reply did not retry');
     },
   });
   assert.deepEqual(retried, first);
+  assert.equal(onboarding.state().turns, 2);
+  writeFileSync(retryPath, retained);
+  assert.deepEqual(
+    await host(ws, [], {
+      clock,
+      ready: async () => {
+        for (let i = 0; i < 50; i++) {
+          if (!existsSync(retryPath)) return;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        assert.fail('delivered retry stayed queued');
+      },
+    }),
+    [],
+  );
+  assert.equal(onboarding.state().turns, 2);
   const second = { ...event, message: '8' };
   const failed = await host(ws, [second], { clock, write: () => 'uncertain' });
   assert.equal(failed.length, 1);

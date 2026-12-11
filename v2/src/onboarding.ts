@@ -25,7 +25,7 @@ import {
   type Workspace,
 } from './workspace.js';
 
-const stateLimit = 4096;
+const stateLimit = 8192;
 const auditLimit = 512 * 1024;
 const auditArchives = 5;
 const profileLimit = 64 * 1024;
@@ -51,6 +51,7 @@ type State = {
   last_extraction_turn: number;
   learning_retry?: number;
   last_submission?: number;
+  retried_submissions?: number[];
 };
 const section = '## Onboarding Insights';
 const about = '## About the person';
@@ -76,6 +77,7 @@ const fresh = (now: string): State => ({
   last_conversation: null,
   last_extraction_turn: 0,
   learning_retry: 0,
+  retried_submissions: undefined,
 });
 
 export function initOnboarding(root: string, now: number) {
@@ -308,7 +310,13 @@ export class Onboarding {
             !/^[1-9][0-9]{0,15}$/u.test(s.last_conversation) ||
             !Number.isSafeInteger(Number(s.last_conversation)))) ||
         (s.last_submission !== undefined &&
-          !count(s.last_submission, 1, Number.MAX_SAFE_INTEGER))
+          !count(s.last_submission, 1, Number.MAX_SAFE_INTEGER)) ||
+        (s.retried_submissions !== undefined &&
+          (!Array.isArray(s.retried_submissions) ||
+            s.retried_submissions.length > s.turns ||
+            !s.retried_submissions.every((id) =>
+              count(id, 1, Number.MAX_SAFE_INTEGER),
+            )))
       )
         refuse('invalid state');
       return s as State;
@@ -965,12 +973,14 @@ export class Onboarding {
     return { status: args.action, id };
   }
 
-  settle(conversation: string, submission: number) {
+  settle(conversation: string, submission: number, retried = false) {
     try {
       const state = this.state();
+      const last = state?.last_submission ?? 0;
+      const retries = state?.retried_submissions ?? [];
       if (
         state?.status !== 'active' ||
-        submission <= (state.last_submission ?? 0)
+        (retried ? retries.includes(submission) : submission <= last)
       )
         return;
       const turns = Math.min(maxTurns, state.turns + 1);
@@ -990,7 +1000,8 @@ export class Onboarding {
         turns,
         sessions,
         last_conversation: conversation,
-        last_submission: submission,
+        last_submission: Math.max(last, submission),
+        ...(retried ? { retried_submissions: [...retries, submission] } : {}),
         last_updated_at: this.now(),
         status: faded ? 'completed' : 'active',
       });

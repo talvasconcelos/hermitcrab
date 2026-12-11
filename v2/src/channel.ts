@@ -61,7 +61,7 @@ import {
   sha,
   stat,
 } from './workspace.js';
-import { liveRef, scopeOf, sessionView } from './pi/sessions.js';
+import { liveRef, parseRef, scopeOf, sessionView } from './pi/sessions.js';
 import { namedModel } from './models.js';
 
 export interface InboundEvent {
@@ -164,6 +164,7 @@ interface ReplyRetry {
   due: number;
   sending: boolean;
   notice?: string;
+  progress?: string;
 }
 
 const maxReplyBytes = 256 * 1024;
@@ -205,7 +206,10 @@ const requestKey = (ch: Pick<Channel, 'name' | 'account'>, e: InboundEvent) =>
  * limit is reported as incomplete instead of passing for an ordinary answer or
  * a missing one; the recorded submission and any tool effects stand.
  */
-function replyText(messages: readonly Message[] | undefined): string {
+function replyText(
+  messages: readonly Message[] | undefined,
+  warning?: string,
+): string {
   const text =
     messages
       ?.flatMap((message) =>
@@ -221,10 +225,29 @@ function replyText(messages: readonly Message[] | undefined): string {
     (message) =>
       message.role === 'assistant' && message.stopReason === 'length',
   );
-  if (!cutOff) return text;
-  return text
-    ? `${text}\n\nThis answer is incomplete: the model reached its output limit before finishing.`
-    : 'The model reached its output limit while reasoning and wrote no answer. Ask again with a narrower request.';
+  const answer = !cutOff
+    ? text
+    : text
+      ? `${text}\n\nThis answer is incomplete: the model reached its output limit before finishing.`
+      : 'The model reached its output limit while reasoning and wrote no answer. Ask again with a narrower request.';
+  return [warning, answer].filter(Boolean).join('\n\n');
+}
+
+function unansweredText(result: {
+  reason?: string;
+  submission: string;
+  warning?: string;
+}) {
+  const report =
+    result.reason === 'model_error'
+      ? ` For a private report, run: hc session failure ${result.submission}`
+      : '';
+  return [
+    `Turn unanswered (${result.reason ?? 'unknown'}).${report}`,
+    result.warning,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 }
 
 export const localRoute = (ws: Workspace) =>
@@ -506,6 +529,7 @@ export async function runGateway(
         !Number.isSafeInteger(value.due) ||
         (value.attempt !== 1 && value.attempt !== 2 && value.attempt !== 3) ||
         typeof value.sending !== 'boolean' ||
+        (value.progress !== undefined && typeof value.progress !== 'string') ||
         (value.notice !== undefined &&
           (typeof value.notice !== 'string' || !digest.test(value.notice)))
       )
@@ -530,8 +554,27 @@ export async function runGateway(
         receipt.route !== row.route
       )
         refuse('invalid channel reply outbox receipt');
-      if (receipt.status === 'delivered') {
+      const progress =
+        row.progress === undefined ? undefined : parseRef(row.progress);
+      if (
+        progress &&
+        (progress.origin !== ws.binding.workspace ||
+          progress.identity !== ws.identity ||
+          !progress.entry ||
+          receipt.submission !== scopeOf(ws) + progress.entry)
+      )
+        refuse('invalid channel reply progress');
+      const finishDelivered = () => {
         clearNotice(row.route, row.notice);
+        if (progress?.entry)
+          new Onboarding(ws, clock).settle(
+            String(progress.conversation),
+            progress.entry,
+            true,
+          );
+      };
+      if (receipt.status === 'delivered') {
+        finishDelivered();
         unlinkSync(path);
         continue;
       }
@@ -570,14 +613,14 @@ export async function runGateway(
         next = Math.min(next ?? due, due);
         continue;
       }
-      if (status === 'delivered') clearNotice(row.route, row.notice);
-      else if (trace.reason !== 'unauthorized')
-        rememberFailure(row.route, row.event);
       checkpoint(receiptPath, {
         ...receipt,
         status,
         at: new Date(clock()).toISOString(),
       });
+      if (status === 'delivered') finishDelivered();
+      else if (trace.reason !== 'unauthorized')
+        rememberFailure(row.route, row.event);
       audit.record('channel.' + status, {
         request: sha(row.event),
         channel: b.channel,
@@ -1072,7 +1115,7 @@ export async function runGateway(
         return error.message;
       }
       const answer =
-        replyText(result.answer) ||
+        replyText(result.answer, result.warning) ||
         'I couldn’t produce a reply. Check the local session history before retrying.';
       return [...guidanceWarnings, answer].join('\n\n');
     }
@@ -1135,6 +1178,7 @@ export async function runGateway(
           due: clock() + retryDelays[0],
           sending: false,
           notice: pendingNotice,
+          progress: turn?.replyProgress(),
         });
       } else if (status === 'delivered') clearNotice(p.route, pendingNotice);
       else if (trace.reason !== 'unauthorized')
@@ -1482,12 +1526,12 @@ export async function runGateway(
           if (result.reason === 'aborted') timer?.abort();
           reply({
             type: 'error',
-            message: `Turn unanswered (${result.reason ?? 'unknown'}).${result.reason === 'model_error' ? ` For a private report, run: hc session failure ${result.submission}` : ''}`,
+            message: unansweredText(result),
             submission: result.submission,
           });
           return;
         }
-        const answer = replyText(result.answer);
+        const answer = replyText(result.answer, result.warning);
         reply({
           type: 'reply',
           text: answer || 'No text reply; inspect the session history.',
@@ -1677,12 +1721,12 @@ export async function runGateway(
         if (result.reason === 'aborted') timer?.abort();
         reply({
           type: 'error',
-          message: `Turn unanswered (${result.reason ?? 'unknown'}).${result.reason === 'model_error' ? ` For a private report, run: hc session failure ${result.submission}` : ''}`,
+          message: unansweredText(result),
           submission: result.submission,
         });
         return;
       }
-      const answer = replyText(result.answer).replace(
+      const answer = replyText(result.answer, result.warning).replace(
         /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu,
         '',
       );
