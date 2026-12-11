@@ -110,6 +110,12 @@ test('HTML extraction keeps readable text and drops active content', () => {
     extractHtml('<title>&#x110000; &#1114112; &#x1f41a;</title>').title,
     '&#x110000; &#1114112; 🐚',
   );
+  const unicode = extractHtml(
+    '<p>İstanbul</p><TITLE>Daily summary</TITLE><SCRIPT>hidden</SCRIPT><p>Second paragraph</p>',
+  );
+  assert.equal(unicode.title, 'Daily summary');
+  assert.match(unicode.text, /Second paragraph/u);
+  assert.doesNotMatch(unicode.text, /hidden/u);
 });
 
 test('search skips malformed result links and rejects failed Brave responses', async (t) => {

@@ -10,6 +10,8 @@ import {
   UsageDoc,
   ResetEntry,
   SubmissionSettled,
+  ToolResultEntry,
+  ToolTask,
   configure,
   createRegistry,
   defineDoc,
@@ -275,7 +277,13 @@ export async function openRuntime(
     | NonNullable<Awaited<ReturnType<typeof inboundFileScope>>>['data']
     | undefined;
   let sourceSubmission: Submission | undefined;
-  let afterReply: (() => void) | undefined;
+  let recoveryInput: { conversation: Conversation; entry: EntryId } | undefined;
+  let afterReply: { conversation: string; submission: number } | undefined;
+  const interruptedNotice =
+    'I paused tools because a prior tool action was interrupted and may have partially run. Check its result before asking me to retry.';
+  const interruptedTool = (entry: EntryRecord) =>
+    ToolResultEntry.is(entry) &&
+    entry.data?.diagnostics.some(({ code }) => code === 'interrupted');
   const onboarding = new Onboarding(store.ws, clock);
   for (const target of profileFiles) await onboarding.recover(target);
   const textOf = (
@@ -323,6 +331,16 @@ export async function openRuntime(
       defineExtension({
         name: 'hermitcrab-inbound-files',
         hooks: [
+          hook(ToolTask, {
+            beforeTool: async () => {
+              if (!recoveryInput) return;
+              for await (const entry of submissionEntries(
+                recoveryInput.conversation,
+                recoveryInput.entry,
+              ))
+                if (interruptedTool(entry)) return { block: interruptedNotice };
+            },
+          }),
           hook(GenerationTask, {
             beforeRequest: async ({ messages }, api, context) => {
               fileScope = (
@@ -2826,6 +2844,7 @@ export async function openRuntime(
   ) => {
     const started = debug ? performance.now() : 0;
     afterReply = undefined;
+    recoveryInput = undefined;
     if (!selected) refuse('missing model selection');
     const scope = scopeOf(store.ws);
     diagnostics?.diagnostic('turn.attempt', {
@@ -3142,6 +3161,8 @@ export async function openRuntime(
     if (current.status === 'done' || current.status === 'unanswered') {
       settled = current;
     } else {
+      if (previous && current.type === 'input' && current.entry !== undefined)
+        recoveryInput = { conversation: conv, entry: current.entry };
       let stopping: Promise<void> | undefined;
       const abortTurn = () => {
         // A transport abort alone can cause Pi to retry. Cancel its durable work as well.
@@ -3156,11 +3177,13 @@ export async function openRuntime(
         settled = await submission.wait(ctx);
         await stopping;
       } finally {
+        recoveryInput = undefined;
         signal?.removeEventListener('abort', abortTurn);
         cancel?.removeEventListener('abort', abortTurn);
       }
     }
     let answer: EntryRecord | undefined;
+    let warning: string | undefined;
     const corrections = [];
     const proposals: Proposal[] = [];
     if (settled.type === 'input' && settled.entry !== undefined) {
@@ -3171,6 +3194,7 @@ export async function openRuntime(
       )) {
         if (entry.id === settled.answer && AssistantEntry.is(entry))
           answer = entry;
+        if (interruptedTool(entry)) warning = interruptedNotice;
         for (const message of entry.model ?? []) {
           if (
             maintenance &&
@@ -3197,12 +3221,13 @@ export async function openRuntime(
     if (
       !maintenance &&
       !fileScope &&
+      !warning &&
       !settledBefore &&
       settled.status === 'done' &&
       settled.type === 'input' &&
       answer?.model?.some((message) => textOf(message).trim())
     ) {
-      afterReply = () => onboarding.settle(String(id), settled.id);
+      afterReply = { conversation: String(id), submission: settled.id };
     }
     if ((observe || diagnostics) && settled.type === 'input') {
       const evidence = {
@@ -3237,6 +3262,7 @@ export async function openRuntime(
       submission: scope + settled.id,
       status: settled.status,
       reason: settled.status === 'unanswered' ? settled.reason : undefined,
+      warning,
       answer: answer?.model,
       corrections,
       ...(maintenance ? { proposals } : {}),
@@ -3277,11 +3303,14 @@ export async function openRuntime(
         (await (writer ?? harness)?.usage(ctx)) ?? UsageDoc.definition.initial()
       );
     },
+    replyProgress: () =>
+      afterReply &&
+      `${scopeOf(store.ws)}${afterReply.conversation}:${afterReply.submission}`,
     async afterReply(reminders?: () => Promise<unknown>) {
-      const run = afterReply;
+      const progress = afterReply;
       afterReply = undefined;
-      if (run) {
-        run();
+      if (progress) {
+        onboarding.settle(progress.conversation, progress.submission);
         await reminders?.();
       }
     },

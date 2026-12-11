@@ -191,7 +191,7 @@ const heading = /^h[1-6]$/u;
 // unmatched opening tag or comment, so a crafted two-megabyte page could pin the
 // gateway's event loop after the body had already been downloaded.
 export function extractHtml(html: string) {
-  const lower = html.toLowerCase();
+  const lower = html.replace(/[A-Z]/gu, (letter) => letter.toLowerCase());
   const title = (() => {
     const open = lower.indexOf('<title');
     if (open === -1) return '';
