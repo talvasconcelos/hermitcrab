@@ -37,6 +37,13 @@ const maxSessions = 30;
 const recoveryLimit = 2;
 export const profileFiles = ['USER.md', 'IDENTITY.md'] as const;
 export type ProfileTarget = (typeof profileFiles)[number];
+export const personalProfileFields = [
+  'Name',
+  'Occupation',
+  'Language',
+  'Goals',
+] as const;
+type PersonalProfileField = (typeof personalProfileFields)[number];
 type Target = ProfileTarget;
 export const profilePromptCaps = { 'USER.md': 2048, 'IDENTITY.md': 4096 };
 const maxInsights = 6;
@@ -112,7 +119,8 @@ Help first. Be calm, curious, and honest. Verify what you can, say when you are 
   );
   publish(
     join(identityRoot, 'USER.md'),
-    '# User\n\n## About the person\n',
+    '# User\n\n## About the person\n' +
+      personalProfileFields.map((field) => `- ${field}:\n`).join(''),
     true,
   );
   publish(
@@ -163,6 +171,32 @@ function bullet(value: unknown) {
   if (body && printable(body) && [...body].length <= 198) return '- ' + body;
 }
 
+export function personalProfileTitle(
+  field: PersonalProfileField,
+  value: unknown,
+  evidence: string,
+) {
+  const text = label(value, 180);
+  if (text && evidence.includes(text) && !text.includes('<!--'))
+    return `${field}: ${text}`;
+}
+
+const personalFieldOf = (title: string) =>
+  personalProfileFields.find((entry) => title.startsWith(`${entry}: `));
+
+function sourcedPersonalBullet(title: string, evidence: string) {
+  const field = personalFieldOf(title);
+  if (
+    field &&
+    personalProfileTitle(field, title.slice(field.length + 2), evidence) ===
+      title
+  )
+    return bullet(title);
+}
+
+const blankPersonalField = (line: string) =>
+  personalProfileFields.some((field) => line === `- ${field}:`);
+
 function managed(text: string, heading = section) {
   const lines = text.split(/\r?\n/u);
   const start = lines.indexOf(heading);
@@ -179,6 +213,16 @@ function managed(text: string, heading = section) {
       .slice(start + 1, end)
       .filter((line) => line.startsWith('- ')),
   };
+}
+
+function profileEntryCount(text: string, target: Target) {
+  const personal =
+    target === 'USER.md'
+      ? managed(text, about).bullets.filter((line) =>
+          personalFieldOf(line.slice(2)),
+        ).length
+      : 0;
+  return managed(text).bullets.length + personal;
 }
 
 function replaceManaged(text: string, values: string[], heading = section) {
@@ -442,13 +486,20 @@ export class Onboarding {
     };
   }
   private visibleLine(
+    target: Target,
     line: string,
     facts: (source: string) => ReturnType<MemoryStore['show']> | undefined,
   ) {
+    if (target === 'USER.md' && blankPersonalField(line)) return;
     const source = preferenceSource.exec(line)?.[1];
     if (!source) return line;
     const fact = facts(source);
-    if (fact?.category === 'facts' && bullet(fact.body) === displayLine(line))
+    if (
+      fact?.category === 'facts' &&
+      (bullet(fact.body) === displayLine(line) ||
+        (target === 'USER.md' &&
+          sourcedPersonalBullet(fact.title, fact.body) === displayLine(line)))
+    )
       return displayLine(line);
     return undefined;
   }
@@ -520,7 +571,7 @@ export class Onboarding {
         .flatMap((line) => {
           if (!printable(line) || Object.hasOwn(removed, this.id(target, line)))
             return [];
-          const visible = this.visibleLine(line, fact);
+          const visible = this.visibleLine(target, line, fact);
           return visible === undefined ? [] : [withSources ? line : visible];
         })
         .join('\n')
@@ -727,12 +778,15 @@ export class Onboarding {
     id: string,
     source: string,
     body: string,
+    field?: PersonalProfileField,
   ) {
     if (store.ws !== this.ws) refuse('profile source is outside this identity');
     const fact = store.show(id);
     if (
       fact.category !== 'facts' ||
-      bullet(fact.body) !== bullet(body) ||
+      (field
+        ? fact.body.trim() !== body
+        : bullet(fact.body) !== bullet(body)) ||
       !source.startsWith(
         `pi:${this.ws.binding.workspace}:${this.ws.identity}:`,
       ) ||
@@ -740,23 +794,33 @@ export class Onboarding {
       !store.backgroundFilter().allows(body, source)
     )
       refuse('profile source is unavailable');
-    const entry = bullet(body);
+    const entry = field
+      ? sourcedPersonalBullet(fact.title, body)
+      : bullet(body);
     if (!entry || !printable(body) || body.includes('<!--'))
       refuse('invalid profile preference');
+    if (field && (target !== 'USER.md' || !entry.startsWith(`- ${field}: `)))
+      refuse('profile field does not match the saved fact');
     if (Object.hasOwn(this.removed(target), this.id(target, entry))) return;
     const dir = this.dir(true)!;
     if (stat(join(dir, `${target}.unresolved`)))
       refuse('profile change requires owner review');
     const { raw, text } = this.read(target);
     if (!raw) refuse('profile file is unavailable');
-    const { lines, start, bullets } = managed(text);
+    const heading = field ? about : section;
+    const { lines, start, bullets } = managed(text, heading);
     if (lines.some((line) => key(displayLine(line)) === key(entry)))
       return 'unchanged';
-    if (bullets.length >= maxInsights) refuse('profile limit reached');
+    if (!field && lines.some((line) => preferenceSource.exec(line)?.[1] === id))
+      return 'unchanged';
+    if (field && bullets.some((line) => line.startsWith(`- ${field}: `)))
+      refuse('profile field already filled; inspect it before correcting');
+    if (profileEntryCount(text, target) >= maxInsights)
+      refuse('profile limit reached');
     if (
       (start !== -1 &&
-        (lines.lastIndexOf(section) !== start ||
-          !directUserText(text).split('\n').includes(section))) ||
+        (lines.lastIndexOf(heading) !== start ||
+          !directUserText(text).split('\n').includes(heading))) ||
       !directUserText(text + '\n<!-- profile boundary -->').endsWith(
         '<!-- profile boundary -->',
       ) ||
@@ -766,8 +830,14 @@ export class Onboarding {
     const tagged = `${entry} <!-- memory:${id} -->`;
     const eol = text.includes('\r\n') ? '\r\n' : '\n';
     const gap = text && !text.endsWith('\n') ? eol : '';
-    let next = text + gap + eol + section + eol + tagged + eol;
-    if (start !== -1) {
+    let next = text + gap + eol + heading + eol + tagged + eol;
+    if (field) {
+      const fields = [...bullets];
+      const slot = fields.indexOf(`- ${field}:`);
+      if (slot === -1) fields.push(tagged);
+      else fields[slot] = tagged;
+      next = replaceManaged(text, fields, heading);
+    } else if (start !== -1) {
       // Check that profile controls can also edit the existing section.
       replaceManaged(text, bullets);
       const rawLines = text.match(/[^\n]*\n|[^\n]+$/gu) ?? [];
@@ -821,7 +891,7 @@ export class Onboarding {
           id: this.id(target, line),
           heading,
           line,
-          bullet: this.visibleLine(line, fact),
+          bullet: this.visibleLine(target, line, fact),
         })),
       )
       .filter(
@@ -873,7 +943,16 @@ export class Onboarding {
     if (args.action === 'restore') {
       if (tombstone?.status !== 'forgotten' || !tombstone.line)
         refuse('profile insight not found');
-      const source = preferenceSource.exec(tombstone.line)?.[1];
+      const restored = tombstone.line;
+      const field = heading === about && personalFieldOf(restored.slice(2));
+      if (
+        field &&
+        items.some(
+          (line) => line !== restored && line.startsWith(`- ${field}: `),
+        )
+      )
+        refuse('profile field already filled; inspect it before restoring');
+      const source = preferenceSource.exec(restored)?.[1];
       if (source) {
         const state = store.profileSource(source);
         sourceChange = {
@@ -884,7 +963,7 @@ export class Onboarding {
           body: '',
         };
       }
-      if (!items.includes(tombstone.line)) next = [...items, tombstone.line];
+      if (!items.includes(restored)) next = [...items, restored];
       delete removed[id];
     } else {
       if (!item) refuse('profile insight not found');
@@ -945,8 +1024,14 @@ export class Onboarding {
             }
           : { status: 'rejected' };
     }
+    const nextProfile = replaceManaged(text, next, heading);
+    const filled =
+      heading === about
+        ? next.filter((line) => !blankPersonalField(line))
+        : next;
     if (
-      next.length > maxInsights ||
+      filled.length > maxInsights ||
+      profileEntryCount(nextProfile, target) > maxInsights ||
       Buffer.byteLength(JSON.stringify(removed)) > profileLimit
     )
       refuse('profile limit reached');
@@ -958,7 +1043,7 @@ export class Onboarding {
           binding: this.ws.binding,
           target,
           before: raw?.toString() ?? null,
-          next: replaceManaged(text, next, heading),
+          next: nextProfile,
           ledgerBefore: JSON.stringify(this.removed(target)),
           ledgerAfter: JSON.stringify(removed),
           source: sourceChange,
@@ -968,7 +1053,7 @@ export class Onboarding {
       this.boundary?.('profile-intent');
       await this.recover(target);
     } else
-      this.write(target, raw, replaceManaged(text, next, heading), () =>
+      this.write(target, raw, nextProfile, () =>
         publish(this.removalPath(target, true)!, JSON.stringify(removed)),
       );
     this.audit('written', `explicit profile ${args.action}`, target);

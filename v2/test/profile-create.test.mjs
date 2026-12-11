@@ -55,6 +55,8 @@ test('chat creates only sourced profile entries, within the cap and independentl
     tool: 'profile_manage',
     args: { action: 'create', target, evidence, ...fields },
   });
+  const createField = (field, evidence, value) =>
+    create(evidence, undefined, { target: undefined, field, value });
   const items = async (target = 'USER.md', reader = onboarding) =>
     (await reader.profile({ action: 'inspect', target })).items.map(
       ({ bullet }) => bullet,
@@ -67,6 +69,12 @@ test('chat creates only sourced profile entries, within the cap and independentl
       .map(JSON.parse)
       .filter(({ event }) => event === 'promoted');
 
+  const userPath = join(ws.identityRoot, 'USER.md');
+  assert.match(
+    readFileSync(userPath, 'utf8'),
+    /^- Name:\n- Occupation:\n- Language:\n- Goals:$/m,
+  );
+  assert.deepEqual(await items(), []);
   assert.match(guide().turn, /Ask at most one natural question/);
   setProgress(2, 1);
   assert.match(guide().turn, /Ask at most one natural question/);
@@ -120,22 +128,52 @@ test('chat creates only sourced profile entries, within the cap and independentl
     }
   };
 
-  const fact = 'Chamo-me Tiago e trabalho em redes Lightning.';
-  assert.match(
-    (await ask(`Olá! ${fact}`, [create(fact)]))[0],
-    /"status":"created"/,
-  );
-  assert.deepEqual(await items(), [`- ${fact}`]);
+  const fact = 'Chamo-me Leonor Vale e sou ceramista.';
+  const nameEntry = createField('Name', fact, 'Leonor Vale');
+  const occupationEntry = createField('Occupation', fact, 'ceramista');
+  const personal = ['- Name: Leonor Vale', '- Occupation: ceramista'];
+  for (const result of await ask(`Olá! ${fact}`, [nameEntry, occupationEntry]))
+    assert.match(result, /"status":"created"/);
+  assert.deepEqual(await items(), personal);
+  assert.doesNotMatch(readFileSync(userPath, 'utf8'), /Chamo-me/);
+  assert.match(guide().fixed, /Name: Leonor Vale/);
   assert.doesNotMatch(guide().turn, /Get to know the person while helping/);
   assert.deepEqual(await items('USER.md', new Onboarding(beta, clock)), []);
   assert.deepEqual(
     promotions().map(({ target }) => target),
-    ['USER.md'],
+    ['USER.md', 'USER.md'],
   );
-  const [record] = store.list('facts');
-  assert.equal(store.show(record.id).body.trim(), fact);
-  assert.match(store.provenance(record.id)[0], /^pi:.*:alpha:\d+:\d+$/);
-  assert.match((await ask(fact, [create(fact)]))[0], /"status":"unchanged"/);
+  const inspectPerson = (action = 'inspect') =>
+    onboarding.profile({ action, target: 'USER.md' });
+  const original = await inspectPerson('review');
+  for (const { source } of original.items) {
+    assert.equal(store.show(source.id).body.trim(), fact);
+    assert.match(source.refs[0], /^pi:.*:alpha:\d+:\d+$/);
+  }
+  assert.match((await ask(fact, [nameEntry]))[0], /"status":"unchanged"/);
+  assert.match(
+    (await ask(fact, [createField('Name', fact, 'Another name')]))[0],
+    /value verbatim/,
+  );
+  const nameEdit = { target: 'USER.md', id: original.items[0].id };
+  const current = await inspectPerson();
+  await onboarding.profile({
+    ...nameEdit,
+    action: 'forget',
+    revision: current.revision,
+  });
+  assert.deepEqual(await items(), []);
+  assert.throws(
+    () => store.show(original.items[0].source.id),
+    /fact not found/,
+  );
+  await onboarding.profile({
+    ...nameEdit,
+    action: 'restore',
+    revision: (await inspectPerson()).revision,
+  });
+  assert.deepEqual((await items()).sort(), [...personal].sort());
+  assert.equal(store.show(original.items[0].source.id).body.trim(), fact);
 
   const retrieved = 'I fly a research helicopter.';
   const { id } = await store.create({
@@ -161,21 +199,28 @@ test('chat creates only sourced profile entries, within the cap and independentl
     );
   assert.match(
     (await ask(fact, [create(fact, 'USER.md', { bullet: retrieved })]))[0],
-    /only target and evidence/,
+    /only field, value and evidence/,
   );
-  assert.deepEqual(await items(), [`- ${fact}`]);
-  assert.equal(promotions().length, 1);
-  assert.equal(store.list('facts').length, 2);
+  assert.deepEqual((await items()).sort(), [...personal].sort());
+  assert.equal(promotions().length, 2);
+  assert.equal(store.list('facts').length, 3);
 
   onboarding.control('pause');
   const style = 'もっと率直に話してください。';
   assert.match(
-    (await ask(style, [create(style, 'IDENTITY.md')]))[0],
+    (
+      await ask(style, [create(style, 'USER.md', { field: 'Assistant voice' })])
+    )[0],
+    /let it choose the target/,
+  );
+  assert.match(
+    (await ask(style, [createField('Assistant voice', style)]))[0],
     /"status":"created"/,
   );
   assert.match(system, /use profile_manage with action create/);
   assert.match(system, /Reply in the language the person uses/);
   assert.deepEqual(await items('IDENTITY.md'), [`- ${style}`]);
+  assert.deepEqual((await items()).sort(), [...personal].sort());
   const name = 'Your name is Cove.';
   assert.match(
     (await ask(name, [create(name, 'IDENTITY.md', { name: 'Cove' })]))[0],
@@ -195,7 +240,6 @@ test('chat creates only sourced profile entries, within the cap and independentl
   assert.equal(onboarding.tier(), 'none');
   for (const sentence of [
     'I prefer European Portuguese.',
-    'I am learning to weld.',
     'I organise a weekly repair café.',
     'I want help planning my workshops.',
   ])
@@ -230,7 +274,6 @@ test('chat creates only sourced profile entries, within the cap and independentl
   assert.deepEqual(await items('IDENTITY.md'), [`- ${style}`]);
   assert.ok(guide().fixed.includes(style));
 
-  const userPath = join(ws.identityRoot, 'USER.md');
   const profile = readFileSync(userPath, 'utf8');
   const memoryCount = store.list('facts').length;
   await ask(
