@@ -75,6 +75,8 @@ import {
   clipLines,
   identityLabels,
   Onboarding,
+  personalProfileFields,
+  personalProfileTitle,
   profileFiles,
 } from '../onboarding.js';
 import {
@@ -931,9 +933,14 @@ export async function openRuntime(
         defineTool({
           name: 'profile_manage',
           description:
-            'Create a durable personal fact in USER.md or a standing voice or style preference in IDENTITY.md from one complete, unquoted sentence copied verbatim from the current user message as evidence. Create saves that sentence as-is and takes no other fields. Use assistant_name for naming. Route requests about permissions or approvals to the local operator. To correct, reject, forget or restore, first inspect the target for its item ID and revision. Those edits require the complete current unquoted user request; correct also needs bullet. Edit results provide fresh items and revision. Forgotten IDs reveal no content: clarify ambiguous restoration. Legacy /profile JSON supports edits. Report failures honestly.',
+            'Create one sourced profile entry by selecting field and copying its complete, unquoted sentence from the current user message as evidence. Choose field separately for each fact or preference. If the person wants you to change how you speak, select Assistant voice, even when phrased as their preference. Personal fact describes the person. Name is the person’s name; use assistant_name for your own name. For Name, Occupation, Language or Goals, copy the exact value from evidence. The tool selects the file for that field. Route permissions or approvals to the local operator. To correct, reject, forget or restore, first inspect target for the item ID and revision. Edits require the complete current unquoted request; correct also needs bullet. Edit results provide fresh items and revision. Forgotten IDs reveal no content; clarify ambiguous restoration.',
           parameters: obj({
-            target: oneOf(profileFiles),
+            target: opt(
+              oneOf(profileFiles, {
+                description:
+                  'Profile to inspect or edit. Omit for create; field selects it.',
+              }),
+            ),
             action: oneOf([
               'inspect',
               'create',
@@ -972,6 +979,21 @@ export async function openRuntime(
                   'Required for create only: one complete, unquoted sentence from the current user message, copied verbatim in its original language.',
               }),
             ),
+            field: opt(
+              oneOf(
+                [...personalProfileFields, 'Personal fact', 'Assistant voice'],
+                {
+                  description:
+                    'Select for create. Assistant voice covers standing preferences for how you speak. Name, Occupation, Language and Goals describe the person. Use Personal fact for other durable details about them.',
+                },
+              ),
+            ),
+            value: opt(
+              str({
+                description:
+                  'For Name, Occupation, Language or Goals only: the exact words to display, copied from the evidence without the surrounding sentence.',
+              }),
+            ),
           }),
           replay: 'unsafe',
           execute: (args, api) =>
@@ -987,7 +1009,18 @@ export async function openRuntime(
                       (value) => value !== undefined,
                     )
                   )
-                    refuse('profile create accepts only target and evidence');
+                    refuse(
+                      'profile create accepts only field, value and evidence',
+                    );
+                  const target = args.field
+                    ? args.field === 'Assistant voice'
+                      ? 'IDENTITY.md'
+                      : 'USER.md'
+                    : args.target;
+                  if (!target || (args.target && args.target !== target))
+                    refuse(
+                      'select a profile field and let it choose the target',
+                    );
                   const evidence = args.evidence;
                   const text = await admittedText(api.conversationId);
                   if (
@@ -999,18 +1032,27 @@ export async function openRuntime(
                     refuse(
                       'copy one complete unquoted sentence from the current user message as profile evidence',
                     );
+                  const field =
+                    args.field === 'Personal fact' ||
+                    args.field === 'Assistant voice'
+                      ? undefined
+                      : args.field;
+                  const title = field
+                    ? personalProfileTitle(field, args.value, evidence)
+                    : clipLines(evidence, 196, true);
+                  if (!title || (!field && args.value !== undefined))
+                    refuse(
+                      'copy the profile field value verbatim from the evidence',
+                    );
                   const source = await save(api);
-                  const existing = store.findSourceRecord(
-                    'facts',
-                    source,
-                    evidence,
-                  );
+                  const existing =
+                    !field && store.findSourceRecord('facts', source, evidence);
                   const saved = existing
                     ? { status: 'unchanged', id: existing }
                     : await store.create(
                         {
                           category: 'facts',
-                          title: clipLines(evidence, 196, true),
+                          title,
                           body: evidence,
                           source,
                         },
@@ -1022,15 +1064,23 @@ export async function openRuntime(
                   )
                     refuse('profile source requires memory review');
                   const status = onboarding.promote(
-                    args.target,
+                    target,
                     store,
                     saved.id,
                     source,
                     evidence,
+                    field,
                   );
                   if (!status) refuse('profile entry could not be promoted');
-                  return { status, target: args.target };
+                  return { status, target };
                 }
+                if (!args.target) refuse('profile target required');
+                if (
+                  args.field !== undefined ||
+                  args.value !== undefined ||
+                  args.evidence !== undefined
+                )
+                  refuse('profile field, value and evidence are for create');
                 if (args.action !== 'inspect') {
                   const text = await admittedText(api.conversationId);
                   let grant: unknown;
@@ -1059,6 +1109,7 @@ export async function openRuntime(
                 }
                 const result = await onboarding.profile({
                   ...args,
+                  target: args.target,
                   ...(args.action === 'correct'
                     ? { source: await save(api) }
                     : {}),
