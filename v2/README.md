@@ -136,9 +136,9 @@ These are acceptance scenarios. Use synthetic content and check actual records a
 
 ## Dependency baseline
 
-V2 pins the Pi family, including Durable, to 1.8.0. Pi AI now retries OpenRouter upstream stream failures and narrows retries for empty stop responses to `MALFORMED_RESPONSE`. Pi Durable updates conversation observation and SQLite storage. See the [Pi AI changelog](https://github.com/earendil-works/pi/blob/v1.8.0/packages/ai/CHANGELOG.md), [Durable changelog](https://github.com/earendil-works/pi/blob/v1.8.0/packages/durable/CHANGELOG.md) and [coding-agent changelog](https://github.com/earendil-works/pi/blob/v1.8.0/packages/coding-agent/CHANGELOG.md).
+V2 pins the Pi family, including Durable, to 1.9.1. Pi Durable sends only changed prompt sections and tool declarations when updating a conversation. Pi TUI improves redraws of long transcripts. See the [Durable changelog](https://github.com/earendil-works/pi/blob/v1.9.1/packages/durable/CHANGELOG.md) and [TUI changelog](https://github.com/earendil-works/pi/blob/v1.9.1/packages/tui/CHANGELOG.md).
 
-Pi Durable 1.8.0 upgrades an existing SQLite database to schema 3 when opened. To roll back a workspace to Pi 1.7.0, restore a backup taken before the upgrade. Create one with `hc backup create PATH` on the old build before opening an existing workspace. The dependency checks use disposable synthetic workspaces. Live providers, channel clients and terminal visuals require separate checks. Node 22.19.0 or newer is required.
+Pi Durable 1.9.1 uses SQLite schema 3 and writes version 4 of its conversation live state. Before opening an existing workspace with 1.9.1, run `hc backup create PATH` using the previous build. To roll back, restore that backup before running the previous build. The dependency checks use disposable synthetic workspaces. Live providers, channel clients and terminal visuals require separate checks. Node 22.19.0 or newer is required.
 
 ## Recover an interrupted turn or manage memory
 
