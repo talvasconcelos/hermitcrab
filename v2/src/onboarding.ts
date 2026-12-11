@@ -750,7 +750,8 @@ export class Onboarding {
     const { raw, text } = this.read(target);
     if (!raw) refuse('profile file is unavailable');
     const { lines, start, bullets } = managed(text);
-    if (lines.some((line) => key(displayLine(line)) === key(entry))) return;
+    if (lines.some((line) => key(displayLine(line)) === key(entry)))
+      return 'unchanged';
     if (bullets.length >= maxInsights) refuse('profile limit reached');
     if (
       (start !== -1 &&
@@ -782,14 +783,15 @@ export class Onboarding {
       refuse('profile prompt limit reached');
     const seen = join(folder(join(dir, 'promotions'), true), sha(key(entry)));
     if (stat(seen)) return;
-    this.audit('proposed', 'daily sourced preference', target, entry);
+    this.audit('proposed', 'sourced profile entry', target, entry);
     // Reserve the claim before publishing so owner removal cannot be replayed.
     // shortcut: interruption before publish leaves the preference in memory only.
     publish(seen, id, true);
     if (sha(this.read(target).raw ?? '') !== sha(raw))
       refuse('profile changed during promotion');
     publish(this.path(target), next);
-    this.audit('promoted', 'daily sourced preference', target, entry);
+    this.audit('promoted', 'sourced profile entry', target, entry);
+    return 'created';
   }
 
   async profile(args: {
