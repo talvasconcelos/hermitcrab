@@ -1156,10 +1156,32 @@ test('Pi discovery loads scoped people and scratchpad tools across restarts', as
     /at|enum/,
   );
   assert.deepEqual(json(root, ['reminder', 'list']), beforeReminders);
-  for (const body of [
-    'Reminder: pick up groceries tomorrow at 6:30 pm (Lisbon time).',
-    'Reminder to pick up groceries at 6:30 pm Lisbon time.',
-    'Pick up groceries (18:30).',
+  for (const { body, at, promptTime } of [
+    {
+      body: 'Reminder: pick up groceries tomorrow at 6:30 pm (Lisbon time).',
+      at: '2026-11-21T18:30:00Z',
+      promptTime: '6:30 pm',
+    },
+    {
+      body: 'Reminder to pick up groceries at 6:30 pm Lisbon time.',
+      at: '2026-11-21T18:30:00Z',
+      promptTime: '6:30 pm',
+    },
+    {
+      body: 'Pick up groceries (18:30).',
+      at: '2026-11-21T18:30:00Z',
+      promptTime: '18:30',
+    },
+    {
+      body: 'Reminder: pick up groceries tomorrow at 6:30 am (Lisbon time).',
+      at: '2026-11-21T06:30:00Z',
+      promptTime: '6:30 am',
+    },
+    {
+      body: 'Reminder to pick up groceries at 6:30 a.m. Lisbon time.',
+      at: '2026-11-21T06:30:00Z',
+      promptTime: '6:30 a.m.',
+    },
   ]) {
     const refusal = await ask(
       alpha,
@@ -1168,9 +1190,9 @@ test('Pi discovery loads scoped people and scratchpad tools across restarts', as
         title: 'Pick up groceries',
         body,
         kind: 'at',
-        at: '2026-11-21T18:30:00Z',
+        at,
       },
-      'Please remind me to pick up groceries tomorrow at 6:30 pm, Lisbon time.',
+      `Please remind me to pick up groceries tomorrow at ${promptTime}, Lisbon time.`,
     );
     assert.match(refusal, /delivery time only in the schedule/);
     assert.deepEqual(json(root, ['reminder', 'list']), beforeReminders);
