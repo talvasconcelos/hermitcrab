@@ -82,14 +82,14 @@ Notes:
 
 | Command | What it does | Gateway |
 | --- | --- | --- |
-| `save CATEGORY TITLE BODY` | Save a record. Categories: `facts`, `decisions`, `goals`, `tasks`, `reflections`. Flags: `--due VALUE`, `--priority VALUE`, `--related ID` (repeatable), `--related-goal ID`. Source is recorded as a local owner entry. | Stop it first |
+| `save CATEGORY TITLE BODY` | Save a record. Categories: `facts`, `decisions`, `goals`, `tasks`, `reflections`. Flags: `--due VALUE`, `--priority p1|p2|p3`, `--related ID` (repeatable), `--related-goal ID`. Source is recorded as a local owner entry. | Stop it first |
 | `recall QUERY [CATEGORY]` | Rank and search saved memory records by words in the title or body. It does not search everyday stores (knowledge, people, lists, projects, reminders, scratchpads); use `hc store STORE list` for those. | Read only |
 | `show ID` | Show one record's title, category, ID and body. `--json` adds the revision hash, frontmatter and provenance. | Read only |
 | `revisions ID` | Inspect one record's current revision and ordered pre-images, including each version's revision, body, sources and timestamp. Works for memory records and the everyday stores. | Read only |
 | `whats-left` | Show open tasks, active goals, checklists with remaining items, unticked project follow-ups and active reminders. | Read only |
 | `index rebuild` | Regenerate `Index.md` for this identity. The index is derived, never authoritative. | Stop it first |
 | `status ID VALUE` | Change a record's lifecycle status without editing its body. Tasks: `open`, `in_progress`, `done`, `deferred`, `cancelled`. Goals: `active`, `achieved`, `abandoned`. Decisions: `active`, `superseded`. | Stop it first |
-| `correct ID REVISION BODY [--due VALUE] [--priority VALUE]` | Replace the Markdown body and, for tasks or goals, supplied scheduling metadata together. Take the revision hash from `show ID --json`; stale revisions and invalid dates are refused without writing anything. The correction keeps both the original and new sources. | Stop it first |
+| `correct ID REVISION BODY [--due VALUE] [--priority p1|p2|p3]` | Replace the Markdown body and, for tasks or goals, supplied scheduling metadata together. Take the revision hash from `show ID --json`; stale revisions, invalid dates and priorities other than `p1`, `p2` or `p3` are refused without writing anything. The correction keeps both the original and new sources. | Stop it first |
 | `undo ID [VERSION]` | Restore an earlier revision for a memory record (including tasks) or an everyday store record such as a project or contact. `VERSION` numbers the saved snapshots in order, starting at `1` for the original content; omit it to restore the most recent earlier version. | Stop it first |
 | `forget ID` | Suppress a record from recall, prompts and further learning. Local history and a recoverable copy remain. | Routed to gateway |
 | `restore ID` | Bring back a forgotten record. | Routed to gateway |

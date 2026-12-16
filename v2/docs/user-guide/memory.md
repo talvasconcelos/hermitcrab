@@ -44,7 +44,7 @@ Locally, the same records can be created directly:
 
 ```sh
 hc save facts "Likes oolong tea" "I drink oolong tea in the afternoon."
-hc save tasks "Draft the brief" "Draft the Linden brief by Friday." --due 2027-01-08 --priority high
+hc save tasks "Draft the brief" "Draft the Linden brief by Friday." --due 2027-01-08 --priority p1
 hc save goals "Finish the report" "Finish the Linden report this quarter."
 hc save decisions "Use the smaller supplier" "We chose the smaller supplier for the first run."
 ```
@@ -172,7 +172,7 @@ In conversation, ask to inspect a record by ID or ask what a particular saved en
 
 Correct in conversation by saying what is wrong and giving the complete replacement in your own words: "That's wrong — I drink green tea in the afternoon now." The assistant inspects the record, then replaces its body. When you only add a detail, say to keep the existing note and add the new detail; the assistant appends it instead of replacing the note. It reports the outcome and keeps the old version.
 
-Task wording can be corrected in chat with `memory_correct` together with `due` and/or `priority` scheduling metadata; status changes still use `record_status`. Locally, `hc correct ID REVISION BODY --due DATE --priority VALUE` updates the body and scheduling fields atomically on the same record. For contacts, `person_profile` update (or `store_correct` for the people store) updates notes and free-text role together while preserving the contact ID.
+Task wording can be corrected in chat with `memory_correct` together with `due` and/or `priority` (structured `p1` high, `p2` normal or `p3` low) scheduling metadata; status changes still use `record_status`. Locally, `hc correct ID REVISION BODY --due DATE --priority p1|p2|p3` updates the body and scheduling fields atomically on the same record. For contacts, `person_profile` update (or `store_correct` for the people store) updates notes and free-text role together while preserving the contact ID.
 
 Locally, correction needs the exact ID and revision:
 

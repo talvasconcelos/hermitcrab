@@ -37,7 +37,7 @@ related:
   - "[[memory/goals/plan-the-week]]"
 related_goal: "[[memory/goals/plan-the-week]]"
 due: 2026-12-20
-priority: high
+priority: p1
 provenance:
   - source: "pi:workspace-id:owner:12:34"
 ---
@@ -48,7 +48,7 @@ I prefer tea with breakfast.
 - `title` is the human label. Bodies are limited to 32 KiB.
 - `type` matches the category for memory records and the store name for store records. `collection` appears on knowledge records.
 - `journal` and `related` are Obsidian wikilinks, which is what makes backlinks and the graph view useful. `related_goal` links a task to a goal.
-- `due` and `priority` are free text preserved verbatim for tasks and goals. A prose deadline such as "next week" is kept, not guessed into a date.
+- `due` is free text preserved verbatim for tasks and goals; a prose deadline such as "next week" is kept, not guessed into a date. `priority` accepts optional structured `p1` (high), `p2` (normal) or `p3` (low); older free-text values remain readable, display unchanged and order as normal priority.
 - `provenance` is a list of `{ source }` entries, up to 50. Source strings include conversation references (`pi:...`), owner commands (`owner:...`), ingested URLs (`url:...`) and background writes (`background:...`). Provenance is evidence, not authority.
 
 The revision of a record is the SHA-256 of its raw bytes. Corrections compare revisions, so an edit made after you inspected a record is detected and refused rather than overwritten.
@@ -94,7 +94,7 @@ A correction is not an in-place overwrite. HermitCrab writes an intent file that
 ```sh
 hc show ID
 hc correct ID REVISION "The corrected body."
-hc correct ID REVISION "The revised task." --due 2027-01-07 --priority high
+hc correct ID REVISION "The revised task." --due 2027-01-07 --priority p1
 hc undo ID            # most recent snapshot
 hc undo ID 1          # a specific version
 ```

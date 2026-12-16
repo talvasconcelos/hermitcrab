@@ -12757,16 +12757,6 @@
     {
       "file": "src/reminders.ts",
       "symbol": "Reminders.anonymous",
-      "kind": "call",
-      "operation": "includes",
-      "field": "clocks",
-      "fingerprint": "8703da4958782339",
-      "occurrence": 1,
-      "note": "reviewed filesystem, Markdown, CLI/chat command, URL/HTML or schema protocol operation"
-    },
-    {
-      "file": "src/reminders.ts",
-      "symbol": "Reminders.anonymous",
       "kind": "lookup-object",
       "operation": "object-literal",
       "field": "<inline>",
@@ -14813,72 +14803,19 @@
       "fingerprint": "ce5d5f0282338050",
       "occurrence": 1,
       "note": "reviewed local turn result status/reason enum"
+    },
+    {
+      "file": "src/records.ts",
+      "symbol": "<module>.priorityRank",
+      "kind": "switch",
+      "operation": "switch",
+      "field": "priority",
+      "fingerprint": "5866a90fbf25b24d",
+      "occurrence": 1,
+      "note": "reviewed structured task priority enum (p1/p2/p3); legacy free text falls to normal ordering"
     }
   ],
   "violations": [
-    {
-      "file": "src/overview.ts",
-      "symbol": "<module>.urgent",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "e6484da759d58b60",
-      "occurrence": 1,
-      "preview": "/^(?:urgent|high|p1)$/iu",
-      "slice": "L2c",
-      "category": "free-text priority marker",
-      "input": "record.priority frontmatter value",
-      "decision": "Urgent boolean used for task ordering",
-      "replacement": "Approved structured priorities p1/p2/p3; unset and legacy free text receive normal ordering; preserve due and ID tie breakers.",
-      "tests": [
-        "parity",
-        "m4-scheduler",
-        "m7",
-        "m1"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/reminders.ts",
-      "symbol": "Reminders.anonymous",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "9f9d07c7225287cc",
-      "occurrence": 1,
-      "preview": "/\\b([01]?\\d|2[0-3])(?::([0-5]\\d))?(?:[ \\t]*([ap])\\.?m\\.?)?\\b/giu",
-      "slice": "L2c",
-      "category": "English period marker in duplicate-clock detection",
-      "input": "Reminder title/body text",
-      "decision": "Parse a.m./p.m. clock and compare against scheduled clock before refusing duplicate time",
-      "replacement": "Remove period detection; retain numeric 24-hour duplicate-clock checks and UTC/workspace comparison; preserve exact wording and independent event times.",
-      "tests": [
-        "m4-scheduler",
-        "m7",
-        "local",
-        "parity"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/reminders.ts",
-      "symbol": "Reminders.anonymous",
-      "kind": "equality",
-      "operation": "===",
-      "fingerprint": "684f9843888eeed4",
-      "occurrence": 1,
-      "preview": "period.toLowerCase() === 'p'",
-      "slice": "L2c",
-      "category": "English period marker in duplicate-clock detection",
-      "input": "Reminder title/body text",
-      "decision": "Parse a.m./p.m. clock and compare against scheduled clock before refusing duplicate time",
-      "replacement": "Remove period detection; retain numeric 24-hour duplicate-clock checks and UTC/workspace comparison; preserve exact wording and independent event times.",
-      "tests": [
-        "m4-scheduler",
-        "m7",
-        "local",
-        "parity"
-      ],
-      "autoStructural": null
-    },
     {
       "file": "src/pi/runtime.ts",
       "symbol": "<module>",

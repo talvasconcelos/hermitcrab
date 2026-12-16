@@ -1,4 +1,5 @@
 import { sessionReviewTitle, type MemoryStore } from './memory/store.js';
+import { priorityRank } from './records.js';
 import { RecordStore } from './stores.js';
 import { Reminders, type Clock } from './reminders.js';
 import { localDay, object, Refusal } from './workspace.js';
@@ -16,7 +17,7 @@ const taskDate = (due?: string) =>
   due && /^\d{4}-\d{2}-\d{2}(?:$|T)/u.test(due)
     ? Date.parse(due) || Number.POSITIVE_INFINITY
     : Number.POSITIVE_INFINITY;
-const urgent = (value?: string) => /^(?:urgent|high|p1)$/iu.test(value ?? '');
+const priorityOrder = (value?: string) => priorityRank(value) ?? 1;
 
 export function overview(
   store: MemoryStore,
@@ -34,7 +35,7 @@ export function overview(
     )
     .sort(
       (a, b) =>
-        Number(urgent(b.priority)) - Number(urgent(a.priority)) ||
+        priorityOrder(a.priority) - priorityOrder(b.priority) ||
         taskDate(a.due) - taskDate(b.due) ||
         byId(a, b),
     );

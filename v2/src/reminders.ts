@@ -589,21 +589,17 @@ export class Reminders {
     const next_due_at = due(schedule, 0, tz);
     if (time(next_due_at) < now) refuse('reminder time is in the past');
     if (input.ordinaryMessage && input.event_at === undefined) {
-      // A schedule can move independently of the message. Compare the clock
-      // itself, in UTC and workspace time, regardless of date words or language.
+      // A schedule can move independently of the message. Compare numeric
+      // 24-hour clocks only, in UTC and workspace time; prose hours are not parsed.
       const instant = time(next_due_at);
       const clocks = [instant, localClock(tz)(instant)].map((ms) =>
         iso(ms).slice(11, 16),
       );
       for (const match of `${title}\n${input.body}`.matchAll(
-        /\b([01]?\d|2[0-3])(?::([0-5]\d))?(?:[ \t]*([ap])\.?m\.?)?\b/giu,
+        /\b([0-2]?\d):([0-5]\d)\b/gu,
       )) {
-        const [, hour, minute, period] = match;
-        if (!minute && !period) continue;
-        const h = period
-          ? (Number(hour) % 12) + (period.toLowerCase() === 'p' ? 12 : 0)
-          : Number(hour);
-        if (clocks.includes(`${String(h).padStart(2, '0')}:${minute ?? '00'}`))
+        if (Number(match[1]) > 23) continue;
+        if (clocks.includes(match[0].padStart(5, '0')))
           refuse(
             'Keep the delivery time only in the schedule. Retry with the activity alone in title and body. Preserve an event time via event_at and remind_before.',
             'bad_argument',

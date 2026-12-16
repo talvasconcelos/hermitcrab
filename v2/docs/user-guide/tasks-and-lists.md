@@ -43,7 +43,7 @@ It:   Added two items to your shopping list.
 Details worth including when you create a task:
 
 - **Due date.** "Due Friday" is resolved against today; an explicit date such as 2027-01-08 is stored exactly.
-- **Priority.** "High priority" or "urgent" is stored as written. The outstanding view puts familiar urgent/high priorities first.
+- **Priority.** Optional structured priorities are `p1` (high), `p2` (normal) and `p3` (low). Unset and older free-text values are displayed unchanged and order as normal priority. The outstanding view orders `p1` first, then normal/unset/legacy values by due date and ID, then `p3`.
 - **Project context.** For a project, put the project name in the task body: "Draft the Linden brief for the Linden launch."
 - **Linkage.** Related records and a related goal are only linked when you explicitly connect them.
 
@@ -56,7 +56,7 @@ If the assistant is unsure whether something is a task, a goal or a project, it 
 The local commands are direct and predictable:
 
 ```sh
-hc save tasks "Draft the brief" "Draft the Linden brief by Friday." --due 2027-01-08 --priority high
+hc save tasks "Draft the brief" "Draft the Linden brief by Friday." --due 2027-01-08 --priority p1
 hc save goals "Finish the Linden report" "Finish the report this quarter."
 hc save decisions "Use the smaller supplier" "We chose the smaller supplier for the first run."
 hc store projects save "Linden launch" "Checklist for the launch."
@@ -69,7 +69,7 @@ Saved tasks "Draft the brief".
   7c38e22b-f335-45fd-835c-b6a6f2499838
 ```
 
-`--due` and `--priority` apply only to tasks and goals. A prose deadline is preserved as words; use `YYYY-MM-DD` when you want a date that sorts and counts as overdue. The record body is Markdown, so a project body can be a checklist:
+`--due` and `--priority` apply only to tasks and goals. A prose deadline is preserved as words; use `YYYY-MM-DD` when you want a date that sorts and counts as overdue. New priority values must be `p1`, `p2` or `p3`; older free-text values in existing files remain readable and are not rewritten. The record body is Markdown, so a project body can be a checklist:
 
 ```sh
 hc store projects save "Linden launch" "$(printf 'Launch checklist\n- [ ] Draft the brief\n- [ ] Book the room\n- [x] Pick a date')"
@@ -104,7 +104,7 @@ hc status 7c38e22b-f335-45fd-835c-b6a6f2499838 open
 - **Decisions:** `active`, `superseded`. A superseded decision stays readable.
 - **Facts and reflections** have no lifecycle status; `hc status` refuses with `record category has no lifecycle status`.
 
-Cancellation is a status change, not a deletion. The record stays readable and can be reopened. In chat, ask to correct a task's wording, due date or priority; the assistant updates the body and scheduling metadata together on the same record, or asks when the task is ambiguous. Locally, `hc correct ID REVISION BODY --due DATE --priority VALUE` can revise a task body and metadata together.
+Cancellation is a status change, not a deletion. The record stays readable and can be reopened. In chat, ask to correct a task's wording, due date or priority; the assistant updates the body and scheduling metadata together on the same record, or asks when the task is ambiguous. Locally, `hc correct ID REVISION BODY --due DATE --priority p1|p2|p3` can revise a task body and metadata together.
 
 ## Finding and reviewing records
 
@@ -126,7 +126,7 @@ A typical task view:
 1 record
 
 Draft the brief
-  tasks · open · due 2027-01-08 · priority high
+  tasks · open · due 2027-01-08 · priority p1
   d0335ce0-d58f-45da-a2f1-145b22fa4a99
 ```
 

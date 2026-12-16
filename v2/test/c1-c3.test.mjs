@@ -89,7 +89,7 @@ test('C1-C3 task due and body correction commits atomically and rejects stale or
     revision: before.revision,
     body: 'Prepare the Tide review deck including booking flow and accessibility notes.',
     due: '2027-01-07',
-    priority: 'high',
+    priority: 'p1',
   });
   assert.equal(corrected.status, 'corrected');
   assert.equal(corrected.id, task.id);
@@ -98,7 +98,7 @@ test('C1-C3 task due and body correction commits atomically and rejects stale or
   const after = store.show(task.id);
   assert.equal(after.id, task.id);
   assert.equal(after.due, '2027-01-07');
-  assert.equal(after.priority, 'high');
+  assert.equal(after.priority, 'p1');
   assert.equal(
     after.body,
     'Prepare the Tide review deck including booking flow and accessibility notes.',

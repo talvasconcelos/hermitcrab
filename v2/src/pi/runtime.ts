@@ -1834,7 +1834,7 @@ export async function openRuntime(
         defineTool({
           name: 'memory_save',
           description:
-            'Save standing preferences in facts, including explicit first saves. Quote the full sentence and preserve whose preference it is. Save each commitment as a task with known due date, priority and explicit project context in the body. A reminder-only request uses reminder_create and creates no task. Put named checklists in lists. Exact repeats reuse records; title conflicts go to review. Check saved and changed in the result.',
+            'Save standing preferences in facts, including explicit first saves. Quote the full sentence and preserve whose it is. Save each commitment as a task with due date, priority (p1 high, p2 normal, p3 low) and explicit project context. A reminder-only request uses reminder_create and creates no task. Put named checklists in lists. Repeat saves reuse records; title conflicts go to review. Check saved and changed in the result.',
           parameters: obj({
             category: categoryField,
             title: str(),
@@ -1891,7 +1891,7 @@ export async function openRuntime(
         defineTool({
           name: 'memory_correct',
           description:
-            'Edit one inspected record. Cannot merge. Append only a detail of this same fact. Save independent facts separately. Use body to replace one paragraph. Preserve unrelated facts. Leading conversational lead-ins are stripped from replacements while quoted wording and negation stay. For a task or goal, also set due and/or priority; due and body update together atomically. Do not retry unresolved corrections.',
+            'Edit one inspected record. Cannot merge. Append only a detail of this fact; save independent facts separately. Use body to replace one paragraph. Preserve unrelated facts. Leading conversational lead-ins are stripped from replacements while quoted wording and negation stay. For a task or goal, also set due and/or priority (p1 high, p2 normal, p3 low); due and body commit atomically. Do not retry unresolved corrections.',
           parameters: obj({
             id: str(),
             revision: str(),
@@ -1921,7 +1921,8 @@ export async function openRuntime(
             ),
             priority: opt(
               str({
-                description: 'New task or goal priority.',
+                description:
+                  'Task or goal priority: p1 high, p2 normal, p3 low.',
               }),
             ),
           }),
@@ -2684,7 +2685,7 @@ export async function openRuntime(
             description:
               name === 'schedule_action'
                 ? 'Schedule explicitly requested work, such as checking open tasks every hour. The assistant runs a bounded read-only workspace check at each due time and reports to this same conversation. Put the instruction to execute in body, never the current results or a prefabricated report. Use reminder_create for a saved message. Recurring actions require at least 300 seconds. Set kind to the JSON string "at" with at a UTC timestamp ending in Z, or "every" with seconds an integer interval. Do not embed extra quote characters in enum values or timestamps; do not supply both schedules. After schema feedback, fix the invalid field before retrying.'
-                : 'Send body. For an ordinary reminder, omit exactBody. Keep the delivery date and time in the schedule only so the title and body stay accurate if moved. Preserve event details. Set it only to copy one supplied exact text: one fenced text block or one quoted span. Resolve today and tomorrow using the supplied local date and profile timezone. Schedule a clear request immediately. Use at (ISO time in the profile timezone or UTC ending in Z), every (integer seconds), or calendar (local_time, optional days). To remind before an event, use kind at with event_at and remind_before (whole minutes), omitting at. event_at uses the same timestamp format as at. Convert explicit times in other timezones to UTC. Ask for the event time if unknown. For a reminder-only request create only this reminder. Set task_to_close only when the user explicitly includes the line Link task ID to this reminder and cancel the task with it. Replace ID with the actual task UUID. Use schedule_action for work. On schema errors, fix the invalid field before retrying.',
+                : 'Send body. For an ordinary reminder, omit exactBody. Put only the activity in title and body; keep delivery date and time in the schedule only. Preserve event details. Set exactBody only to copy one fenced text block or one quoted span. Resolve today and tomorrow using the supplied local date and profile timezone. Schedule a clear request immediately. Use at (ISO time in the profile timezone or UTC ending in Z), every (integer seconds), or calendar (local_time, optional days). To remind before an event, use kind at with event_at and remind_before (whole minutes), omitting at. event_at uses the same timestamp format as at. Convert explicit times in other timezones to UTC. Ask for the event time if unknown. For a reminder-only request create only this reminder. Set task_to_close only when the user explicitly includes the line Link task ID to this reminder and cancel the task with it. Replace ID with the actual task UUID. Use schedule_action for work. On schema errors, fix the invalid field before retrying.',
             parameters: obj({
               title: str(),
               body: str(),
