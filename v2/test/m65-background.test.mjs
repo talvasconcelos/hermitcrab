@@ -1167,6 +1167,96 @@ test('L2e structured credential checks exclude canaries without cue words and ke
   for (const probe of probes) assert.ok(!audit.includes(probe), probe);
 });
 
+test('L2e prose-only secrets follow explicit Sleep consent and suppression policy', async (t) => {
+  const secret = 'My password is cobalt lantern.';
+  const off = fixture(t);
+  const offConfig = join(off.ws.root, 'workspace.json');
+  const offSettings = JSON.parse(readFileSync(offConfig, 'utf8'));
+  offSettings.identities.alpha.background = {};
+  writeFileSync(offConfig, JSON.stringify(offSettings));
+  const offRuntime = await openRuntime(
+    off,
+    scriptedRef,
+    () => now - 31 * 60_000,
+  );
+  try {
+    await offRuntime.turn({ request: 'l2e-off-secret', prompt: secret });
+  } finally {
+    await offRuntime.close();
+  }
+  const offStore = new MemoryStore(new Workspace(off.ws.root, 'alpha'));
+  let calls = 0;
+  let fetcher = async () => sse(EMPTY_SLEEP);
+  t.mock.method(globalThis, 'fetch', async (...args) => {
+    calls++;
+    return fetcher(...args);
+  });
+  assert.deepEqual(
+    await tickBackground(offStore, clock, () => scriptedRef),
+    {},
+  );
+  assert.equal(calls, 0);
+  assert.equal(
+    existsSync(join(offStore.ws.state, 'sleep', 'admissions')),
+    false,
+  );
+
+  const store = fixture(t);
+  const runtime = await openRuntime(
+    store,
+    scriptedRef,
+    () => now - 31 * 60_000,
+  );
+  try {
+    await runtime.turn({ request: 'l2e-secret-turn', prompt: secret });
+    await runtime.turn({
+      request: 'l2e-benign-turn',
+      prompt: 'I prefer oolong at breakfast every morning.',
+    });
+  } finally {
+    await runtime.close();
+  }
+  const secretFact = await store.create({
+    category: 'facts',
+    title: 'Code word',
+    body: 'cobalt lantern',
+    source: 'owner:cli',
+  });
+  await store.forget(secretFact.id);
+  const local = { provider: 'ollama', modelId: 'lfm3:1.7b' };
+  let rawBody = '';
+  fetcher = async (_url, init) => {
+    rawBody = String(init.body);
+    return sse(EMPTY_SLEEP, 'stop', local.modelId);
+  };
+  const suppressed = await tickBackground(
+    new MemoryStore(new Workspace(store.ws.root, 'alpha')),
+    clock,
+    () => local,
+  );
+  assert.equal(suppressed.sleep, 'complete');
+  assert.match(rawBody, /oolong at breakfast/);
+  assert.doesNotMatch(rawBody, /cobalt lantern/);
+  const admission = readFileSync(
+    join(store.ws.state, 'sleep', 'admissions', '2026-11-20.json'),
+    'utf8',
+  );
+  assert.doesNotMatch(admission, /cobalt lantern/);
+  const audit = readFileSync(
+    join(store.ws.system, 'audit', 'audit.jsonl'),
+    'utf8',
+  );
+  assert.doesNotMatch(audit, /cobalt lantern/);
+  await new MemoryStore(new Workspace(store.ws.root, 'alpha')).restore(
+    secretFact.id,
+  );
+  const plan = await prepareSleep(
+    new MemoryStore(new Workspace(store.ws.root, 'alpha')),
+  );
+  assert.ok(plan.prompt);
+  assert.match(plan.prompt, /cobalt lantern/);
+});
+
 test('L2e Sleep fails closed on unreadable suppression state', async (t) => {
   const store = fixture(t);
   const fact = await store.create({
