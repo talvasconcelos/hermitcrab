@@ -33,7 +33,11 @@ import { localSocket, runGateway } from '../dist/channel.js';
 import { connectLocal } from '../dist/local-client.js';
 import { Workspace } from '../dist/workspace.js';
 import { MemoryStore } from '../dist/memory/store.js';
-import { identityLabels, Onboarding } from '../dist/onboarding.js';
+import {
+  identityLabels,
+  initProfiles,
+  Onboarding,
+} from '../dist/onboarding.js';
 import { openRuntime, prefixFor } from '../dist/pi/runtime.js';
 import { histories, scopeOf, sourceEntry } from '../dist/pi/sessions.js';
 import {
@@ -1811,6 +1815,93 @@ test('host receipts follow committed operation outcomes for identical replies', 
     assert.equal(replay.warning, undefined);
     assert.equal(replay.submission, first.submission);
     assert.equal(store.list('facts').length, count);
+  } finally {
+    await runtime.close();
+  }
+});
+
+test('profile edit receipts cover corrected, forgotten, restored and rejected entries', async (t) => {
+  const f = await fixture(t);
+  const ws = new Workspace(f.root, 'alpha');
+  initProfiles(ws.identityRoot);
+  const store = new MemoryStore(ws);
+  let call;
+  mockModel(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user') return sse(call, 'tool_calls');
+    return sse('Done.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  let sequence = 0;
+  const ask = async (prompt, args) => {
+    call = { tool: 'profile_manage', args };
+    return runtime.turn({
+      request: `profile-receipt-${++sequence}`,
+      prompt,
+    });
+  };
+  const inspect = () =>
+    new Onboarding(ws, clock).profile({
+      target: 'USER.md',
+      action: 'inspect',
+    });
+  try {
+    const created = await ask('I enjoy quiet mornings.', {
+      action: 'create',
+      field: 'Personal fact',
+      evidence: 'I enjoy quiet mornings.',
+    });
+    assert.equal(created.receipt, 'Saved.');
+    let profile = await inspect();
+    assert.equal(profile.items.length, 1);
+    const originalId = profile.items[0].id;
+    const correctPrompt =
+      'Change my quiet-morning preference to quiet evenings.';
+    const corrected = await ask(correctPrompt, {
+      target: 'USER.md',
+      action: 'correct',
+      id: originalId,
+      revision: profile.revision,
+      bullet: 'I enjoy quiet evenings.',
+      request: correctPrompt,
+    });
+    assert.equal(corrected.receipt, 'Updated.');
+    profile = await inspect();
+    assert.match(profile.items[0].bullet, /quiet evenings/);
+    const currentId = profile.items[0].id;
+    const forgetPrompt = 'Forget my quiet-evening preference.';
+    const forgotten = await ask(forgetPrompt, {
+      target: 'USER.md',
+      action: 'forget',
+      id: currentId,
+      revision: profile.revision,
+      request: forgetPrompt,
+    });
+    assert.equal(forgotten.receipt, 'Updated.');
+    profile = await inspect();
+    assert.deepEqual(profile.items, []);
+    assert.ok(profile.forgotten.includes(currentId));
+    const restoredPrompt = 'Restore my quiet-evening preference.';
+    const restored = await ask(restoredPrompt, {
+      target: 'USER.md',
+      action: 'restore',
+      id: currentId,
+      revision: profile.revision,
+      request: restoredPrompt,
+    });
+    assert.equal(restored.receipt, 'Updated.');
+    profile = await inspect();
+    assert.equal(profile.items.length, 1);
+    const rejectPrompt = 'Reject my quiet-evening preference.';
+    const rejected = await ask(rejectPrompt, {
+      target: 'USER.md',
+      action: 'reject',
+      id: profile.items[0].id,
+      revision: profile.revision,
+      request: rejectPrompt,
+    });
+    assert.equal(rejected.receipt, 'Updated.');
+    assert.deepEqual((await inspect()).items, []);
   } finally {
     await runtime.close();
   }

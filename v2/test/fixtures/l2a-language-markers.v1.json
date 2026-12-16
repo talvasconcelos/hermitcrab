@@ -14720,7 +14720,7 @@
       "kind": "lookup-collection",
       "operation": "set",
       "field": "set",
-      "fingerprint": "522e7d581f522c4b",
+      "fingerprint": "7721aa8780121122",
       "occurrence": 1,
       "note": "reviewed protocol tool/schema/status/HTML lookup table"
     },
