@@ -35,6 +35,7 @@ import { openRuntime } from '../dist/pi/runtime.js';
 import { scriptedRef } from '../dist/pi/scripted.js';
 import { lockWorkspace, Refusal, sha, Workspace } from '../dist/workspace.js';
 import { sse } from './helpers.mjs';
+import { reviewFixture } from './review-fixture.mjs';
 
 const self = fileURLToPath(import.meta.url);
 
@@ -1165,7 +1166,7 @@ if (process.argv[2] === '--crash-sleep') {
       /Memory review 1 of 1/,
     );
     assert.match(
-      await chat('local:test', 'Dismiss', () => {}),
+      await chat('local:test', '/review 1 3', () => {}),
       /Dismissed the suggestion/,
     );
     assert.equal(
@@ -2729,3 +2730,34 @@ if (process.argv[2] === '--crash-sleep') {
     );
   });
 }
+
+test('memory review grammar binds route, expiry, one-use preview and restart', async (t) => {
+  const root = await fixture(t);
+  const store = new MemoryStore(new Workspace(root, 'alpha'));
+  await reviewFixture(store);
+  let now = clock();
+  const chat = memoryReviewChat(store, () => now);
+  const preview = await chat('route:a', '/review', () => {});
+  assert.match(preview, /\/review 1 2 — Keep both/);
+  assert.equal(
+    await chat('route:b', '/review 1 2', () => {}),
+    'Send /review first to see the memory.',
+  );
+  assert.match(await chat('route:a', '/review 2 2', () => {}), /first number/i);
+  await chat('route:a', '/review', () => {});
+  const restarted = memoryReviewChat(store, () => now);
+  assert.equal(
+    await restarted('route:a', '/review 1 2', () => {}),
+    'Send /review first to see the memory.',
+  );
+  await chat('route:a', '/review', () => {});
+  now += 300001;
+  assert.match(await chat('route:a', '/review 1 2', () => {}), /expired/);
+  await chat('route:a', '/review', () => {});
+  assert.match(await chat('route:a', '/review 1 3', () => {}), /Dismissed/);
+  assert.equal(
+    await chat('route:a', '/review 1 3', () => {}),
+    'Send /review first to see the memory.',
+  );
+  assert.equal(memoryReviews(store).length, 0);
+});

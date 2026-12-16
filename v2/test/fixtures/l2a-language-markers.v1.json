@@ -1617,32 +1617,12 @@
     {
       "file": "src/background.ts",
       "symbol": "<module>.memoryReviewChat.anonymous",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "field": "pattern",
-      "fingerprint": "234e474590a1a2df",
-      "occurrence": 1,
-      "note": "reviewed path, ID, schema, timestamp, control-character, URL/HTML or Markdown structural pattern"
-    },
-    {
-      "file": "src/background.ts",
-      "symbol": "<module>.memoryReviewChat.anonymous",
       "kind": "call",
       "operation": "startsWith",
       "field": "route",
       "fingerprint": "d810669786ea7ba7",
       "occurrence": 1,
       "note": "reviewed filesystem, Markdown, CLI/chat command, URL/HTML or schema protocol operation"
-    },
-    {
-      "file": "src/background.ts",
-      "symbol": "<module>.memoryReviewChat.anonymous",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "field": "pattern",
-      "fingerprint": "bbb39b68359dc3c5",
-      "occurrence": 1,
-      "note": "reviewed path, ID, schema, timestamp, control-character, URL/HTML or Markdown structural pattern"
     },
     {
       "file": "src/background.ts",
@@ -14977,138 +14957,6 @@
   ],
   "violations": [
     {
-      "file": "src/background.ts",
-      "symbol": "<module>",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "6785f11b28ebcfe3",
-      "occurrence": 1,
-      "preview": "/^(?:review (?:my |pending )?memories|(?:show me |show |list )(?:my |any )?(?:pending )?(?:memory (?:reviews|conflicts)|memories to review)|(?:do (?:you|i) have |are there )?any (?:pending )?memory (?:reviews|conflicts)|",
-      "slice": "L3b",
-      "category": "natural-language memory-review triggers, actions and cancel words",
-      "input": "Direct chat message text (terminal/Telegram/Nostr)",
-      "decision": "Detect review request, choose replace/keep-both/dismiss action, normalize punctuation/lowercase, accept bare cancel",
-      "replacement": "Approved protocol grammar: /review or /review N; /review N 1|2|3 for replace/keep-both/dismiss; /cancel. Keep five-minute expiry, route/digest/revision binding, pending-turn check and one-use invalidation; no model reply executes commands.",
-      "tests": [
-        "local",
-        "m6-admission",
-        "m7",
-        "terminal-cutover",
-        "h10"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/background.ts",
-      "symbol": "<module>.memoryReviewAction",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "594917a9327108c4",
-      "occurrence": 1,
-      "preview": "/^replace(?: it| the old (?:one|memory))?$/u",
-      "slice": "L3b",
-      "category": "natural-language memory-review triggers, actions and cancel words",
-      "input": "Direct chat message text (terminal/Telegram/Nostr)",
-      "decision": "Detect review request, choose replace/keep-both/dismiss action, normalize punctuation/lowercase, accept bare cancel",
-      "replacement": "Approved protocol grammar: /review or /review N; /review N 1|2|3 for replace/keep-both/dismiss; /cancel. Keep five-minute expiry, route/digest/revision binding, pending-turn check and one-use invalidation; no model reply executes commands.",
-      "tests": [
-        "local",
-        "m6-admission",
-        "m7",
-        "terminal-cutover",
-        "h10"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/background.ts",
-      "symbol": "<module>.memoryReviewAction",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "b1f7e96c69c6803f",
-      "occurrence": 1,
-      "preview": "/^(?:keep both|both)$/u",
-      "slice": "L3b",
-      "category": "natural-language memory-review triggers, actions and cancel words",
-      "input": "Direct chat message text (terminal/Telegram/Nostr)",
-      "decision": "Detect review request, choose replace/keep-both/dismiss action, normalize punctuation/lowercase, accept bare cancel",
-      "replacement": "Approved protocol grammar: /review or /review N; /review N 1|2|3 for replace/keep-both/dismiss; /cancel. Keep five-minute expiry, route/digest/revision binding, pending-turn check and one-use invalidation; no model reply executes commands.",
-      "tests": [
-        "local",
-        "m6-admission",
-        "m7",
-        "terminal-cutover",
-        "h10"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/background.ts",
-      "symbol": "<module>.memoryReviewAction",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "8dc12c105c2bd5ac",
-      "occurrence": 1,
-      "preview": "/^dismiss(?: it| the new one)?$/u",
-      "slice": "L3b",
-      "category": "natural-language memory-review triggers, actions and cancel words",
-      "input": "Direct chat message text (terminal/Telegram/Nostr)",
-      "decision": "Detect review request, choose replace/keep-both/dismiss action, normalize punctuation/lowercase, accept bare cancel",
-      "replacement": "Approved protocol grammar: /review or /review N; /review N 1|2|3 for replace/keep-both/dismiss; /cancel. Keep five-minute expiry, route/digest/revision binding, pending-turn check and one-use invalidation; no model reply executes commands.",
-      "tests": [
-        "local",
-        "m6-admission",
-        "m7",
-        "terminal-cutover",
-        "h10"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/background.ts",
-      "symbol": "<module>.memoryReviewChat.anonymous",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "24bc70d226bbb384",
-      "occurrence": 1,
-      "preview": "/[.!]$/u",
-      "slice": "L3b",
-      "category": "natural-language memory-review triggers, actions and cancel words",
-      "input": "Direct chat message text (terminal/Telegram/Nostr)",
-      "decision": "Detect review request, choose replace/keep-both/dismiss action, normalize punctuation/lowercase, accept bare cancel",
-      "replacement": "Approved protocol grammar: /review or /review N; /review N 1|2|3 for replace/keep-both/dismiss; /cancel. Keep five-minute expiry, route/digest/revision binding, pending-turn check and one-use invalidation; no model reply executes commands.",
-      "tests": [
-        "local",
-        "m6-admission",
-        "m7",
-        "terminal-cutover",
-        "h10"
-      ],
-      "autoStructural": "structural-unicode-or-ascii-pattern"
-    },
-    {
-      "file": "src/background.ts",
-      "symbol": "<module>.memoryReviewChat.anonymous",
-      "kind": "equality",
-      "operation": "===",
-      "fingerprint": "b5dc60f8d5107f67",
-      "occurrence": 1,
-      "preview": "value === 'cancel'",
-      "slice": "L3b",
-      "category": "natural-language memory-review triggers, actions and cancel words",
-      "input": "Direct chat message text (terminal/Telegram/Nostr)",
-      "decision": "Detect review request, choose replace/keep-both/dismiss action, normalize punctuation/lowercase, accept bare cancel",
-      "replacement": "Approved protocol grammar: /review or /review N; /review N 1|2|3 for replace/keep-both/dismiss; /cancel. Keep five-minute expiry, route/digest/revision binding, pending-turn check and one-use invalidation; no model reply executes commands.",
-      "tests": [
-        "local",
-        "m6-admission",
-        "m7",
-        "terminal-cutover",
-        "h10"
-      ],
-      "autoStructural": null
-    },
-    {
       "file": "src/pi/runtime.ts",
       "symbol": "<module>.openRuntime.anonymous.execute.anonymous.anonymous",
       "kind": "equality",
@@ -16677,22 +16525,6 @@
         "m6-admission",
         "m7",
         "parity"
-      ]
-    },
-    {
-      "file": "src/background.ts",
-      "symbol": "memoryReviewChat",
-      "lines": "2586-2597",
-      "slice": "L3b",
-      "category": "lowercase/punctuation normalization of review action prose",
-      "input": "Direct chat message text",
-      "decision": "Lowercase and strip trailing punctuation before matching actions",
-      "replacement": "Parse only /review grammar and numeric choices; no prose normalization.",
-      "tests": [
-        "local",
-        "m6-admission",
-        "m7",
-        "h10"
       ]
     },
     {

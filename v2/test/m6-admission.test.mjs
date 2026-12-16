@@ -3090,7 +3090,7 @@ for (const name of ['telegram', 'nostr']) {
             return 'delivered';
           },
           async listen(io) {
-            const ask = async (text, chat = sender) => {
+            const ask = async (text, chat = sender, extra = {}) => {
               answer = undefined;
               const id = String(++message);
               await io.accept({
@@ -3098,6 +3098,7 @@ for (const name of ['telegram', 'nostr']) {
                 chat,
                 message: name === 'telegram' ? id : sha(id),
                 text,
+                ...extra,
               });
               return answer;
             };
@@ -3116,29 +3117,97 @@ for (const name of ['telegram', 'nostr']) {
                 ),
                 undefined,
               );
-              const original = await reviewFixture(store);
-              const previewReview = await ask(
+              const natural = await ask(
                 'Do you have any memories I need to review?',
               );
+              assert.doesNotMatch(natural ?? '', /coffee|cocoa/);
+              const breakfast = await reviewFixture(store);
+              const previewReview = await ask('/review');
               assert.match(previewReview, /coffee/);
               assert.match(previewReview, /cocoa/);
-              assert.match(await ask('/review replace', other), /first/);
+              assert.match(previewReview, /\/review 1 1 — Replace it/);
+              assert.match(previewReview, /\/review 1 2 — Keep both/);
+              assert.match(previewReview, /\/review 1 3 — Dismiss/);
+              assert.match(previewReview, /\/cancel — Cancel/);
+              assert.match(
+                await ask('/review 1 1', other),
+                /Send \/review first/,
+              );
+              assert.match(await ask('/review 2 1'), /first number/i);
+              assert.match(await ask('/review replace'), /Send \/review/);
+              await ask('/review');
               assert.match(await ask('/cancel'), /cancelled/);
-              assert.match(await ask('/review replace'), /first/);
               await ask('/review');
               now += 300001;
-              assert.match(await ask('Replace it'), /expired/);
+              assert.match(await ask('/review 1 1'), /expired/);
               await ask('/review');
               await store.correct(
-                original.id,
-                original.revision,
+                breakfast.id,
+                breakfast.revision,
                 'I drink water with breakfast.',
               );
-              assert.match(await ask('Replace it'), /changed/);
+              assert.match(await ask('/review 1 1'), /changed/);
               assert.match(await ask('/review'), /water/);
-              assert.match(await ask('Keep both.'), /Kept both/);
-              assert.match(store.show(original.id).body, /water/);
+              assert.match(await ask('/review 1 2'), /Kept both/);
+              assert.match(store.show(breakfast.id).body, /water/);
               assert.equal(store.recall('cocoa').length, 1);
+              assert.match(await ask('/review'), /No pending/);
+
+              const lunch = await reviewFixture(store, {
+                title: 'Lunch drink',
+                originalBody: 'I drink water with lunch.',
+                proposalBody: 'I drink juice with lunch.',
+                source: 'owner:lunch',
+              });
+              assert.match(await ask('/review'), /juice/);
+              await ask('Intervening chat turn.');
+              assert.match(await ask('/review 1 1'), /Send \/review first/);
+              assert.match(await ask('/review'), /juice/);
+              await ask('/review 1 1', sender, { quoted: true });
+              assert.match(store.show(lunch.id).body, /water/);
+              assert.match(await ask('/review 1 1'), /Replaced/);
+              assert.match(store.show(lunch.id).body, /juice/);
+              assert.equal(store.recall('juice').length, 1);
+              assert.match(await ask('/review'), /No pending/);
+
+              const revoked = await reviewFixture(store, {
+                title: 'Revoked drink',
+                originalBody: 'I drink milk with lunch.',
+                proposalBody: 'I drink soda with lunch.',
+                source: 'owner:revoked',
+              });
+              assert.match(await ask('/review'), /soda/);
+              const gatewayFile = join(root, 'gateway.json');
+              const savedGateway = readFileSync(gatewayFile, 'utf8');
+              writeFileSync(
+                gatewayFile,
+                JSON.stringify({
+                  [name]:
+                    name === 'telegram'
+                      ? { botId: account }
+                      : { pubkey: account, relays: ['wss://fixture.invalid/'] },
+                  bindings: [],
+                }),
+              );
+              assert.equal(await ask('/review 1 1'), undefined);
+              assert.match(store.show(revoked.id).body, /milk/);
+              writeFileSync(gatewayFile, savedGateway);
+              assert.match(await ask('/review 1 1'), /Replaced/);
+              assert.match(store.show(revoked.id).body, /soda/);
+              assert.equal(store.recall('soda').length, 1);
+              assert.match(await ask('/review'), /No pending/);
+
+              const dinner = await reviewFixture(store, {
+                title: 'Dinner drink',
+                originalBody: 'I drink tea with dinner.',
+                proposalBody: 'I drink broth with dinner.',
+                source: 'owner:dinner',
+              });
+              assert.match(await ask('/review'), /broth/);
+              assert.match(await ask('/review 1 3'), /Dismissed/);
+              assert.match(await ask('/review 1 3'), /Send \/review first/);
+              assert.match(store.show(dinner.id).body, /tea/);
+              assert.equal(store.recall('broth').length, 0);
               assert.match(await ask('/review'), /No pending/);
               assert.match(await ask('/memory'), /source: local entry/);
               assert.match(await ask('/forget prefer'), /More than one/);
@@ -3177,7 +3246,7 @@ for (const name of ['telegram', 'nostr']) {
               assert.match(await ask('/undo', other), /No matching/);
               assert.match(await ask('/undo'), /Restored/);
               assert.equal(store.recall('marigolds').length, 1);
-              assert.ok((await ask('/memory')).includes(body));
+              assert.ok((await ask('/memory marigolds')).includes(body));
               assert.match(await ask('/undo'), /No matching/);
             } catch (error) {
               failure = error;

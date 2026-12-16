@@ -37,7 +37,11 @@ export const gatewayCommands = [
   { command: 'start', description: 'Get started with HermitCrab' },
   { command: 'help', description: 'Show available chat commands' },
   { command: 'memory', description: 'Review saved facts and their sources' },
-  { command: 'review', description: 'Resolve pending memory suggestions' },
+  {
+    command: 'review',
+    description:
+      'Review pending suggestions: /review [N], decide /review N 1|2|3',
+  },
   { command: 'forget', description: 'Choose a saved fact to forget by phrase' },
   {
     command: 'new',

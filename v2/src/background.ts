@@ -2554,18 +2554,7 @@ export async function runSleep(
   return runSleepAdmission(store, admission, clock, model, options);
 }
 
-const reviewRequest =
-  /^(?:review (?:my |pending )?memories|(?:show me |show |list )(?:my |any )?(?:pending )?(?:memory (?:reviews|conflicts)|memories to review)|(?:do (?:you|i) have |are there )?any (?:pending )?memory (?:reviews|conflicts)|(?:do (?:you|i) have |are there )?any (?:pending )?memories (?:i need )?to review)[?.!]?$/iu;
-
 export { memoryReviews };
-
-function memoryReviewAction(value: string) {
-  if (/^replace(?: it| the old (?:one|memory))?$/u.test(value))
-    return 'replace';
-  if (/^(?:keep both|both)$/u.test(value)) return 'both';
-  if (/^dismiss(?: it| the new one)?$/u.test(value)) return 'dismiss';
-  return undefined;
-}
 
 // Only a direct user message can act on the exact preview in this chat.
 // No model output, transcript or quoted message can authorize a decision.
@@ -2579,19 +2568,37 @@ export function memoryReviewChat(store: MemoryStore, clock: Clock) {
     for (const [chat, item] of previews)
       if (clock() >= item.expires) previews.delete(chat);
     previews.delete(route);
-    const command = /^\/review(?:\s+(.*))?$/iu.exec(text);
-    const value = (command ? (command[1] ?? '') : text)
-      .toLowerCase()
-      .replace(/[.!]$/u, '');
-    const action = memoryReviewAction(value);
-    if (value === '/cancel' && (preview || route.startsWith('local:')))
-      return 'Memory action cancelled.';
-    if (!command && !reviewRequest.test(text) && !(preview && action)) {
-      if (preview && value === 'cancel') return 'Memory review cancelled.';
+    const trimmed = text.trim();
+    const tokens = trimmed ? trimmed.split(/\s+/u) : [];
+    const command = tokens[0] === '/review';
+    if (tokens[0] === '/cancel' && tokens.length === 1) {
+      if (preview || route.startsWith('local:'))
+        return 'Memory action cancelled.';
       return;
     }
-    if (command && value && !action && !/^(?:[1-9]\d?|100)$/u.test(value))
-      return 'Send /review or /review followed by the item number.';
+    if (!command) return;
+    const choice = (token: string | undefined, limit: number) => {
+      if (!token) return undefined;
+      const value = Number(token);
+      return Number.isInteger(value) &&
+        value > 0 &&
+        value <= limit &&
+        String(value) === token
+        ? value
+        : undefined;
+    };
+    const itemNumber = tokens.length === 1 ? 1 : choice(tokens[1], 100);
+    const actionNumber = tokens.length === 3 ? choice(tokens[2], 3) : undefined;
+    if (
+      tokens.length > 3 ||
+      itemNumber === undefined ||
+      (tokens.length === 3 && actionNumber === undefined)
+    )
+      return 'Send /review, /review N (1–100) to preview, or /review N 1 (replace), /review N 2 (keep both) or /review N 3 (dismiss). The first number must match the preview item.';
+    let action: 'replace' | 'both' | 'dismiss' | undefined;
+    if (actionNumber === 1) action = 'replace';
+    else if (actionNumber === 2) action = 'both';
+    else if (actionNumber === 3) action = 'dismiss';
     if (action && !preview) return 'Send /review first to see the memory.';
     if (action) {
       authorize();
@@ -2606,12 +2613,12 @@ export function memoryReviewChat(store: MemoryStore, clock: Clock) {
     }
     if (action && preview && clock() >= preview.expires)
       return 'That review expired. Send /review again.';
+    if (action && preview && itemNumber !== preview.index + 1)
+      return `The first number does not match the current preview. Send /review ${preview.index + 1} to see it again.`;
     authorize();
     const rows = memoryReviews(store);
     if (!rows.length) return 'No pending memory reviews.';
-    let index = 0;
-    if (action) index = preview!.index;
-    else if (command && value) index = Number(value) - 1;
+    const index = action ? preview!.index : itemNumber - 1;
     const row = rows[index];
     if (!row) return 'That list changed. Send /review again.';
     const snapshot = store.readSnapshot();
@@ -2636,14 +2643,19 @@ export function memoryReviewChat(store: MemoryStore, clock: Clock) {
       return 'I can’t show this whole review safely here. Use hc memory review locally.';
     if (!action) {
       previews.set(route, { index, digest, expires: clock() + 300000 });
+      const item = index + 1;
+      const choices = [
+        ...(canReplace ? [`/review ${item} 1 — Replace it`] : []),
+        `/review ${item} 2 — Keep both`,
+        `/review ${item} 3 — Dismiss`,
+        '/cancel — Cancel',
+      ];
       return [
-        `Memory review ${index + 1} of ${rows.length}`,
+        `Memory review ${item} of ${rows.length}`,
         details,
-        `Reply within five minutes with ${canReplace ? '“Replace it”, ' : ''}“Keep both” or “Dismiss”. Send /cancel to leave it pending.`,
+        `Reply within five minutes with one of:\n${choices.join('\n')}`,
         ...(rows.length > 1
-          ? [
-              `Send /review ${((index + 1) % rows.length) + 1} for the next item.`,
-            ]
+          ? [`Send /review ${(item % rows.length) + 1} for the next item.`]
           : []),
       ].join('\n\n');
     }

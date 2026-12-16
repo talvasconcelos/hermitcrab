@@ -103,8 +103,8 @@
         "L2b",
         "L3b"
       ],
-      "contract": "Sleep outcomes including capture_ineligible and memoryReviewChat review dismissal currently uses Dismiss prose; migrate actions to /review N 3 numeric choice and typed outcomes.",
-      "action": "migrate"
+      "contract": "Sleep outcomes including capture_ineligible and memoryReviewChat review dismissal now use /review 1 3 numeric choice and typed outcomes.",
+      "action": "preserve"
     },
     {
       "file": "v2/test/m7.test.mjs",
@@ -710,12 +710,12 @@
     },
     {
       "file": "v2/test/local.test.mjs",
-      "test": "terminal review replaces only the previewed fact and dismisses without saving",
+      "test": "terminal review uses /review numeric grammar for replace, keep both, dismiss and cancellation",
       "slices": [
         "L3b"
       ],
-      "contract": "Uses Review my memories, Replace it and Dismiss prose; migrate to /review N 1/2/3 numeric choices and render exact commands.",
-      "action": "migrate"
+      "contract": "Terminal review uses /review numeric grammar for replace, keep both, dismiss and cancellation; old prose and bare numbers do not act.",
+      "action": "preserve"
     },
     {
       "file": "v2/test/m6-admission.test.mjs",
@@ -724,8 +724,8 @@
         "L3b",
         "L2e"
       ],
-      "contract": "Both channel surfaces use natural review request, Replace it, Keep both., Dismiss and /review replace; migrate to approved /review grammar while preserving bound chat/expiry/undo.",
-      "action": "migrate"
+      "contract": "Both channel surfaces use /review grammar for preview, replace, keep both, dismiss, cancellation, expiry, changed digest and revoked binding while preserving bound chat/undo and forget confirmation.",
+      "action": "preserve"
     },
     {
       "file": "v2/test/h10.test.mjs",
@@ -1634,10 +1634,6 @@
     {
       "slice": "L2d",
       "note": "Scripted per-operation receipts cover no tool, read success, denied, no-op, pending review, success, mixed success/failure, unrelated prior success and replay. Live model false-claim evaluation remains deferred per approved decision 1; no paid/live request in this slice."
-    },
-    {
-      "slice": "L3b",
-      "note": "Add /review N 1|2|3 on terminal, Telegram and Nostr, timeout/intervening-turn/wrong-chat/revoked/replay cases, terminal PTY review and cancellation; existing tests use prose actions."
     },
     {
       "slice": "L3c",

@@ -2939,7 +2939,7 @@ test('Telegram authentication outage leaves real local chat and due reminders av
   assert.equal(reminder?.body, 'LOCAL_OUTAGE_CANARY');
 });
 
-test('terminal review replaces only the previewed fact and dismisses without saving', async (t) => {
+test('terminal review uses /review numeric grammar for replace, keep both, dismiss and cancellation', async (t) => {
   const root = workspace(t);
   const ws = new Workspace(root, 'alpha');
   const store = new MemoryStore(ws);
@@ -2952,6 +2952,10 @@ test('terminal review replaces only the previewed fact and dismisses without sav
   );
   assert.equal(terminal.status, 0, terminal.stderr);
   assert.match(terminal.stdout, /cocoa/);
+  assert.match(terminal.stdout, /\/review 1 1 — Replace it/);
+  assert.match(terminal.stdout, /\/review 1 2 — Keep both/);
+  assert.match(terminal.stdout, /\/review 1 3 — Dismiss/);
+  assert.match(terminal.stdout, /\/cancel — Cancel/);
   const client = await connectLocal(ws);
   t.after(() => client.close());
   const { session } = await client.command('new', []);
@@ -2966,14 +2970,67 @@ test('terminal review replaces only the previewed fact and dismisses without sav
       )
     ).text;
   assert.match(await ask('/review'), /coffee/);
-  assert.match(await ask('Replace it'), /Replaced/);
+  assert.match(await ask('/review 1 1'), /Replaced/);
   assert.match(store.show(original.id).body, /cocoa/);
   assert.match(await ask('/review'), /No pending/);
   await store.undo(original.id);
   assert.match(store.show(original.id).body, /coffee/);
-  await reviewFixture(store);
-  assert.match(await ask('Review my memories'), /coffee/);
-  assert.match(await ask('Dismiss'), /Dismissed/);
-  assert.match(await ask('/review'), /No pending/);
+
+  const prose = await ask('Review my memories');
+  assert.doesNotMatch(prose, /coffee|cocoa/);
+  assert.match(await ask('Replace it'), /No fixture action/);
   assert.match(store.show(original.id).body, /coffee/);
+
+  await reviewFixture(store, {
+    title: 'Lunch drink',
+    originalBody: 'I drink water with lunch.',
+    proposalBody: 'I drink juice with lunch.',
+    source: 'owner:lunch',
+  });
+  assert.match(await ask('/review'), /juice/);
+  assert.match(await ask('/review 2 2'), /first number/i);
+  assert.match(await ask('/review 1 1'), /Send \/review first/);
+  assert.match(await ask('/review replace'), /Send \/review/);
+  assert.match(await ask('/review'), /juice/);
+  assert.match(await ask('1'), /No fixture action/);
+  assert.match(await ask('/review 1 1'), /Send \/review first/);
+  assert.match(await ask('/review'), /juice/);
+  assert.match(await ask('/cancel'), /cancelled/);
+  assert.match(await ask('/review 1 1'), /Send \/review first/);
+  assert.match(await ask('/review'), /juice/);
+  await ask('Intervening message.');
+  assert.match(await ask('/review 1 1'), /Send \/review first/);
+  assert.match(await ask('/review'), /juice/);
+  assert.match(await ask('/review 1 2'), /Kept both/);
+  assert.match(await ask('/review'), /No pending/);
+  assert.equal(store.recall('juice').length, 1);
+
+  const dinner = await reviewFixture(store, {
+    title: 'Dinner drink',
+    originalBody: 'I drink tea with dinner.',
+    proposalBody: 'I drink broth with dinner.',
+    source: 'owner:dinner',
+  });
+  assert.match(await ask('/review'), /broth/);
+  assert.match(await ask('/review 1 3'), /Dismissed/);
+  assert.match(await ask('/review'), /No pending/);
+  assert.match(store.show(dinner.id).body, /tea/);
+  assert.equal(store.recall('broth').length, 0);
+
+  const ambiguous = await reviewFixture(store, {
+    title: 'Ambiguous drink',
+    originalBody: 'I drink juice in the morning.',
+    proposalBody: 'I drink water in the morning.',
+    source: 'owner:ambiguous',
+    ambiguous: true,
+  });
+  const ambiguousPreview = await ask('/review');
+  assert.match(ambiguousPreview, /water/);
+  assert.doesNotMatch(ambiguousPreview, /\/review 1 1/);
+  assert.match(ambiguousPreview, /\/review 1 2 — Keep both/);
+  assert.match(await ask('/review 1 1'), /can’t identify one matching record/);
+  assert.match(store.show(ambiguous.id).body, /juice/);
+  assert.match(await ask('/review'), /water/);
+  assert.match(await ask('/review 1 3'), /Dismissed/);
+  assert.match(await ask('/review'), /No pending/);
 });
