@@ -38,6 +38,7 @@ import { connectLocal } from '../dist/local-client.js';
 import { MemoryStore } from '../dist/memory/store.js';
 import { openRuntime, prefixFor } from '../dist/pi/runtime.js';
 import { scopeOf } from '../dist/pi/sessions.js';
+import { Reminders } from '../dist/reminders.js';
 import { defaultNostrRelays } from '../dist/setup.js';
 import { lockWorkspace, sha, Workspace } from '../dist/workspace.js';
 
@@ -3033,4 +3034,142 @@ test('terminal review uses /review numeric grammar for replace, keep both, dismi
   assert.match(await ask('/review'), /water/);
   assert.match(await ask('/review 1 3'), /Dismissed/);
   assert.match(await ask('/review'), /No pending/);
+});
+
+test('terminal chat task links use host preview and confirm for cancel effect', async (t) => {
+  const root = workspace(t);
+  const ws = new Workspace(root, 'alpha');
+  const store = new MemoryStore(ws);
+  const task = await store.create({
+    category: 'tasks',
+    title: 'Call the vet',
+    body: 'Call the vet.',
+    source: 'owner:fixture',
+  });
+  const other = await store.create({
+    category: 'tasks',
+    title: 'Buy food',
+    body: 'Buy food.',
+    source: 'owner:fixture',
+  });
+  await gateway(t, root);
+  const client = await connectLocal(ws);
+  t.after(() => client.close());
+  const { session } = await client.command('new', []);
+  let n = 0;
+  const ask = async (text) => {
+    const events = [];
+    const reply = await client.turn(
+      '30303030-3030-4030-8030-' + String(++n).padStart(12, '0'),
+      text,
+      { ref: session },
+      (event) => events.push(event),
+    );
+    return {
+      text: reply.text,
+      preview: events
+        .filter(({ type }) => type === 'guidance-warning')
+        .map(({ text }) => text)
+        .join('\n'),
+    };
+  };
+  const proposal = (target, title) =>
+    JSON.stringify({
+      call: {
+        name: 'reminder_create',
+        arguments: {
+          title,
+          body: 'Call the vet reminder.',
+          kind: 'every',
+          seconds: 3600,
+          task_to_close: target.id,
+        },
+      },
+    });
+  const first = await ask(proposal(task, 'Call the vet reminder'));
+  assert.match(first.preview, /Task link confirmation required/);
+  assert.ok(first.preview.includes('Call the vet'));
+  assert.ok(first.preview.includes(task.id));
+  assert.match(first.preview, /Destination: this chat \([a-f0-9]{64}\)/);
+  assert.match(first.preview, /Schedule: every 3600 seconds/);
+  assert.match(first.preview, /cancel task "Call the vet"/);
+  assert.match(first.preview, /when the reminder is cancelled/);
+  const confirm = first.preview.match(/\/confirm [a-f0-9]+/u)[0];
+  assert.match(first.preview, /\/cancel/);
+  assert.equal(new Reminders(ws, Date.now).list().length, 0);
+  assert.equal(store.show(task.id).status, 'open');
+
+  await ask(
+    `Link task ${task.id} to this reminder and cancel the task with it.`,
+  );
+  assert.equal(new Reminders(ws, Date.now).list().length, 0);
+  assert.match((await ask('/cancel')).text, /cancelled/);
+  assert.match((await ask(confirm)).text, /No matching/);
+  assert.equal(store.show(task.id).status, 'open');
+
+  const second = await ask(proposal(task, 'Call the vet reminder'));
+  const confirmed = second.preview.match(/\/confirm [a-f0-9]+/u)[0];
+  const created = await ask(confirmed);
+  assert.match(created.text, /Created reminder [a-f0-9-]+/);
+  const createdId = /Created reminder ([a-f0-9-]+)/u.exec(created.text)?.[1];
+  assert.ok(createdId);
+  const raw = readdirSync(join(ws.identityRoot, 'reminders'))
+    .filter((file) => file.endsWith('.md'))
+    .map((file) =>
+      readFileSync(join(ws.identityRoot, 'reminders', file), 'utf8'),
+    )
+    .join('\n');
+  assert.match(raw, new RegExp(`task_to_close: ${task.id}`));
+  assert.equal(store.show(task.id).status, 'open');
+  const reminders = new Reminders(ws, Date.now);
+  await reminders.change(createdId, 'cancel');
+  assert.equal(store.show(task.id).status, 'cancelled');
+  assert.equal(store.show(other.id).status, 'open');
+
+  const changed = await store.create({
+    category: 'tasks',
+    title: 'Changed close task',
+    body: 'Original close text.',
+    source: 'owner:fixture',
+  });
+  const changedProposal = await ask(
+    proposal(changed, 'Changed close reminder'),
+  );
+  const changedConfirm =
+    changedProposal.preview.match(/\/confirm [a-f0-9]+/u)[0];
+  await store.correct(changed.id, changed.revision, 'Changed close text.');
+  assert.match((await ask(changedConfirm)).text, /That task changed/);
+  assert.equal(
+    new Reminders(ws, Date.now)
+      .list()
+      .filter((row) => row.title === 'Changed close reminder').length,
+    0,
+  );
+  assert.equal(store.show(changed.id).status, 'open');
+
+  const localComplete = await ask(
+    JSON.stringify({
+      call: {
+        name: 'reminder_create',
+        arguments: {
+          title: 'Local completion',
+          body: 'Local completion body.',
+          kind: 'at',
+          at: new Date(Date.now() + 3_600_000).toISOString(),
+          task_to_complete: other.id,
+        },
+      },
+    }),
+  );
+  assert.doesNotMatch(
+    localComplete.text,
+    /pending_confirmation|Created reminder/,
+  );
+  assert.equal(
+    new Reminders(ws, Date.now)
+      .list()
+      .filter((row) => row.title === 'Local completion').length,
+    0,
+  );
+  assert.equal(store.show(other.id).status, 'open');
 });

@@ -753,8 +753,8 @@
       "slices": [
         "L3c"
       ],
-      "contract": "Uses exact English Link task ... sentence for task_to_close approval; migrate to host preview + one-use opaque /confirm token, preserve task/reminder effects.",
-      "action": "migrate"
+      "contract": "Migrated to Telegram host preview plus /confirm for task_to_close; preserves cancel effect, other task isolation, forgotten linked task and explicit-reminder-only behavior.",
+      "action": "preserve"
     },
     {
       "file": "v2/test/m6-admission.test.mjs",
@@ -762,17 +762,17 @@
       "slices": [
         "L3c"
       ],
-      "contract": "Uses task_to_complete link sentence; migrate to /confirm <opaque-id> bound to identity/route/task revision/payload digest/expiry.",
-      "action": "migrate"
+      "contract": "Confirmed delivery and failed/uncertain/reopened/revoked/no-link task settlement behavior; preserved with host-confirmed task links.",
+      "action": "preserve"
     },
     {
       "file": "v2/test/m6-admission.test.mjs",
-      "test": "a chat tool cannot link reminder delivery to a task without the user confirming that link",
+      "test": "task links require a host preview and one-use confirm bound to the chat",
       "slices": [
         "L3c"
       ],
-      "contract": "Rejects link without exact English sentence; migrate to preview/confirm token while preserving no effect before confirmation and surface checks.",
-      "action": "migrate"
+      "contract": "Host preview and one-use /confirm token bound to identity/route/task revision/payload digest/expiry; no effect before confirmation; covers old prose, quote/fence, wrong chat/token, cancel, expiry, task change, revoked binding, forget-token separation, delivery effect and duplicate refusal.",
+      "action": "preserve"
     },
     {
       "file": "v2/test/m6-admission.test.mjs",
@@ -1634,10 +1634,6 @@
     {
       "slice": "L2d",
       "note": "Scripted per-operation receipts cover no tool, read success, denied, no-op, pending review, success, mixed success/failure, unrelated prior success and replay. Live model false-claim evaluation remains deferred per approved decision 1; no paid/live request in this slice."
-    },
-    {
-      "slice": "L3c",
-      "note": "Add token swap/expiry/identity/route/task revision/payload digest/cancel/replay tests; parity/local/m4-scheduler named in plan have no link-sentence assertions today; existing coverage is m6-admission/m7."
     },
     {
       "slice": "L4a",

@@ -10078,26 +10078,6 @@
       "file": "src/pi/runtime.ts",
       "symbol": "<module>.openRuntime.anonymous.execute.anonymous",
       "kind": "equality",
-      "operation": "!==",
-      "field": "channel?.surface",
-      "fingerprint": "a448be8eb92d36e5",
-      "occurrence": 1,
-      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>.openRuntime.anonymous.execute.anonymous",
-      "kind": "equality",
-      "operation": "!==",
-      "field": "channel?.surface",
-      "fingerprint": "ce693d504326be20",
-      "occurrence": 1,
-      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>.openRuntime.anonymous.execute.anonymous",
-      "kind": "equality",
       "operation": "===",
       "field": "name",
       "fingerprint": "434c989080ba019a",
@@ -14953,53 +14933,299 @@
       "fingerprint": "4db391ac2393820a",
       "occurrence": 2,
       "note": "reviewed protocol enum/status/configuration/CLI value comparison"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.addAction.replace",
+      "kind": "equality",
+      "operation": "===",
+      "field": "kind",
+      "fingerprint": "5e0172d0b08e98e7",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/operation/configuration comparison"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.addAction.replace",
+      "kind": "equality",
+      "operation": "===",
+      "field": "kind",
+      "fingerprint": "f9318dec279d8554",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/operation/configuration comparison"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.addAction.replace",
+      "kind": "equality",
+      "operation": "===",
+      "field": "kind",
+      "fingerprint": "d05f55e52581d313",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/operation/configuration comparison"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.addAction.replace",
+      "kind": "equality",
+      "operation": "===",
+      "field": "kind",
+      "fingerprint": "5cd8f9a58822e58a",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/operation/configuration comparison"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.addAction.replace",
+      "kind": "equality",
+      "operation": "===",
+      "field": "kind",
+      "fingerprint": "18af336b72f6fd4b",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/operation/configuration comparison"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.proposeTaskLink.anonymous",
+      "kind": "equality",
+      "operation": "===",
+      "field": "operation",
+      "fingerprint": "7177eebea4a7c623",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/operation/configuration comparison"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.proposeTaskLink.anonymous",
+      "kind": "equality",
+      "operation": "!==",
+      "field": "surface",
+      "fingerprint": "f4e709ef90fc2347",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/operation/configuration comparison"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.proposeTaskLink.anonymous",
+      "kind": "equality",
+      "operation": "!==",
+      "field": "surface",
+      "fingerprint": "97fc396ecb0444ff",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/operation/configuration comparison"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.proposeTaskLink.anonymous",
+      "kind": "equality",
+      "operation": "===",
+      "field": "operation",
+      "fingerprint": "7177eebea4a7c623",
+      "occurrence": 2,
+      "note": "reviewed protocol enum/status/operation/configuration comparison"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.proposeTaskLink.anonymous",
+      "kind": "equality",
+      "operation": "===",
+      "field": "kind",
+      "fingerprint": "f82a9936c94d1642",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/operation/configuration comparison"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.proposeTaskLink.anonymous",
+      "kind": "equality",
+      "operation": "===",
+      "field": "kind",
+      "fingerprint": "5751f0fa282e6b75",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/operation/configuration comparison"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.proposeTaskLink.anonymous",
+      "kind": "equality",
+      "operation": "===",
+      "field": "operation",
+      "fingerprint": "7177eebea4a7c623",
+      "occurrence": 3,
+      "note": "reviewed protocol enum/status/operation/configuration comparison"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.handleMemoryAction",
+      "kind": "regex-literal",
+      "operation": "regex",
+      "field": "expression",
+      "fingerprint": "2652012e33b91c87",
+      "occurrence": 1,
+      "note": "reviewed protocol chat confirmation command grammar"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.handleMemoryAction.anonymous",
+      "kind": "equality",
+      "operation": "===",
+      "field": "kind",
+      "fingerprint": "a92341f92360df8a",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/operation/configuration comparison"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.handleMemoryAction.anonymous",
+      "kind": "equality",
+      "operation": "===",
+      "field": "kind",
+      "fingerprint": "84b4182e20c76496",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/operation/configuration comparison"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.handleMemoryAction.anonymous",
+      "kind": "equality",
+      "operation": "===",
+      "field": "kind",
+      "fingerprint": "e963cc8040596242",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/operation/configuration comparison"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.handleMemoryAction",
+      "kind": "equality",
+      "operation": "===",
+      "field": "kind",
+      "fingerprint": "a8f6f1fc0afb7ee3",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/operation/configuration comparison"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.handleMemoryAction",
+      "kind": "equality",
+      "operation": "===",
+      "field": "kind",
+      "fingerprint": "8117f2311f455644",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/operation/configuration comparison"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.handleMemoryAction",
+      "kind": "equality",
+      "operation": "!==",
+      "field": "category",
+      "fingerprint": "5342cfeff871e0b0",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/operation/configuration comparison"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.handleMemoryAction",
+      "kind": "equality",
+      "operation": "===",
+      "field": "operation",
+      "fingerprint": "64241ec4dfb88a1b",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/operation/configuration comparison"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.handleMemoryAction",
+      "kind": "equality",
+      "operation": "===",
+      "field": "operation",
+      "fingerprint": "64241ec4dfb88a1b",
+      "occurrence": 2,
+      "note": "reviewed protocol enum/status/operation/configuration comparison"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.process.reply.anonymous",
+      "kind": "equality",
+      "operation": "!==",
+      "field": "kind",
+      "fingerprint": "9f252cbe2386521d",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/operation/configuration comparison"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.process.reply.anonymous",
+      "kind": "equality",
+      "operation": "!==",
+      "field": "kind",
+      "fingerprint": "9f252cbe2386521d",
+      "occurrence": 2,
+      "note": "reviewed protocol enum/status/operation/configuration comparison"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.localRequest",
+      "kind": "regex-literal",
+      "operation": "regex",
+      "field": "expression",
+      "fingerprint": "f12ef8d9b39aa818",
+      "occurrence": 1,
+      "note": "reviewed protocol chat confirmation command grammar"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.anonymous.execute.anonymous",
+      "kind": "equality",
+      "operation": "===",
+      "field": "operation",
+      "fingerprint": "9af76c46922723ec",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/operation/configuration comparison"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.anonymous.execute.anonymous",
+      "kind": "equality",
+      "operation": "!==",
+      "field": "surface",
+      "fingerprint": "e5598ed90ca8e366",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/operation/configuration comparison"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.anonymous.execute.anonymous",
+      "kind": "equality",
+      "operation": "!==",
+      "field": "surface",
+      "fingerprint": "45e734539f4ef90a",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/operation/configuration comparison"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.anonymous.execute.anonymous",
+      "kind": "equality",
+      "operation": "===",
+      "field": "name",
+      "fingerprint": "434c989080ba019a",
+      "occurrence": 3,
+      "note": "reviewed protocol enum/status/operation/configuration comparison"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.anonymous.execute.anonymous",
+      "kind": "equality",
+      "operation": "===",
+      "field": "name",
+      "fingerprint": "434c989080ba019a",
+      "occurrence": 4,
+      "note": "reviewed protocol enum/status/operation/configuration comparison"
     }
   ],
   "violations": [
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>.openRuntime.anonymous.execute.anonymous.anonymous",
-      "kind": "equality",
-      "operation": "===",
-      "fingerprint": "8ca0b1cd1ec768d8",
-      "occurrence": 1,
-      "preview": "line.trim() === `Link task ${taskToComplete} to this reminder and complete it when delivered.`",
-      "slice": "L3c",
-      "category": "exact English task-link approval sentences",
-      "input": "Direct user message lines",
-      "decision": "Authorize task_to_complete/task_to_close reminder link",
-      "replacement": "Host preview plus one-use opaque /confirm <id> token bound to identity, route, task ID/revision, operation, reminder payload digest and five-minute expiry; reauthorize at commit/replay; /cancel discards; preserve surface restrictions.",
-      "tests": [
-        "m6-admission",
-        "m7",
-        "parity",
-        "local",
-        "m4-scheduler"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>.openRuntime.anonymous.execute.anonymous.anonymous",
-      "kind": "equality",
-      "operation": "===",
-      "fingerprint": "0d8b46d52f23ead0",
-      "occurrence": 1,
-      "preview": "line.trim() === `Link task ${taskToClose} to this reminder and cancel the task with it.`",
-      "slice": "L3c",
-      "category": "exact English task-link approval sentences",
-      "input": "Direct user message lines",
-      "decision": "Authorize task_to_complete/task_to_close reminder link",
-      "replacement": "Host preview plus one-use opaque /confirm <id> token bound to identity, route, task ID/revision, operation, reminder payload digest and five-minute expiry; reauthorize at commit/replay; /cancel discards; preserve surface restrictions.",
-      "tests": [
-        "m6-admission",
-        "m7",
-        "parity",
-        "local",
-        "m4-scheduler"
-      ],
-      "autoStructural": null
-    },
     {
       "file": "src/pi/provenance.ts",
       "symbol": "<module>.reminderOnlyRequest",
@@ -16510,21 +16736,6 @@
       "tests": [
         "h4",
         "m7"
-      ]
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "openRuntime.execute (reminder_create/schedule_action)",
-      "lines": "2680-2810 prompt/description examples",
-      "slice": "L3c",
-      "category": "task link exact-sentence prompt guidance",
-      "input": "Model tool descriptions and refusal text",
-      "decision": "Instruct model to ask for exact English link sentence",
-      "replacement": "Update prompt/help to host preview plus /confirm <opaque-id>; keep examples separate from authorization grammar.",
-      "tests": [
-        "m6-admission",
-        "m7",
-        "parity"
       ]
     },
     {

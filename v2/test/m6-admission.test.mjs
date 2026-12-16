@@ -3574,50 +3574,309 @@ test('the owner can switch an approved model from a private Nostr route', async 
   assert.equal(ws.config().defaultModel, undefined);
 });
 
-test('a chat tool cannot link reminder delivery to a task without the user confirming that link', async (t) => {
-  const { ws } = fileWorkspace(t);
-  const { id } = await new MemoryStore(ws).create({
-    category: 'tasks',
-    title: 'Review the draft',
-    body: 'Review the synthetic draft.',
-    source: 'owner:fixture',
-  });
-  const title = 'Read the draft reminder';
-  fileModelFixture(t, (request) => {
-    const last = request.messages.at(-1);
-    if (last.role === 'tool') return last.content;
-    return {
-      tool: 'reminder_create',
-      args: {
-        title,
-        body: title,
-        kind: 'at',
-        at: '2026-12-02T09:30:00Z',
-        task_to_complete: id,
+for (const name of ['telegram', 'nostr']) {
+  test(`${name} task links require a host preview and one-use confirm bound to the chat`, async (t) => {
+    const { ws, root } = workspace(t);
+    const store = new MemoryStore(ws);
+    const sender = name === 'telegram' ? '123' : 'a'.repeat(64);
+    const other = name === 'telegram' ? '456' : 'b'.repeat(64);
+    const account = name === 'telegram' ? '900' : 'c'.repeat(64);
+    const gatewayFile = join(root, 'gateway.json');
+    const gatewayText = JSON.stringify({
+      [name]:
+        name === 'telegram'
+          ? { botId: account }
+          : { pubkey: account, relays: ['wss://fixture.invalid/'] },
+      bindings: [sender, other].map((chat) => ({
+        channel: name,
+        account,
+        sender: chat,
+        chat,
+        identity: 'alpha',
+      })),
+    });
+    writeFileSync(gatewayFile, gatewayText);
+    let now = Date.parse('2026-12-02T09:00:00Z');
+    let message = 0;
+    let answer;
+    let failure;
+    let confirmA;
+    let routeA;
+    const title = 'Read the draft reminder';
+    const at = '2026-12-02T09:30:00Z';
+    const taskA = await store.create({
+      category: 'tasks',
+      title: 'Review the draft',
+      body: 'Review the synthetic draft.',
+      source: 'owner:fixture',
+    });
+    const stop = new AbortController();
+    const rawReminders = () =>
+      readdirSync(join(ws.identityRoot, 'reminders'))
+        .filter((file) => file.endsWith('.md'))
+        .map((file) =>
+          readFileSync(join(ws.identityRoot, 'reminders', file), 'utf8'),
+        )
+        .join('\n');
+    await runGateway(
+      store,
+      [
+        {
+          name,
+          account,
+          async send(chat, text, authorize) {
+            assert.ok(authorize());
+            answer = text;
+            return 'delivered';
+          },
+          async listen(io) {
+            const ask = async (text, chat = sender, extra = {}) => {
+              answer = undefined;
+              const id = String(++message);
+              await io.accept({
+                sender: chat,
+                chat,
+                message: name === 'telegram' ? id : sha(id),
+                text,
+                ...extra,
+              });
+              return answer;
+            };
+            const propose = (task, options = {}) =>
+              ask(
+                JSON.stringify({
+                  call: {
+                    name: 'reminder_create',
+                    arguments: {
+                      title: options.title ?? title,
+                      body: options.body ?? 'Read the synthetic draft.',
+                      kind: 'at',
+                      at: options.at ?? at,
+                      task_to_complete: task.id,
+                    },
+                  },
+                }),
+              );
+            try {
+              const preview = await propose(taskA);
+              assert.match(preview, /Task link confirmation required/);
+              assert.ok(preview.includes('Review the draft'));
+              assert.ok(preview.includes(taskA.id));
+              assert.ok(preview.includes(taskA.revision));
+              assert.match(preview, /Reminder: Read the draft reminder/);
+              assert.match(preview, /Message: Read the synthetic draft\./);
+              routeA = /Destination: this chat \(([a-f0-9]{64})\)/u.exec(
+                preview,
+              )?.[1];
+              assert.ok(routeA);
+              assert.match(
+                preview,
+                /Schedule: at 2026-12-02T09:30:00\.000Z \(/,
+              );
+              assert.match(preview, /done when it is delivered/);
+              assert.match(preview, /\/confirm [a-f0-9]+/);
+              assert.match(preview, /\/cancel/);
+              confirmA = preview.match(/\/confirm [a-f0-9]+/u)[0];
+              assert.equal(new Reminders(ws, () => now).list().length, 0);
+              assert.equal(store.show(taskA.id).status, 'open');
+
+              await ask(
+                `Link task ${taskA.id} to this reminder and complete it when delivered.`,
+              );
+              await ask('```text\n' + confirmA + '\n```');
+              await ask(confirmA, sender, { quoted: true });
+              assert.equal(new Reminders(ws, () => now).list().length, 0);
+              assert.equal(store.show(taskA.id).status, 'open');
+              assert.match(
+                await ask('/confirm ' + '0'.repeat(16)),
+                /No matching/,
+              );
+              assert.match(await ask(confirmA, other), /No matching/);
+              assert.equal(new Reminders(ws, () => now).list().length, 0);
+
+              const created = await ask(confirmA);
+              assert.match(created, /Created reminder [a-f0-9-]+/);
+              assert.ok(created.includes(taskA.id));
+              assert.match(
+                created,
+                /marked done when the reminder is delivered/,
+              );
+              const createdId = /Created reminder ([a-f0-9-]+)/u.exec(
+                created,
+              )?.[1];
+              assert.ok(createdId);
+              assert.equal(new Reminders(ws, () => now).list().length, 1);
+              assert.match(rawReminders(), /task_on_delivery:/);
+              assert.ok(rawReminders().includes(taskA.id));
+              assert.equal(store.show(taskA.id).status, 'open');
+              assert.match(await ask(confirmA), /No matching/);
+              assert.equal(new Reminders(ws, () => now).list().length, 1);
+
+              const taskB = await store.create({
+                category: 'tasks',
+                title: 'Cancelled proposal task',
+                body: 'Run the cancelled proposal.',
+                source: 'owner:fixture',
+              });
+              const cancelPreview = await propose(taskB, {
+                title: 'Cancel link reminder',
+              });
+              const cancelConfirm =
+                cancelPreview.match(/\/confirm [a-f0-9]+/u)[0];
+              assert.match(await ask('/cancel'), /cancelled/);
+              assert.match(await ask(cancelConfirm), /No matching/);
+              assert.equal(store.show(taskB.id).status, 'open');
+              assert.equal(
+                new Reminders(ws, () => now)
+                  .list()
+                  .filter((row) => row.title === 'Cancel link reminder').length,
+                0,
+              );
+
+              const taskC = await store.create({
+                category: 'tasks',
+                title: 'Expired proposal task',
+                body: 'Run the expired proposal.',
+                source: 'owner:fixture',
+              });
+              const expiredPreview = await propose(taskC, {
+                title: 'Expired link reminder',
+                at: '2026-12-02T10:00:00Z',
+              });
+              const expiredConfirm =
+                expiredPreview.match(/\/confirm [a-f0-9]+/u)[0];
+              now += 300001;
+              assert.match(await ask(expiredConfirm), /expired|No matching/i);
+              assert.equal(store.show(taskC.id).status, 'open');
+              assert.equal(
+                new Reminders(ws, () => now)
+                  .list()
+                  .filter((row) => row.title === 'Expired link reminder')
+                  .length,
+                0,
+              );
+
+              const taskD = await store.create({
+                category: 'tasks',
+                title: 'Changed proposal task',
+                body: 'Original task wording.',
+                source: 'owner:fixture',
+              });
+              const changedPreview = await propose(taskD, {
+                title: 'Changed link reminder',
+                at: '2026-12-02T10:30:00Z',
+              });
+              const changedConfirm =
+                changedPreview.match(/\/confirm [a-f0-9]+/u)[0];
+              await store.correct(
+                taskD.id,
+                taskD.revision,
+                'Changed task wording.',
+              );
+              assert.match(await ask(changedConfirm), /That task changed/);
+              assert.equal(store.show(taskD.id).status, 'open');
+              assert.equal(
+                new Reminders(ws, () => now)
+                  .list()
+                  .filter((row) => row.title === 'Changed link reminder')
+                  .length,
+                0,
+              );
+
+              const taskE = await store.create({
+                category: 'tasks',
+                title: 'Revoked route task',
+                body: 'Run only after the binding returns.',
+                source: 'owner:fixture',
+              });
+              const revokedPreview = await propose(taskE, {
+                title: 'Revoked link reminder',
+                at: '2026-12-02T10:45:00Z',
+              });
+              const revokedConfirm =
+                revokedPreview.match(/\/confirm [a-f0-9]+/u)[0];
+              writeFileSync(
+                gatewayFile,
+                JSON.stringify({
+                  [name]:
+                    name === 'telegram'
+                      ? { botId: account }
+                      : { pubkey: account, relays: ['wss://fixture.invalid/'] },
+                  bindings: [],
+                }),
+              );
+              assert.equal(await ask(revokedConfirm), undefined);
+              assert.equal(store.show(taskE.id).status, 'open');
+              assert.equal(
+                new Reminders(ws, () => now)
+                  .list()
+                  .filter((row) => row.title === 'Revoked link reminder')
+                  .length,
+                0,
+              );
+              writeFileSync(gatewayFile, gatewayText);
+              assert.match(await ask(revokedConfirm), /Created reminder/);
+              assert.equal(store.show(taskE.id).status, 'open');
+
+              const overlap = await store.create({
+                category: 'facts',
+                title: 'Forget overlap fact',
+                body: 'The overlap code is Hazel-77.',
+                source: 'owner:fixture',
+              });
+              const forgetPreview = await ask('/forget Hazel-77');
+              const forgetConfirm = /\/confirm [a-f0-9]+/u.exec(
+                forgetPreview,
+              )[0];
+              const taskF = await store.create({
+                category: 'tasks',
+                title: 'Overlap task',
+                body: 'Confirm with forget pending.',
+                source: 'owner:fixture',
+              });
+              const overlapPreview = await propose(taskF, {
+                title: 'Overlap link reminder',
+                at: '2026-12-02T11:00:00Z',
+              });
+              const overlapConfirm =
+                overlapPreview.match(/\/confirm [a-f0-9]+/u)[0];
+              assert.notEqual(overlapConfirm, forgetConfirm);
+              assert.match(await ask(overlapConfirm), /Created reminder/);
+              assert.equal(store.recall('Hazel-77').length, 1);
+              assert.match(await ask(forgetConfirm), /Forgotten/);
+              assert.equal(store.recall('Hazel-77').length, 0);
+              assert.match(await ask(overlapConfirm), /No matching/);
+              assert.match(await ask(forgetConfirm), /No matching/);
+              assert.equal(store.show(taskF.id).status, 'open');
+              assert.throws(() => store.show(overlap.id), /not found/i);
+            } catch (error) {
+              failure = error;
+            } finally {
+              stop.abort();
+            }
+          },
+        },
+      ],
+      () => now,
+      () => scriptedRef,
+      stop.signal,
+    );
+    if (failure) throw failure;
+    assert.ok(confirmA && routeA);
+    now = Date.parse('2026-12-02T09:31:00Z');
+    await tickReminders(
+      new Reminders(ws, () => now),
+      undefined,
+      async (route, reminderTitle) => {
+        assert.equal(route, routeA);
+        assert.equal(reminderTitle, title);
+        return 'delivered';
       },
-    };
+      (route) => route === routeA,
+    );
+    assert.equal(store.show(taskA.id).status, 'done');
   });
-  const reminders = new Reminders(ws, Date.now);
-  const first = await fileHost(
-    ws,
-    [{ message_id: 71, text: 'Remind me at 09:30 UTC to read the draft.' }],
-    {},
-  );
-  assert.match(first.sends[0].text, /Ask for explicit confirmation/);
-  assert.ok(!reminders.list().some((row) => row.title === title));
-  const second = await fileHost(
-    ws,
-    [
-      {
-        message_id: 72,
-        text: `Remind me at 09:30 UTC to read the draft.\nLink task ${id} to this reminder and complete it when delivered.`,
-      },
-    ],
-    {},
-  );
-  assert.match(second.sends[0].text, /"task_to_complete"/);
-  assert.equal(reminders.list().filter((row) => row.title === title).length, 1);
-});
+}
 
 test('suppressed reminder cannot settle a linked task or send on replay', async (t) => {
   const { ws } = workspace(t);

@@ -53,9 +53,20 @@ import {
 } from './channel-transport.js';
 import { changeSuppression, MemoryStore } from './memory/store.js';
 import { includesForgotten } from './pi/suppression.js';
-import { openRuntime } from './pi/runtime.js';
+import {
+  openRuntime,
+  type TaskLinkConfirmation,
+  type TaskLinkPayload,
+  type TaskLinkProposal,
+} from './pi/runtime.js';
 import { Onboarding } from './onboarding.js';
-import { Reminders, tickReminders, type Clock } from './reminders.js';
+import { permitted } from './policy.js';
+import {
+  Reminders,
+  tickReminders,
+  type Clock,
+  type ReminderInput,
+} from './reminders.js';
 import {
   type Workspace,
   boundedBytes,
@@ -407,15 +418,210 @@ export async function runGateway(
   const sessions = folder(join(state, 'chats'), true);
   // A restart invalidates outstanding phone actions, including replayed input.
   const reviewChat = memoryReviewChat(store, clock);
-  const memoryActions = new Map<
-    string,
-    {
-      id: string;
-      revision: string;
-      expires: number;
-      confirm?: string;
+  type PendingMemoryAction =
+    | {
+        kind: 'forget';
+        id: string;
+        revision: string;
+        confirm: string;
+        expires: number;
+      }
+    | { kind: 'restore'; id: string; revision: string; expires: number }
+    | {
+        kind: 'task-link';
+        identity: string;
+        route: string;
+        confirm: string;
+        expires: number;
+        taskId: string;
+        taskRevision: string;
+        taskState: string;
+        operation: 'complete' | 'cancel';
+        payloadDigest: string;
+        payload: TaskLinkPayload;
+      };
+  const memoryActions = new Map<string, PendingMemoryAction[]>();
+  const routeActions = (route: string) => memoryActions.get(route) ?? [];
+  const removeActions = (
+    route: string,
+    predicate: (action: PendingMemoryAction) => boolean,
+  ) => {
+    const rest = routeActions(route).filter((action) => !predicate(action));
+    if (rest.length) memoryActions.set(route, rest);
+    else memoryActions.delete(route);
+  };
+  const addAction = (route: string, action: PendingMemoryAction) => {
+    const replace = (existing: PendingMemoryAction) =>
+      action.kind === 'forget' || action.kind === 'restore'
+        ? existing.kind === 'forget' || existing.kind === 'restore'
+        : existing.kind === 'task-link' && existing.confirm === action.confirm;
+    const rest = routeActions(route).filter(
+      (existing) => clock() < existing.expires && !replace(existing),
+    );
+    memoryActions.set(route, [...rest, action]);
+  };
+  const uniqueConfirm = (length: number) => {
+    for (;;) {
+      const value =
+        '/confirm ' + randomUUID().replace(/-/gu, '').slice(0, length);
+      if (
+        ![...memoryActions.values()]
+          .flat()
+          .some((action) => 'confirm' in action && action.confirm === value)
+      )
+        return value;
     }
-  >();
+  };
+  const proposeTaskLink =
+    (
+      route: string,
+      surface: 'cli' | 'telegram' | 'nostr' | undefined,
+      authorize: () => void,
+    ) =>
+    (proposal: TaskLinkProposal): TaskLinkConfirmation => {
+      authorize();
+      if (!permitted(store.ws, 'memory:write'))
+        refuse('task link requires memory write permission');
+      if (proposal.identity !== ws.identity)
+        refuse('task link identity mismatch');
+      if (proposal.payload.destination !== route)
+        refuse('task link destination mismatch');
+      if (
+        proposal.operation === 'complete' &&
+        surface !== 'telegram' &&
+        surface !== 'nostr'
+      )
+        refuse(
+          'task completion links are available only in Telegram or Nostr chats',
+        );
+      const tasks = new MemoryStore(ws);
+      const task = tasks.show(proposal.taskId);
+      const taskState = tasks.taskSettlementState(proposal.taskId);
+      const input: ReminderInput = {
+        ...proposal.payload,
+        ...(proposal.operation === 'complete'
+          ? { taskToComplete: proposal.taskId }
+          : { taskToClose: proposal.taskId }),
+      };
+      const preview = new Reminders(ws, clock).preview(input);
+      const previewSchedule = preview.schedule;
+      const schedule =
+        previewSchedule.kind === 'at'
+          ? `at ${previewSchedule.at} (${preview.tz})`
+          : previewSchedule.kind === 'every'
+            ? `every ${previewSchedule.seconds} seconds starting ${previewSchedule.first} (${preview.tz})`
+            : `calendar ${previewSchedule.local_time} on ${previewSchedule.days.join(',')} starting ${previewSchedule.first_day} (${preview.tz})`;
+      const confirm = uniqueConfirm(16);
+      const effect =
+        proposal.operation === 'complete'
+          ? `create the reminder and mark task ${JSON.stringify(task.title)} (${task.id}) done when it is delivered`
+          : `create the reminder and cancel task ${JSON.stringify(task.title)} (${task.id}) when the reminder is cancelled`;
+      const previewText = [
+        'Task link confirmation required within five minutes; nothing has been created yet.',
+        `Task: ${task.title} (${task.id}, revision ${task.revision})`,
+        `Reminder: ${preview.title}`,
+        `Message: ${preview.body}`,
+        `Destination: this chat (${route})`,
+        `Schedule: ${schedule}`,
+        `Effect: ${effect}`,
+        `Send ${confirm} to approve or /cancel to discard.`,
+      ].join('\n\n');
+      const action: PendingMemoryAction = {
+        kind: 'task-link',
+        identity: ws.identity,
+        route,
+        confirm,
+        expires: clock() + 300000,
+        taskId: proposal.taskId,
+        taskRevision: task.revision,
+        taskState,
+        operation: proposal.operation,
+        payloadDigest: sha(JSON.stringify(proposal.payload)),
+        payload: proposal.payload,
+      };
+      addAction(route, action);
+      return { command: confirm, preview: previewText };
+    };
+  const handleMemoryAction = async (
+    route: string,
+    text: string,
+    authorize: () => void,
+    pending:
+      | { tasks: readonly unknown[]; submissions: readonly unknown[] }
+      | undefined,
+  ): Promise<string | undefined> => {
+    if (text !== '/undo' && !/^\/confirm(?:\s|$)/u.test(text)) return;
+    const matches = routeActions(route).filter(
+      (action) =>
+        clock() < action.expires &&
+        (text === '/undo'
+          ? action.kind === 'restore'
+          : (action.kind === 'forget' || action.kind === 'task-link') &&
+            action.confirm === text),
+    );
+    const action = matches.length === 1 ? matches[0] : undefined;
+    authorize();
+    if (!action)
+      return 'No matching memory action. That confirmation may have expired; review saved facts with /memory or ask again.';
+    if (pending?.tasks.length || pending?.submissions.length)
+      return 'Finish the pending turn before changing memory.';
+    removeActions(route, (existing) => existing === action);
+    if (action.kind === 'forget') {
+      if (store.readSnapshot().get(action.id)?.revision !== action.revision)
+        return 'That fact changed. Review it again with /memory.';
+      await changeSuppression(store, audit, 'forget', action.id);
+      addAction(route, {
+        kind: 'restore',
+        id: action.id,
+        revision: store.backgroundFilter().revision,
+        expires: clock() + 300000,
+      });
+      return 'Forgotten. Send /undo in this chat within five minutes to restore it.';
+    }
+    if (action.kind === 'restore') {
+      if (store.backgroundFilter().revision !== action.revision)
+        return 'Memory changed. Review it locally before restoring.';
+      await changeSuppression(store, audit, 'restore', action.id);
+      return 'Restored. The fact is available for recall again.';
+    }
+    authorize();
+    if (!permitted(store.ws, 'memory:write'))
+      return 'Task link is not permitted.';
+    if (action.identity !== ws.identity || action.route !== route)
+      return 'No matching memory action. That confirmation may have expired; review saved facts with /memory or ask again.';
+    if (sha(JSON.stringify(action.payload)) !== action.payloadDigest)
+      return 'That task link proposal is no longer valid. Ask me to propose the link again.';
+    const tasks = new MemoryStore(ws);
+    let task;
+    let taskState;
+    try {
+      task = tasks.show(action.taskId);
+      taskState = tasks.taskSettlementState(action.taskId);
+    } catch (error) {
+      if (!(error instanceof Refusal)) throw error;
+      return 'That task changed. Ask me to propose the link again.';
+    }
+    if (
+      task.category !== 'tasks' ||
+      task.revision !== action.taskRevision ||
+      taskState !== action.taskState
+    )
+      return 'That task changed. Ask me to propose the link again.';
+    authorize();
+    let reminder;
+    try {
+      reminder = new Reminders(ws, clock).create({
+        ...action.payload,
+        ...(action.operation === 'complete'
+          ? { taskToComplete: action.taskId }
+          : { taskToClose: action.taskId }),
+      });
+    } catch (error) {
+      if (!(error instanceof Refusal)) throw error;
+      return `I couldn’t create the linked reminder: ${error.message}`;
+    }
+    return `Created reminder ${reminder.id} (${action.payload.title.trim()}) and linked task ${action.taskId}: ${action.operation === 'complete' ? 'it will be marked done when the reminder is delivered.' : 'it will be cancelled when the reminder is cancelled.'}`;
+  };
   const audit = new Audit(join(ws.system, 'audit'));
   const debug = debugEnabled();
   const run = debug ? randomUUID() : undefined;
@@ -1140,7 +1346,8 @@ export async function runGateway(
       if (direct) {
         const result = await reviewChat(p.route, text, guard);
         if (result !== undefined) {
-          memoryActions.delete(p.route);
+          if (text === '/cancel') memoryActions.delete(p.route);
+          else removeActions(p.route, (action) => action.kind !== 'task-link');
           return result;
         }
       }
@@ -1153,7 +1360,8 @@ export async function runGateway(
         : null;
       if (review) {
         const forget = review[1] === 'forget';
-        if (forget) memoryActions.delete(p.route);
+        if (forget)
+          removeActions(p.route, (action) => action.kind !== 'task-link');
         const phrase = review[2]?.toLowerCase() ?? '';
         if (forget && !phrase)
           return 'Send /memory to review facts, then /forget followed by a distinctive phrase from one fact.';
@@ -1174,8 +1382,9 @@ export async function runGateway(
             /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u.test(fact)
           )
             return 'I can’t show this entire fact safely here. Review it in the local workspace.';
-          const confirm = '/confirm ' + randomUUID().slice(0, 8);
-          memoryActions.set(p.route, {
+          const confirm = uniqueConfirm(8);
+          addAction(p.route, {
+            kind: 'forget',
             id,
             revision,
             confirm,
@@ -1209,35 +1418,14 @@ export async function runGateway(
       let model;
       try {
         if (direct && (text === '/undo' || /^\/confirm(?:\s|$)/u.test(text))) {
-          const action = memoryActions.get(p.route);
           const pending = await runtime.harness?.inspect(ctx);
-          guard();
-          if (
-            !action ||
-            clock() >= action.expires ||
-            (action.confirm ? text !== action.confirm : text !== '/undo')
-          )
-            return 'No matching memory action. Use /memory to review saved facts.';
-          if (pending?.tasks.length || pending?.submissions.length)
-            return 'Finish the pending turn before changing memory.';
-          memoryActions.delete(p.route);
-          if (action.confirm) {
-            if (
-              store.readSnapshot().get(action.id)?.revision !== action.revision
-            )
-              return 'That fact changed. Review it again with /memory.';
-            await changeSuppression(store, audit, 'forget', action.id);
-            memoryActions.set(p.route, {
-              id: action.id,
-              revision: store.backgroundFilter().revision,
-              expires: clock() + 300000,
-            });
-            return 'Forgotten. Send /undo in this chat within five minutes to restore it.';
-          }
-          if (store.backgroundFilter().revision !== action.revision)
-            return 'Memory changed. Review it locally before restoring.';
-          await changeSuppression(store, audit, 'restore', action.id);
-          return 'Restored. The fact is available for recall again.';
+          const handled = await handleMemoryAction(
+            p.route,
+            text,
+            guard,
+            pending,
+          );
+          if (handled !== undefined) return handled;
         }
         if (conversation !== undefined && typeof saved === 'string') {
           const conv = await runtime.harness?.conversation(conversation, ctx);
@@ -1261,6 +1449,7 @@ export async function runGateway(
         run,
         signal: stop,
         warn: (message: string) => guidanceWarnings.push(message),
+        proposeTaskLink: proposeTaskLink(p.route, b.channel, guard),
         ...(ch?.sendFile
           ? {
               sendFile: async (file: MarkdownFile, resource: () => void) => {
@@ -1653,16 +1842,18 @@ export async function runGateway(
   const localPath = join(state, 'local.sock');
   const localPid = join(state, 'local.pid');
   const sessionPath = join(state, 'local-session.json');
+  const authorizeLocal = () => {
+    if (stop.aborted) refuse('gateway stopping');
+    if (ws.owner() !== ws.identity) refuse('gateway requires the owner');
+    ws.authorize();
+  };
   const localAccess = {
     surface: 'cli' as const,
-    authorize: () => {
-      if (stop.aborted) refuse('gateway stopping');
-      if (ws.owner() !== ws.identity) refuse('gateway requires the owner');
-      ws.authorize();
-    },
+    authorize: authorizeLocal,
     destination: localRoute(ws),
     run,
     signal: stop,
+    proposeTaskLink: proposeTaskLink(localRoute(ws), 'cli', authorizeLocal),
   };
   const readSession = () => {
     const raw = json(sessionPath, 4096);
@@ -1893,6 +2084,7 @@ export async function runGateway(
       return;
     }
     if (kind === 'new') {
+      memoryActions.delete(localAccess.destination);
       const selected = values[0] ? namedModel(ws, values[0]) : modelDefault();
       const runtime = await openRuntime(
         store,
@@ -2114,14 +2306,41 @@ export async function runGateway(
         }
       }
     }
+    const localText = request.text.trim();
     const reviewed = await reviewChat(
       'local:' + (conversation ?? 'new'),
-      request.text.trim(),
+      localText,
       localAccess.authorize,
     );
     if (reviewed !== undefined) {
+      if (localText === '/cancel')
+        memoryActions.delete(localAccess.destination);
       localAccess.authorize();
       reply({ type: 'reply', text: reviewed, session: request.ref });
+      return;
+    }
+    if (/^\/confirm(?:\s|$)/u.test(localText)) {
+      const reader = await openRuntime(store, undefined, clock);
+      let pending;
+      try {
+        pending = await reader.harness?.inspect(ctx);
+      } finally {
+        await reader.close();
+      }
+      const handled = await handleMemoryAction(
+        localAccess.destination,
+        localText,
+        localAccess.authorize,
+        pending,
+      );
+      localAccess.authorize();
+      reply({
+        type: 'reply',
+        text:
+          handled ??
+          'No matching memory action. That confirmation may have expired; review saved facts with /memory or ask again.',
+        session: request.ref,
+      });
       return;
     }
     let selected =

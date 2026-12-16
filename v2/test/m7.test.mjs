@@ -697,6 +697,18 @@ test('only an explicitly linked task closes with its reminder', async (t) => {
     /reminder-only request creates no memory record/,
   );
   assert.equal(store.list('tasks').length, 2);
+
+  const row = {
+    channel: 'telegram',
+    account: '100',
+    sender: '200',
+    chat: '200',
+    identity: 'alpha',
+  };
+  writeFileSync(
+    join(f.root, 'gateway.json'),
+    JSON.stringify({ telegram: { botId: row.account }, bindings: [row] }),
+  );
   action = {
     tool: 'reminder_create',
     args: {
@@ -707,23 +719,67 @@ test('only an explicitly linked task closes with its reminder', async (t) => {
       task_to_close: task.id,
     },
   };
-  assert.match(
-    answer(await run(f, 'unauthorized-link', prompt)),
-    /requires explicit approval/,
-  );
-  const scheduled = JSON.parse(
-    answer(
-      await run(
-        f,
-        'approved-link',
-        prompt +
-          '\nLink task ' +
-          task.id +
-          ' to this reminder and cancel the task with it.',
-      ),
-    ),
+  const stop = new AbortController();
+  let message = 0;
+  let reply;
+  await runGateway(
+    store,
+    [
+      {
+        name: 'telegram',
+        account: row.account,
+        async listen(io) {
+          const ask = async (text) => {
+            reply = undefined;
+            await io.accept({
+              sender: row.sender,
+              chat: row.chat,
+              message: String(++message),
+              text,
+            });
+            return reply;
+          };
+          try {
+            const preview = await ask(
+              prompt +
+                '\nLink task ' +
+                task.id +
+                ' to this reminder and cancel the task with it.',
+            );
+            assert.match(preview, /Task link confirmation required/);
+            assert.match(preview, /cancel task "Temporary call"/);
+            const confirm = preview.match(/\/confirm [a-f0-9]+/u)[0];
+            assert.equal(store.show(task.id).status, 'open');
+            assert.equal(new Reminders(ws, clock).list().length, 0);
+            const confirmed = await ask(confirm);
+            assert.match(confirmed, /Created reminder [a-f0-9-]+/);
+          } finally {
+            stop.abort();
+          }
+        },
+        async send(chat, text, authorize) {
+          assert.equal(chat, row.chat);
+          assert.equal(authorize(), true);
+          reply = text;
+          return 'delivered';
+        },
+      },
+    ],
+    clock,
+    () => model,
+    stop.signal,
   );
   const reminders = new Reminders(ws, clock);
+  const scheduled = reminders.list().find((row) => row.title === title);
+  assert.ok(scheduled);
+  const rawReminder = readdirSync(join(ws.identityRoot, 'reminders'))
+    .filter((file) => file.endsWith('.md'))
+    .map((file) =>
+      readFileSync(join(ws.identityRoot, 'reminders', file), 'utf8'),
+    )
+    .find((text) => text.includes(`title: ${title}`));
+  assert.ok(rawReminder);
+  assert.match(rawReminder, new RegExp(`task_to_close: ${task.id}`));
   await reminders.change(scheduled.id, 'cancel');
   assert.equal(store.show(task.id).status, 'cancelled');
   assert.equal(store.show(other.id).status, 'open');
