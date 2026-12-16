@@ -107,6 +107,14 @@ const memorySummary = (fact: Fact) => ({
   ...scheduleOf(fact),
 });
 const excerptWords = new Intl.Segmenter('und', { granularity: 'word' });
+const suppressionWords = new Intl.Segmenter('und', { granularity: 'word' });
+const suppressionWord = /^[\p{L}\p{M}\p{N}]+$/u;
+const suppressionWordSet = (text: string) => {
+  const words = new Set<string>();
+  for (const part of suppressionWords.segment(text))
+    if (part.isWordLike) words.add(part.segment);
+  return words;
+};
 function matchedExcerpt(body: string, terms: string[], wholeWords: boolean) {
   const clean = body.replace(/\s+/gu, ' ').trim();
   if (clean.length <= 160) return clean;
@@ -388,13 +396,15 @@ export class MemoryStore {
           'suppressed',
         );
       const body = key(item.body);
+      const words = suppressionWordSet(body);
       return {
-        // A standalone Latin word can occur inside unrelated words. Keep
-        // substring denial for phrases, opaque values and unsegmented scripts.
+        // Match a standalone word by Unicode word segmentation; phrases,
+        // opaque values and symbol-only text stay substring-denied.
         body,
-        word: /^\p{Script=Latin}[\p{Script=Latin}\p{M}]*$/u.test(body)
-          ? new RegExp(`(?<![\\p{L}\\p{M}])${body}(?![\\p{L}\\p{M}])`, 'u')
-          : undefined,
+        word:
+          words.size === 1 && words.has(body) && suppressionWord.test(body)
+            ? body
+            : undefined,
         refs: new Set(sources(raw)),
         fingerprint: row.fingerprint,
       };
@@ -407,11 +417,14 @@ export class MemoryStore {
       ),
       allows: (text: string, ref?: string) => {
         const normalized = key(text);
+        const words = forgotten.some((row) => row.word)
+          ? suppressionWordSet(normalized)
+          : undefined;
         return !forgotten.some(
           (row) =>
             (ref && row.refs.has(ref)) ||
             (row.word
-              ? row.word.test(normalized)
+              ? words!.has(row.word)
               : row.body && normalized.includes(row.body)) ||
             fingerprint(text) === row.fingerprint,
         );

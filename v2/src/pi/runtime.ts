@@ -491,7 +491,6 @@ export async function openRuntime(
               const filter = store.backgroundFilter({ allowPendingName: true });
               if (!filter.active) return;
               const verified = await verifiedSummaries(
-                messages,
                 filter,
                 scopeOf(store.ws),
                 (cursor) =>
@@ -532,7 +531,6 @@ export async function openRuntime(
                     messages,
                     filter.allows,
                     await verifiedSummaries(
-                      messages,
                       filter,
                       scopeOf(store.ws),
                       (cursor) =>

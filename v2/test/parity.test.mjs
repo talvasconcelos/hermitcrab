@@ -646,6 +646,11 @@ test('automatic recall follows the latest user turn within the active session an
   assert.equal(store.backgroundFilter().allows('«A\u0301rt»'), false);
   await store.restore(accent.id);
   await store.restore(short.id);
+  const han = await facts(store, 'Meeting note', '会議');
+  await store.forget(han.id);
+  assert.equal(store.backgroundFilter().allows('会議は水曜日です。'), false);
+  assert.equal(store.backgroundFilter().allows('別の予定です。'), true);
+  await store.restore(han.id);
   const direct = 'For Project Linden, how should I write the update?';
   const followUp = 'Could we do that again?';
   for (const prompt of [
@@ -2095,6 +2100,60 @@ test('a prior recall result is revalidated before the next provider request', as
   await store.restore(fact.id);
   await turn('restored', 'Hello again.');
   assert.match(JSON.stringify(requests.at(-1)), new RegExp(secret));
+});
+
+test('L2e structural summary detection keeps benign prefix text and hides forgotten details', async (t) => {
+  const root = fixture(t);
+  const store = new MemoryStore(new Workspace(root, 'alpha'));
+  const model = { provider: 'ollama', modelId: 'lfm3:1.7b' };
+  const forgotten = await store.create({
+    category: 'facts',
+    title: 'Garden alias',
+    body: 'Sunflower',
+    source: 'owner:cli',
+  });
+  await store.forget(forgotten.id);
+  const prefix =
+    'The conversation history before this point was compacted into the following summary:';
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    requests.push(JSON.parse(init.body));
+    const chunk = {
+      id: 'l2e-prefix',
+      object: 'chat.completion.chunk',
+      created: 0,
+      model: model.modelId,
+      choices: [
+        {
+          index: 0,
+          delta: { role: 'assistant', content: 'Acknowledged.' },
+          finish_reason: 'stop',
+        },
+      ],
+    };
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  });
+  const runtime = await openRuntime(store, model, () => Date.UTC(2026, 10, 20));
+  try {
+    await runtime.turn({
+      request: 'l2e-benign-prefix',
+      prompt: `${prefix}\n\nBenign synthetic note.`,
+    });
+    assert.match(JSON.stringify(requests.at(-1)), /Benign synthetic note\./);
+    assert.doesNotMatch(
+      JSON.stringify(requests.at(-1)),
+      /A saved detail was removed/,
+    );
+    await runtime.turn({
+      request: 'l2e-forgotten-prefix',
+      prompt: `${prefix}\n\nSunflower`,
+    });
+    assert.doesNotMatch(JSON.stringify(requests.at(-1)), /Sunflower/);
+  } finally {
+    await runtime.close();
+  }
 });
 
 test('Pi compaction retains clean summaries and hides paraphrases after restart', async (t) => {

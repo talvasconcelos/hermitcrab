@@ -20,6 +20,7 @@ import { sleepModel } from './models.js';
 import { configuredLocal, hostedAllowed } from './providers.js';
 import { Onboarding } from './onboarding.js';
 import { openRuntime, prefixFor, type Maintenance } from './pi/runtime.js';
+import { hasStructuredCredential } from './pi/suppression.js';
 import {
   inboundFileScope,
   parseRef,
@@ -240,11 +241,6 @@ function reviewTurn(
   return { ref, text, answer: excerpt, sentences, tools, at: user.timestamp };
 }
 
-// Exclude a whole source before taking excerpts, including both sides of a
-// conversation. Tool diagnostics can contain arbitrary private payloads.
-const credentialCue =
-  /\b(?:password|passphrase|senha|secret|api[ _-]?key|private[ _-]?key|seed phrase|recovery phrase|authorization|bearer|(?:access[ _-]?|refresh[ _-]?|bot[ _-]?)?token|nsec1[\da-z]+|sk-[\w-]{8,}|gh[pousr]_[\w]+)\b|:\/\/[^\s/]+:[^\s/]+@|-----BEGIN .*PRIVATE KEY/iu;
-
 type SleepTurn = {
   turn: number;
   day: string;
@@ -260,7 +256,7 @@ export async function prepareSleep(store: MemoryStore) {
   const zone = ws.authorize().timezone ?? 'UTC';
   const guard = store.backgroundFilter();
   const allows = (text: string, ref?: string) =>
-    guard.allows(text, ref) && !credentialCue.test(text.normalize('NFKC'));
+    guard.allows(text, ref) && !hasStructuredCredential(text);
   const review = memoryReviews(store);
   const pendingReview = new Set(review.flatMap((row) => row.sleep ?? []));
   const position = scanPosition(ws);
@@ -998,7 +994,7 @@ function validateSleepRequestBody(store: MemoryStore, body: unknown) {
   const check = (value: unknown, depth = 0): void => {
     if (depth > 32) refuse('Sleep request nesting exceeds the limit');
     if (typeof value === 'string') {
-      if (!guard.allows(value))
+      if (!guard.allows(value) || hasStructuredCredential(value))
         refuse('Sleep request contains suppressed content');
       if (/^\s*[{[]/.test(value)) {
         let parsed: unknown;
@@ -1284,7 +1280,7 @@ function validateSleepFact(
     body.includes('\0')
   )
     return { ok: false, reason: 'unknown_label' };
-  if (!allows(body, binding.key) || credentialCue.test(body.normalize('NFKC')))
+  if (!allows(body, binding.key) || hasStructuredCredential(body))
     return { ok: false, reason: 'suppressed' };
   if (sleepUnsafeCapture(body))
     return { ok: false, reason: 'capture_ineligible' };
@@ -1446,7 +1442,7 @@ function validateSleepLesson(
     !allows(lesson) ||
     !allows(topic) ||
     !allows(sentence, binding.key) ||
-    credentialCue.test((lesson + '\n' + topic).normalize('NFKC'))
+    hasStructuredCredential(lesson + '\n' + topic)
   )
     return { ok: false, reason: 'suppressed' };
   const title = `Session review ${turn.day}: ${topic}`;
@@ -1455,7 +1451,7 @@ function validateSleepLesson(
     title.length > 200 ||
     !allows(title) ||
     !allows(body) ||
-    credentialCue.test(body.normalize('NFKC'))
+    hasStructuredCredential(body)
   )
     return { ok: false, reason: 'suppressed' };
   return {
@@ -1512,7 +1508,7 @@ function validateSleepJournal(
   const footer = `\n\nPartial day: based on ${labels.length} supplied turn${labels.length === 1 ? '' : 's'}.`;
   if (!text || text.length + footer.length > 4000 || sleepControl.test(text))
     return { ok: false, reason: 'invalid_journal' };
-  if (!allows(text) || credentialCue.test(text.normalize('NFKC')))
+  if (!allows(text) || hasStructuredCredential(text))
     return { ok: false, reason: 'suppressed' };
   return {
     ok: true,
@@ -1656,7 +1652,7 @@ async function applySleepEnvelope(
   const save = () => saveSleepAdmission(ws, admission);
   const allows = (text: string, ref?: string) =>
     store.backgroundFilter().allows(text, ref) &&
-    !credentialCue.test(text.normalize('NFKC'));
+    !hasStructuredCredential(text);
   const profileCounts = new Map<string, number>();
   for (const raw of envelope.facts) {
     if (!object(raw)) continue;
