@@ -22,7 +22,11 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import type { LocalConversationStatus } from './channel.js';
-import type { LocalConnection, LocalOptions } from './local-client.js';
+import {
+  LocalRequestError,
+  type LocalConnection,
+  type LocalOptions,
+} from './local-client.js';
 import { refuse } from './workspace.js';
 
 const help = [
@@ -393,7 +397,11 @@ export async function interactiveChat(
     } catch (error) {
       const message =
         error instanceof Error ? error.message : 'local request failed';
-      if (message === 'Turn unanswered (aborted).') {
+      if (
+        error instanceof LocalRequestError &&
+        error.status === 'unanswered' &&
+        error.reason === 'aborted'
+      ) {
         statusText.setText(stateLines.stopped);
         add('Stopped. Actions already completed were kept.');
       } else {

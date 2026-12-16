@@ -377,10 +377,16 @@ export class MemoryStore {
       const dir = folder(join(this.ws.state, 'memory', 'forgotten'));
       const raw = bytes(join(dir, `${row.id}.md`));
       if (!raw || sha(raw) !== row.revision)
-        refuse('unresolved suppression state; finish forget or restore first');
+        refuse(
+          'unresolved suppression state; finish forget or restore first',
+          'suppressed',
+        );
       const item = record(raw);
       if (item.id !== row.id || fingerprint(item.body) !== row.fingerprint)
-        refuse('unresolved suppression state; finish forget or restore first');
+        refuse(
+          'unresolved suppression state; finish forget or restore first',
+          'suppressed',
+        );
       const body = key(item.body);
       return {
         // A standalone Latin word can occur inside unrelated words. Keep
@@ -694,7 +700,8 @@ export class MemoryStore {
   private fact(id: string) {
     if (!uuid.test(id)) refuse('invalid fact ID');
     const fact = this.scan().get(id);
-    if (!fact || this.suppressed(id, fact.body)) refuse('fact not found');
+    if (!fact || this.suppressed(id, fact.body))
+      refuse('fact not found', 'fact_not_found');
     return fact;
   }
 
@@ -823,7 +830,8 @@ export class MemoryStore {
     const active = this.scan().get(id);
     const archived = active ? undefined : this.archivedScan().get(id);
     const fact = active ?? archived;
-    if (!fact || this.suppressed(id, fact.body)) refuse('fact not found');
+    if (!fact || this.suppressed(id, fact.body))
+      refuse('fact not found', 'fact_not_found');
     return {
       id,
       category: fact.category,
@@ -951,7 +959,7 @@ export class MemoryStore {
     const snapshot = input.id
       ? this.visible().find((fact) => fact.id === input.id)
       : undefined;
-    if (input.id && !snapshot) refuse('fact not found');
+    if (input.id && !snapshot) refuse('fact not found', 'fact_not_found');
     const title = input.title ?? snapshot?.title;
     const body = input.body ?? snapshot?.body;
     if (title === undefined || body === undefined)
@@ -1159,6 +1167,7 @@ export class MemoryStore {
     if (this.ledger().some((row) => row.fingerprint === fingerprint(body)))
       refuse(
         'content was forgotten; restore the forgotten record before saving it again',
+        'suppressed',
       );
     const name = key(title);
     let matches = [...active.values()]
@@ -1460,11 +1469,11 @@ export class MemoryStore {
     }
     this.clearToWrite(id);
     const fact = this.fact(id);
-    if (fact.revision !== revision) refuse('stale revision');
+    if (fact.revision !== revision) refuse('stale revision', 'stale_revision');
     const intended = replacement(fact);
     const next = record(intended);
     if (next.id !== id || this.suppressed(id, next.body))
-      refuse('replacement is suppressed or outside fact binding');
+      refuse('replacement is suppressed or outside fact binding', 'suppressed');
     if (fact.raw.equals(intended)) return { status: 'unchanged', id, revision };
     const order = (this.orders(id).at(-1) ?? 0) + 1;
     const snapshot = this.snapshot(id, order, true)!;
@@ -1698,7 +1707,7 @@ export class MemoryStore {
             /[\u0000\r\n]/u.test(row.text),
         ))
     )
-      refuse('invalid consolidation claim evidence');
+      refuse('invalid consolidation claim evidence', 'unsupported_proposal');
     const key =
       input.key ??
       sha(
@@ -1712,7 +1721,8 @@ export class MemoryStore {
             null,
         ]),
       );
-    if (!/^[a-f0-9]{64}$/u.test(key)) refuse('invalid consolidation key');
+    if (!/^[a-f0-9]{64}$/u.test(key))
+      refuse('invalid consolidation key', 'unsupported_proposal');
     if (
       input.sleepKeys !== undefined &&
       (!Array.isArray(input.sleepKeys) ||
@@ -1726,7 +1736,7 @@ export class MemoryStore {
             /[\u0000\r\n]/u.test(item),
         ))
     )
-      refuse('invalid consolidation review binding');
+      refuse('invalid consolidation review binding', 'unsupported_proposal');
     const participants = input.participants.map((row) => ({ ...row }));
     for (const manifest of this.pendingMerges()) {
       if (manifest.id === key) {
@@ -1765,8 +1775,9 @@ export class MemoryStore {
     const active = this.requireReadable();
     const facts = participants.map((row) => {
       const fact = active.get(row.id);
-      if (!fact) refuse('fact not found');
-      if (fact.revision !== row.revision) refuse('stale revision');
+      if (!fact) refuse('fact not found', 'fact_not_found');
+      if (fact.revision !== row.revision)
+        refuse('stale revision', 'stale_revision');
       return fact;
     });
     const category = facts[0].category;
@@ -1818,7 +1829,10 @@ export class MemoryStore {
           refuse('citation revision does not match an inspected participant');
         const units = unitsByRecord.get(citation.record) ?? [];
         if (!units.some((unit) => sameClaimText(unit.text, citation.text)))
-          refuse('cited text does not match the source claim verbatim');
+          refuse(
+            'cited text does not match the source claim verbatim',
+            'unsupported_proposal',
+          );
       }
       selectedUnits = [];
       for (const fact of ordered) {
@@ -1830,7 +1844,11 @@ export class MemoryStore {
               citation.revision === fact.revision &&
               sameClaimText(citation.text, unit.text),
           );
-          if (!cited) refuse('consolidation must preserve every source claim');
+          if (!cited)
+            refuse(
+              'consolidation must preserve every source claim',
+              'unsupported_proposal',
+            );
           selectedUnits.push(unit);
         }
       }
@@ -1845,7 +1863,10 @@ export class MemoryStore {
         if (sameClaimText(combined[i].text, combined[j].text)) continue;
         const relation = claimRelation(combined[i].text, combined[j].text);
         if (relation === 'different-subject')
-          refuse('cannot consolidate claims about different subjects');
+          refuse(
+            'cannot consolidate claims about different subjects',
+            'unsupported_proposal',
+          );
         if (relation !== 'contradiction' && relation !== 'ambiguous') continue;
         const candidateUnit = combined[i];
         const incoming = combined[j];
@@ -1895,7 +1916,7 @@ export class MemoryStore {
       refuse('consolidated note exceeds body limit');
     const guard = this.backgroundFilter();
     if (!guard.allows(body))
-      refuse('consolidation would retain suppressed content');
+      refuse('consolidation would retain suppressed content', 'suppressed');
     const year = localDay(
       this.now(),
       this.ws.authorize().timezone ?? 'UTC',
@@ -1956,7 +1977,7 @@ export class MemoryStore {
     if (input.title !== undefined)
       nextRaw = withTitle(record(nextRaw), input.title.trim());
     if (record(nextRaw).id !== survivor.id)
-      refuse('consolidated note changed record identity');
+      refuse('consolidated note changed record identity', 'stale_revision');
     if (nextRaw.equals(survivor.raw))
       return {
         status: 'unchanged',
@@ -2568,7 +2589,7 @@ export class MemoryStore {
     let row = rows.find((item) => item.id === id);
     if (!row) {
       const fact = active ?? archived;
-      if (!fact) refuse('fact not found');
+      if (!fact) refuse('fact not found', 'fact_not_found');
       await this.forgetDerived(id, fact);
       rows = this.ledger();
       row = rows.find((item) => item.id === id);
@@ -2616,7 +2637,7 @@ export class MemoryStore {
     this.clearToWrite(id);
     const rows = this.ledger();
     const row = rows.find((item) => item.id === id);
-    if (!row) refuse('forgotten fact not found');
+    if (!row) refuse('forgotten fact not found', 'fact_not_found');
     if (row.withheldBy && rows.some((item) => item.id === row.withheldBy))
       refuse(
         'withheld note depends on a forgotten source; restore the source first',
@@ -2742,12 +2763,12 @@ function decodeLedger(raw?: Buffer): Tombstone[] {
   const text = raw?.toString();
   if (text === undefined) return [];
   if (!text.startsWith(ledgerHeader) || !text.endsWith(ledgerFooter))
-    refuse('invalid suppression ledger');
+    refuse('invalid suppression ledger', 'suppressed');
   let rows: unknown;
   try {
     rows = JSON.parse(text.slice(ledgerHeader.length, -ledgerFooter.length));
   } catch {
-    refuse('invalid suppression ledger');
+    refuse('invalid suppression ledger', 'suppressed');
   }
   if (
     !Array.isArray(rows) ||
@@ -2769,7 +2790,7 @@ function decodeLedger(raw?: Buffer): Tombstone[] {
     ) ||
     new Set(rows.map((row) => row.id)).size !== rows.length
   ) {
-    refuse('invalid suppression ledger');
+    refuse('invalid suppression ledger', 'suppressed');
   }
   return (rows as Partial<Tombstone>[]).map((row) => ({
     ...(row as Tombstone),
@@ -2861,7 +2882,10 @@ export function validateMemory(files: ReadonlyMap<string, Buffer>) {
         sha(keys.get(`forgotten:${row.id}`)!) !== row.revision,
     )
   ) {
-    refuse('unresolved suppression state; finish forget or restore first');
+    refuse(
+      'unresolved suppression state; finish forget or restore first',
+      'suppressed',
+    );
   }
   return { keys, paths, sources };
 }

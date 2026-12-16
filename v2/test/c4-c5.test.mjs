@@ -18,7 +18,7 @@ import { openRuntime } from '../dist/pi/runtime.js';
 import { scriptedRef } from '../dist/pi/scripted.js';
 import { sources } from '../dist/records.js';
 import { RecordStore } from '../dist/stores.js';
-import { Workspace } from '../dist/workspace.js';
+import { Refusal, Workspace } from '../dist/workspace.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const env = { ...process.env, NODE_OPTIONS: '', OPENROUTER_API_KEY: '' };
@@ -309,6 +309,55 @@ test('C4-C5 forget and restore retain task history and explicit purge removes st
     cliRun(root, ['store', 'projects', 'show', project.id]).status,
     1,
   );
+});
+
+test('C4-C5 not-found refusals stay typed and CLI fallback preserves private text', async (t) => {
+  const root = fixture(t);
+  const ws = new Workspace(root, 'alpha');
+  const memory = new MemoryStore(ws);
+  const fact = await memory.create({
+    category: 'facts',
+    title: 'Private fact',
+    body: 'A private saved fact.',
+    source: 'observer:fixture',
+  });
+  await memory.forget(fact.id);
+  const check = (fn) => {
+    assert.throws(fn, (error) => {
+      assert.ok(error instanceof Refusal);
+      assert.equal(error.code, 'fact_not_found');
+      assert.equal(error.message, 'fact not found');
+      return true;
+    });
+  };
+  check(() => memory.show(fact.id));
+  check(() => memory.revisions(fact.id));
+  check(() => memory.undo(fact.id));
+  const missing = '00000000-0000-4000-8000-000000000000';
+  const missingCli = cliRun(root, ['show', missing]);
+  assert.equal(missingCli.status, 1);
+  assert.equal(missingCli.stderr.trim(), 'fact not found');
+  assert.equal(missingCli.stdout, '');
+
+  const projects = new RecordStore(ws, 'projects');
+  const project = projects.create({
+    title: 'Fallback project',
+    body: 'Original project body.',
+    source: 'observer:project',
+  });
+  projects.update(
+    project.id,
+    projects.show(project.id).revision,
+    'Updated project body.',
+    undefined,
+    'observer:project-edit',
+  );
+  const revisions = cliJson(root, ['revisions', project.id]);
+  assert.equal(revisions.revisions.length, 1);
+  assert.equal(revisions.revisions[0].body, 'Original project body.');
+  const undone = cliJson(root, ['undo', project.id]);
+  assert.equal(undone.status, 'updated');
+  assert.equal(projects.show(project.id).body, 'Original project body.');
 });
 
 test('C4-C5 backup restores history and identity boundaries keep revisions private', async (t) => {

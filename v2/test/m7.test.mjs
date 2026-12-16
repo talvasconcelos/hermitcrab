@@ -726,6 +726,27 @@ test('only an explicitly linked task closes with its reminder', async (t) => {
   await store.setStatus(task.id, 'open');
   await reminders.change(scheduled.id, 'cancel');
   assert.equal(store.show(task.id).status, 'open');
+  const forgotten = await store.create({
+    category: 'tasks',
+    title: 'Forgotten linked call',
+    body: 'Call the forgotten number.',
+    source: 'owner:cli',
+  });
+  const linked = reminders.create({
+    kind: 'at',
+    at: new Date(clock() + 3_600_000).toISOString(),
+    title: 'Forgotten linked reminder',
+    body: 'Call the forgotten number.',
+    source: 'owner:forgotten-link',
+    taskToClose: forgotten.id,
+  });
+  await store.forget(forgotten.id);
+  const cancelled = await reminders.change(linked.id, 'cancel');
+  assert.equal(cancelled.status, 'cancelled');
+  const stored = new Reminders(ws, clock)
+    .list()
+    .find((row) => row.id === linked.id);
+  assert.equal(stored?.status, 'cancelled');
 });
 
 test('session read returns exact older text and refuses foreign or suppressed entries', async (t) => {

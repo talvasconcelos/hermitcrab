@@ -3942,7 +3942,7 @@ export async function openRuntime(
     }
     let answer: EntryRecord | undefined;
     let warning: string | undefined;
-    let modelErrorText = '';
+    const modelErrorDiagnostics: unknown[] = [];
     let savedThisTurn = false;
     const corrections = [];
     let savedReminder: string | undefined;
@@ -3960,9 +3960,9 @@ export async function openRuntime(
           if (
             message.role === 'assistant' &&
             message.stopReason === 'error' &&
-            typeof message.errorMessage === 'string'
+            Array.isArray(message.diagnostics)
           )
-            modelErrorText += ` ${message.errorMessage}`;
+            modelErrorDiagnostics.push(...message.diagnostics);
           if (
             message.role === 'toolResult' &&
             !message.isError &&
@@ -4071,7 +4071,7 @@ export async function openRuntime(
       status: settled.status,
       reason: settled.status === 'unanswered' ? settled.reason : undefined,
       ...(settled.status === 'unanswered' && settled.reason === 'model_error'
-        ? { failure: classifyProviderFailure(modelErrorText.trim()) }
+        ? { failure: classifyProviderFailure(modelErrorDiagnostics) }
         : {}),
       warning,
       answer: answer?.model,

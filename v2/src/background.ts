@@ -672,22 +672,20 @@ function sleepSubmissionKey(ws: Workspace, key: string, outcome: string) {
 function sleepOutcomeForRefusal(error: unknown): SleepOutcome {
   if (!(error instanceof Refusal))
     return { status: 'unresolved', reason: 'store_failure' };
-  const message = error.message;
-  if (/consent|authorized/iu.test(message))
-    return { status: 'rejected', reason: 'authorization' };
-  if (/suppression|forgotten|suppressed/iu.test(message))
-    return { status: 'rejected', reason: 'suppressed' };
-  if (/stale revision|note changed/iu.test(message))
-    return { status: 'rejected', reason: 'stale_revision' };
-  if (
-    /verbatim|preserve every source claim|different subjects|invalid title|invalid consolidation|invalid profile|profile source|profile field|profile prompt limit|profile limit|profile section/iu.test(
-      message,
-    )
-  )
-    return { status: 'rejected', reason: 'unsupported_proposal' };
-  if (/automatic capture refused|capture_ineligible/iu.test(message))
-    return { status: 'rejected', reason: 'capture_ineligible' };
-  return { status: 'unresolved', reason: 'store_refused' };
+  switch (error.code) {
+    case 'authorization':
+      return { status: 'rejected', reason: 'authorization' };
+    case 'suppressed':
+      return { status: 'rejected', reason: 'suppressed' };
+    case 'stale_revision':
+      return { status: 'rejected', reason: 'stale_revision' };
+    case 'unsupported_proposal':
+      return { status: 'rejected', reason: 'unsupported_proposal' };
+    case 'capture_ineligible':
+      return { status: 'rejected', reason: 'capture_ineligible' };
+    default:
+      return { status: 'unresolved', reason: 'store_refused' };
+  }
 }
 
 function parseSleepEnvelope(

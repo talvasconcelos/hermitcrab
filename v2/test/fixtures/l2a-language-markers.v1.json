@@ -14713,308 +14713,109 @@
       "fingerprint": "8f516b0a89402584",
       "occurrence": 1,
       "note": "reviewed filesystem, Markdown, CLI/chat command, URL/HTML or schema protocol operation"
-    }
-  ],
-  "violations": [
-    {
-      "file": "src/providers.ts",
-      "symbol": "<module>.classifyProviderFailure",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "742b3c71509d007c",
-      "occurrence": 1,
-      "preview": "/\\b(?:timeout|timed out|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|operation was aborted due to timeout)\\b|\\bTimeoutError\\b/iu",
-      "slice": "L2b",
-      "category": "provider error classification",
-      "input": "Error name/message/code string assembled from provider failure causes",
-      "decision": "ProviderFailureKind (timeout/connectivity/rate_limit/auth/unknown)",
-      "replacement": "Traverse bounded structured cause chain using typed status, code and error names; message text never classifies; unknown stays unknown.",
-      "tests": [
-        "providers",
-        "s1c",
-        "s2",
-        "h10",
-        "m7"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/providers.ts",
-      "symbol": "<module>.classifyProviderFailure",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "8f11a44e5765653a",
-      "occurrence": 1,
-      "preview": "/\\b(?:ECONNREFUSED|ENOTFOUND|ECONNRESET|EHOSTUNREACH|EAI_AGAIN|ENETUNREACH)\\b|fetch failed|network error/iu",
-      "slice": "L2b",
-      "category": "provider error classification",
-      "input": "Error name/message/code string assembled from provider failure causes",
-      "decision": "ProviderFailureKind (timeout/connectivity/rate_limit/auth/unknown)",
-      "replacement": "Traverse bounded structured cause chain using typed status, code and error names; message text never classifies; unknown stays unknown.",
-      "tests": [
-        "providers",
-        "s1c",
-        "s2",
-        "h10",
-        "m7"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/providers.ts",
-      "symbol": "<module>.classifyProviderFailure",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "3699dbc6481bbde0",
-      "occurrence": 1,
-      "preview": "/\\b429\\b|rate[ _-]?limit|too many requests/iu",
-      "slice": "L2b",
-      "category": "provider error classification",
-      "input": "Error name/message/code string assembled from provider failure causes",
-      "decision": "ProviderFailureKind (timeout/connectivity/rate_limit/auth/unknown)",
-      "replacement": "Traverse bounded structured cause chain using typed status, code and error names; message text never classifies; unknown stays unknown.",
-      "tests": [
-        "providers",
-        "s1c",
-        "s2",
-        "h10",
-        "m7"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/providers.ts",
-      "symbol": "<module>.classifyProviderFailure",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "e4da618c76a49d00",
-      "occurrence": 1,
-      "preview": "/\\b(?:401|403)\\b|unauthori[sz]ed|forbidden|invalid[_ ]?api[_ ]?key|authentication|credentials/iu",
-      "slice": "L2b",
-      "category": "provider error classification",
-      "input": "Error name/message/code string assembled from provider failure causes",
-      "decision": "ProviderFailureKind (timeout/connectivity/rate_limit/auth/unknown)",
-      "replacement": "Traverse bounded structured cause chain using typed status, code and error names; message text never classifies; unknown stays unknown.",
-      "tests": [
-        "providers",
-        "s1c",
-        "s2",
-        "h10",
-        "m7"
-      ],
-      "autoStructural": null
     },
     {
       "file": "src/background.ts",
       "symbol": "<module>.sleepOutcomeForRefusal",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "45254b90db2d3514",
+      "kind": "switch",
+      "operation": "switch",
+      "field": "code",
+      "fingerprint": "e842351d69defd94",
       "occurrence": 1,
-      "preview": "/consent|authorized/iu",
-      "slice": "L2b",
-      "category": "Sleep refusal-message classification",
-      "input": "Refusal.message from store/workspace/background producers",
-      "decision": "SleepOutcome status/reason (authorization/suppressed/stale_revision/unsupported_proposal/capture_ineligible/store_refused/unresolved)",
-      "replacement": "Reuse typed Refusal.code on relevant producers, preserve causes and public messages; unknown store error stays unresolved and retryable.",
-      "tests": [
-        "providers",
-        "s1c",
-        "s2",
-        "h10",
-        "m7"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/background.ts",
-      "symbol": "<module>.sleepOutcomeForRefusal",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "557f871cce29021e",
-      "occurrence": 1,
-      "preview": "/suppression|forgotten|suppressed/iu",
-      "slice": "L2b",
-      "category": "Sleep refusal-message classification",
-      "input": "Refusal.message from store/workspace/background producers",
-      "decision": "SleepOutcome status/reason (authorization/suppressed/stale_revision/unsupported_proposal/capture_ineligible/store_refused/unresolved)",
-      "replacement": "Reuse typed Refusal.code on relevant producers, preserve causes and public messages; unknown store error stays unresolved and retryable.",
-      "tests": [
-        "providers",
-        "s1c",
-        "s2",
-        "h10",
-        "m7"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/background.ts",
-      "symbol": "<module>.sleepOutcomeForRefusal",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "6d4d78d05d8f08d7",
-      "occurrence": 1,
-      "preview": "/stale revision|note changed/iu",
-      "slice": "L2b",
-      "category": "Sleep refusal-message classification",
-      "input": "Refusal.message from store/workspace/background producers",
-      "decision": "SleepOutcome status/reason (authorization/suppressed/stale_revision/unsupported_proposal/capture_ineligible/store_refused/unresolved)",
-      "replacement": "Reuse typed Refusal.code on relevant producers, preserve causes and public messages; unknown store error stays unresolved and retryable.",
-      "tests": [
-        "providers",
-        "s1c",
-        "s2",
-        "h10",
-        "m7"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/background.ts",
-      "symbol": "<module>.sleepOutcomeForRefusal",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "c2dbb26dc5fc80a6",
-      "occurrence": 1,
-      "preview": "/verbatim|preserve every source claim|different subjects|invalid title|invalid consolidation|invalid profile|profile source|profile field|profile prompt limit|profile limit|profile section/iu",
-      "slice": "L2b",
-      "category": "Sleep refusal-message classification",
-      "input": "Refusal.message from store/workspace/background producers",
-      "decision": "SleepOutcome status/reason (authorization/suppressed/stale_revision/unsupported_proposal/capture_ineligible/store_refused/unresolved)",
-      "replacement": "Reuse typed Refusal.code on relevant producers, preserve causes and public messages; unknown store error stays unresolved and retryable.",
-      "tests": [
-        "providers",
-        "s1c",
-        "s2",
-        "h10",
-        "m7"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/background.ts",
-      "symbol": "<module>.sleepOutcomeForRefusal",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "40953b272be3ff08",
-      "occurrence": 1,
-      "preview": "/automatic capture refused|capture_ineligible/iu",
-      "slice": "L2b",
-      "category": "Sleep refusal-message classification",
-      "input": "Refusal.message from store/workspace/background producers",
-      "decision": "SleepOutcome status/reason (authorization/suppressed/stale_revision/unsupported_proposal/capture_ineligible/store_refused/unresolved)",
-      "replacement": "Reuse typed Refusal.code on relevant producers, preserve causes and public messages; unknown store error stays unresolved and retryable.",
-      "tests": [
-        "providers",
-        "s1c",
-        "s2",
-        "h10",
-        "m7"
-      ],
-      "autoStructural": null
+      "note": "reviewed typed Refusal code to Sleep outcome enum"
     },
     {
       "file": "src/cli.ts",
       "symbol": "<module>.main",
       "kind": "equality",
       "operation": "!==",
-      "fingerprint": "56a65501a1a4ab4e",
+      "field": "code",
+      "fingerprint": "a15d61320b7aa8e7",
+      "occurrence": 1,
+      "note": "reviewed typed Refusal code comparison for missing facts"
+    },
+    {
+      "file": "src/cli.ts",
+      "symbol": "<module>.main",
+      "kind": "equality",
+      "operation": "!==",
+      "field": "code",
+      "fingerprint": "a15d61320b7aa8e7",
       "occurrence": 2,
-      "preview": "error.message !== 'fact not found'",
-      "slice": "L2b",
-      "category": "message-based not-found branch (new direct caller)",
-      "input": "Refusal.message",
-      "decision": "Treat refusal as missing fact versus other failure",
-      "replacement": "Use typed Refusal.code for not-found; preserve public error text. Additional callers discovered in L2a.",
-      "tests": [
-        "m1",
-        "c4-c5",
-        "local",
-        "operator"
-      ],
-      "autoStructural": null
+      "note": "reviewed typed Refusal code comparison for missing facts"
     },
     {
-      "file": "src/cli.ts",
-      "symbol": "<module>.main",
-      "kind": "equality",
-      "operation": "!==",
-      "fingerprint": "56a65501a1a4ab4e",
+      "file": "src/providers.ts",
+      "symbol": "<module>.failureNameFlags",
+      "kind": "switch",
+      "operation": "switch",
+      "field": "value",
+      "fingerprint": "ba482c61246a3e8f",
       "occurrence": 1,
-      "preview": "error.message !== 'fact not found'",
-      "slice": "L2b",
-      "category": "message-based not-found branch (new direct caller)",
-      "input": "Refusal.message",
-      "decision": "Treat refusal as missing fact versus other failure",
-      "replacement": "Use typed Refusal.code for not-found; preserve public error text. Additional callers discovered in L2a.",
-      "tests": [
-        "m1",
-        "c4-c5",
-        "local",
-        "operator"
-      ],
-      "autoStructural": null
+      "note": "reviewed typed error name classification"
+    },
+    {
+      "file": "src/providers.ts",
+      "symbol": "<module>.failureCodeFlags",
+      "kind": "switch",
+      "operation": "switch",
+      "field": "value",
+      "fingerprint": "d0f329ee1ef15f49",
+      "occurrence": 1,
+      "note": "reviewed network and provider error code classification"
+    },
+    {
+      "file": "src/providers.ts",
+      "symbol": "<module>.withProviderFailureDiagnostic.target.push",
+      "kind": "equality",
+      "operation": "===",
+      "field": "type",
+      "fingerprint": "09c08cbdde61fd8a",
+      "occurrence": 1,
+      "note": "reviewed Pi assistant event schema enum"
     },
     {
       "file": "src/reminders.ts",
       "symbol": "Reminders.anonymous.closeTask",
       "kind": "equality",
       "operation": "!==",
-      "fingerprint": "d7f808a9e853498f",
+      "field": "code",
+      "fingerprint": "39d8d16160647d38",
       "occurrence": 1,
-      "preview": "error.message !== 'fact not found'",
-      "slice": "L2b",
-      "category": "message-based not-found branch (new direct caller)",
-      "input": "Refusal.message",
-      "decision": "Treat refusal as missing fact versus other failure",
-      "replacement": "Use typed Refusal.code for not-found; preserve public error text. Additional callers discovered in L2a.",
-      "tests": [
-        "m4-scheduler",
-        "m7",
-        "m6-admission"
-      ],
-      "autoStructural": null
+      "note": "reviewed typed Refusal code comparison for missing facts"
     },
     {
       "file": "src/reminders.ts",
       "symbol": "<module>.tickReminders.deliver",
       "kind": "equality",
       "operation": "!==",
-      "fingerprint": "45e277521f836a72",
+      "field": "code",
+      "fingerprint": "52d726998e108bd1",
       "occurrence": 1,
-      "preview": "error.message !== 'fact not found'",
-      "slice": "L2b",
-      "category": "message-based not-found branch (new direct caller)",
-      "input": "Refusal.message",
-      "decision": "Treat refusal as missing fact versus other failure",
-      "replacement": "Use typed Refusal.code for not-found; preserve public error text. Additional callers discovered in L2a.",
-      "tests": [
-        "m4-scheduler",
-        "m7",
-        "m6-admission"
-      ],
-      "autoStructural": null
+      "note": "reviewed typed Refusal code comparison for missing facts"
     },
     {
       "file": "src/terminal.ts",
       "symbol": "<module>.interactiveChat.run",
       "kind": "equality",
       "operation": "===",
-      "fingerprint": "44278a835cab3bf0",
+      "field": "status",
+      "fingerprint": "410ac61491abe3f3",
       "occurrence": 1,
-      "preview": "message === 'Turn unanswered (aborted).'",
-      "slice": "L2b",
-      "category": "message-based abort branch (new direct caller)",
-      "input": "Error.message from local gateway request",
-      "decision": "Render stopped state rather than error",
-      "replacement": "Carry typed result status/reason into the terminal error path; never compare generated prose. Additional caller discovered in L2a.",
-      "tests": [
-        "local",
-        "terminal-cutover"
-      ],
-      "autoStructural": null
+      "note": "reviewed local turn result status/reason enum"
     },
+    {
+      "file": "src/terminal.ts",
+      "symbol": "<module>.interactiveChat.run",
+      "kind": "equality",
+      "operation": "===",
+      "field": "reason",
+      "fingerprint": "ce5d5f0282338050",
+      "occurrence": 1,
+      "note": "reviewed local turn result status/reason enum"
+    }
+  ],
+  "violations": [
     {
       "file": "src/overview.ts",
       "symbol": "<module>.urgent",

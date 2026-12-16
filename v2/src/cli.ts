@@ -1165,7 +1165,7 @@ export async function main(
         try {
           result = store.revisions(a);
         } catch (error) {
-          if (!(error instanceof Refusal) || error.message !== 'fact not found')
+          if (!(error instanceof Refusal) || error.code !== 'fact_not_found')
             throw error;
         }
         if (result === undefined) {
@@ -1177,7 +1177,7 @@ export async function main(
             break;
           }
         }
-        if (result === undefined) refuse('fact not found');
+        if (result === undefined) refuse('fact not found', 'fact_not_found');
       } else if (
         (command === 'forget' || command === 'restore') &&
         args.length === 1
@@ -1245,10 +1245,7 @@ export async function main(
           try {
             result = await store.undo(a, version);
           } catch (error) {
-            if (
-              !(error instanceof Refusal) ||
-              error.message !== 'fact not found'
-            )
+            if (!(error instanceof Refusal) || error.code !== 'fact_not_found')
               throw error;
             memoryError = error;
           }
