@@ -196,6 +196,25 @@ function codePayload(modelRef, envelope) {
   return sse(JSON.stringify(envelope), 'stop', modelRef.modelId);
 }
 
+function claimRelations(evidence, notes, relation = 'compatible') {
+  const claims = notes.flatMap((label) => {
+    const note = evidence.notes.find((row) => row.note === label);
+    return (note?.claims ?? []).map((claim) => ({
+      note: label,
+      claim: claim.id,
+      text: claim.text,
+    }));
+  });
+  const canonical = (text) =>
+    text.normalize('NFC').trim().replace(/\s+/gu, ' ');
+  const rows = [];
+  for (let i = 0; i < claims.length; i++)
+    for (let j = i + 1; j < claims.length; j++)
+      if (canonical(claims[i].text) !== canonical(claims[j].text))
+        rows.push({ left: claims[i], right: claims[j], relation });
+  return rows;
+}
+
 function responseEnvelope(evidence) {
   const factTurn = evidence.turns.find((turn) => /oolong/u.test(turn.user));
   const lessonTurn = evidence.turns.find((turn) => /workshop/u.test(turn.user));
@@ -225,7 +244,13 @@ function responseEnvelope(evidence) {
         profile: 'USER.md',
       },
     ],
-    merges: [{ notes: pair, title: 'Oolong routine' }],
+    merges: [
+      {
+        notes: pair,
+        title: 'Oolong routine',
+        relations: claimRelations(evidence, pair),
+      },
+    ],
     lesson: {
       turn: lessonTurn.turn,
       sentence: lessonSentence.sentence,
@@ -431,7 +456,13 @@ if (process.argv[2] === '--crash-sleep') {
             .map((n) => n.note);
           if (calls === 2)
             return codePayload(model, {
-              merges: [{ notes, title: 'Tea preferences' }],
+              merges: [
+                {
+                  notes,
+                  title: 'Tea preferences',
+                  relations: claimRelations(e, notes),
+                },
+              ],
             });
           const answer = {
             facts: [
@@ -442,7 +473,13 @@ if (process.argv[2] === '--crash-sleep') {
                 profile: 'USER.md',
               },
             ],
-            merges: [{ notes, title: 'Tea preferences' }],
+            merges: [
+              {
+                notes,
+                title: 'Tea preferences',
+                relations: claimRelations(e, notes),
+              },
+            ],
             lesson: {
               turn: correction.turn,
               sentence: 1,
@@ -1685,7 +1722,13 @@ if (process.argv[2] === '--crash-sleep') {
       );
       return codePayload(model, {
         facts: [],
-        merges: [{ notes: pair, title: 'Oolong revision' }],
+        merges: [
+          {
+            notes: pair,
+            title: 'Oolong revision',
+            relations: claimRelations(evidence, pair),
+          },
+        ],
         lesson: null,
         journal: null,
       });
@@ -2781,4 +2824,111 @@ test('memory review grammar binds route, expiry, one-use preview and restart', a
     'Send /review first to see the memory.',
   );
   assert.equal(memoryReviews(store).length, 0);
+});
+
+test('L4c Sleep merges validate structured claim relations against admitted claims', async (t) => {
+  const cases = [
+    {
+      name: 'reversed pair order',
+      notes: [1, 2],
+      reverse: true,
+      outcome: 'applied',
+    },
+    {
+      name: 'foreign label',
+      notes: [1, 2],
+      relationNotes: [1, 3],
+      outcome: 'rejected',
+      reason: 'foreign_label',
+    },
+    {
+      name: 'conflicting relation labels',
+      notes: [1, 2],
+      duplicate: true,
+      outcome: 'rejected',
+      reason: 'conflicting_relation',
+    },
+    {
+      name: 'forged claim text',
+      notes: [1, 2],
+      forged: true,
+      outcome: 'rejected',
+      reason: 'invalid_relations',
+    },
+    {
+      name: 'incomplete group',
+      notes: [1, 2, 3],
+      drop: 1,
+      outcome: 'rejected',
+      reason: 'unsupported_proposal',
+    },
+  ];
+  for (const entry of cases) {
+    const root = await sleepFixture(t);
+    const store = new MemoryStore(new Workspace(root, 'alpha'));
+    sleepNote(store, 1, 'Tea morning', 'I drink tea at breakfast.');
+    sleepNote(store, 2, 'Tea evening', 'I drink decaf tea after four.');
+    sleepNote(store, 3, 'Tea sugar', 'I take tea without sugar.');
+    let captured;
+    t.mock.reset();
+    t.mock.method(globalThis, 'fetch', async (_url, init) => {
+      const payload = JSON.parse(init.body);
+      const evidence = JSON.parse(userPrompt(payload));
+      const notes = entry.notes;
+      let relations = claimRelations(evidence, entry.relationNotes ?? notes);
+      if (entry.reverse)
+        relations = relations.map((row) => ({
+          ...row,
+          left: row.right,
+          right: row.left,
+        }));
+      if (entry.forged && relations[0])
+        relations[0] = {
+          ...relations[0],
+          left: { ...relations[0].left, text: 'Forged claim text.' },
+        };
+      if (entry.duplicate && relations[0]) {
+        relations.push({
+          ...relations[0],
+          left: relations[0].right,
+          right: relations[0].left,
+          relation: 'contradiction',
+        });
+      }
+      if (entry.drop) relations = relations.slice(entry.drop);
+      const response = {
+        facts: [],
+        merges: [{ notes, title: 'Tea merged', relations }],
+        lesson: null,
+        journal: null,
+      };
+      captured = response;
+      return codePayload(model, response);
+    });
+    const result = await runSleep(
+      new MemoryStore(new Workspace(root, 'alpha')),
+      clock,
+      () => model,
+      { authorize: () => {} },
+    );
+    assert.equal(result.status, 'complete', entry.name);
+    const outcome = result.outcomes['merge:0'];
+    assert.equal(
+      outcome.status,
+      entry.outcome,
+      `${entry.name}: ${JSON.stringify(outcome)}`,
+    );
+    if (entry.reason) assert.equal(outcome.reason, entry.reason, entry.name);
+    const after = new MemoryStore(new Workspace(root, 'alpha'));
+    if (entry.outcome === 'applied') {
+      assert.equal(after.list('facts').length, 2, entry.name);
+      const merged = after.show(outcome.id);
+      assert.match(merged.body, /breakfast/);
+      assert.match(merged.body, /after four/);
+      assert.equal(merged.claims.length, 2);
+    } else {
+      assert.equal(after.list('facts').length, 3, entry.name);
+    }
+    assert.ok(captured, entry.name);
+  }
 });

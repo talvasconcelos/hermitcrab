@@ -215,8 +215,9 @@ function equivalenceKey(text: string) {
   );
 }
 
-export function dedupeClaims(claims: readonly Claim[]): Claim[] {
+export function dedupeClaimsDetailed(claims: readonly Claim[]) {
   const seen = new Map<string, Claim>();
+  const byOriginalId = new Map<string, Claim>();
   for (const claim of claims) {
     const id = equivalenceKey(claim.text);
     const prior = seen.get(id);
@@ -227,11 +228,18 @@ export function dedupeClaims(claims: readonly Claim[]): Claim[] {
         claim.text.length > prior.text.length
       )
         prior.text = claim.text;
+      byOriginalId.set(claim.id, prior);
     } else {
-      seen.set(id, { ...claim, sources: [...claim.sources] });
+      const copy = { ...claim, sources: [...claim.sources] };
+      seen.set(id, copy);
+      byOriginalId.set(claim.id, copy);
     }
   }
-  return [...seen.values()];
+  return { combined: [...seen.values()], byOriginalId };
+}
+
+export function dedupeClaims(claims: readonly Claim[]): Claim[] {
+  return dedupeClaimsDetailed(claims).combined;
 }
 
 const stopWords = new Set([
