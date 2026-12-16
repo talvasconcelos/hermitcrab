@@ -182,6 +182,8 @@ export async function interactiveChat(
             markdownTheme,
           ),
         );
+      if (typeof event.receipt === 'string' && event.receipt)
+        add(event.receipt);
     } else history.addChild(new Markdown(clean(text), 1, 1, markdownTheme));
   };
   const stateLines: Record<LocalConversationStatus['state'], string> = {

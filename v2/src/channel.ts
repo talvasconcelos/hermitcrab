@@ -225,6 +225,7 @@ const requestKey = (ch: Pick<Channel, 'name' | 'account'>, e: InboundEvent) =>
 function replyText(
   messages: readonly Message[] | undefined,
   warning?: string,
+  receipt?: string,
 ): string {
   const text =
     messages
@@ -246,13 +247,14 @@ function replyText(
     : text
       ? `${text}\n\nThis answer is incomplete: the model reached its output limit before finishing.`
       : 'The model reached its output limit while reasoning and wrote no answer. Ask again with a narrower request.';
-  return [warning, answer].filter(Boolean).join('\n\n');
+  return [warning, answer, receipt].filter(Boolean).join('\n\n');
 }
 
 function unansweredText(result: {
   reason?: string;
   submission: string;
   warning?: string;
+  receipt?: string;
 }) {
   const report =
     result.reason === 'model_error'
@@ -261,6 +263,7 @@ function unansweredText(result: {
   return [
     `Turn unanswered (${result.reason ?? 'unknown'}).${report}`,
     result.warning,
+    result.receipt,
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -913,7 +916,7 @@ export async function runGateway(
               prompt: body,
             });
             if (turn.status !== 'done') return 'failed';
-            answer = replyText(turn.answer, turn.warning)
+            answer = replyText(turn.answer, turn.warning, turn.receipt)
               .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu, '')
               .trim();
           } finally {
@@ -1469,7 +1472,12 @@ export async function runGateway(
       )
         recovery =
           'I saved the reminder but couldn’t finish the reply. You don’t need to set it again.';
-      return [...guidanceWarnings, result.warning, answer || recovery]
+      return [
+        ...guidanceWarnings,
+        result.warning,
+        answer || recovery,
+        result.receipt,
+      ]
         .filter(Boolean)
         .join('\n\n');
     }
@@ -1971,11 +1979,12 @@ export async function runGateway(
           });
           return;
         }
-        const answer = replyText(result.answer, result.warning);
+        const answer = replyText(result.answer, result.warning, result.receipt);
         reply({
           type: 'reply',
           text: answer || 'No text reply; inspect the session history.',
           messages: result.answer,
+          receipt: result.receipt,
           session: ref,
         });
         await turn.afterReply();
@@ -2178,14 +2187,16 @@ export async function runGateway(
         });
         return;
       }
-      const answer = replyText(result.answer, result.warning).replace(
-        /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu,
-        '',
-      );
+      const answer = replyText(
+        result.answer,
+        result.warning,
+        result.receipt,
+      ).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu, '');
       reply({
         type: 'reply',
         text: answer || 'No text reply; inspect the session history.',
         messages: result.answer,
+        receipt: result.receipt,
         session: scopeOf(ws) + conversation,
       });
       await turn.afterReply(async () => {

@@ -180,9 +180,12 @@ const fileTools = new Set([
   'read',
   'tool_search',
 ]);
-const writeTools = new Set([
+type ReceiptOutcome =
+  'saved' | 'updated' | 'unchanged' | 'pending_review' | 'failed';
+const receiptTools = new Set([
   'assistant_name',
   'profile_manage',
+  'person_profile',
   'record_status',
   'remember',
   'memory_save',
@@ -196,96 +199,89 @@ const writeTools = new Set([
   'knowledge_keep',
   'knowledge_ingest',
   'journal_append',
+  'scratchpad',
   'reminder_create',
   'reminder_change',
   'reminder_reschedule',
   'schedule_action',
-  'file_send',
-  'write',
-  'edit',
 ]);
-const saveClaimNotice =
-  'Host notice: this reply claims a save, but no memory or profile write succeeded in this turn.';
-const saveClaimNegation =
-  /\b(?:not|never|nothing|none|cannot|can['’]t|couldn['’]t|didn['’]t|doesn['’]t|don['’]t|won['’]t|wasn['’]t|weren['’]t|isn['’]t|aren['’]t|hasn['’]t|haven['’]t|unable|failed|unsaved)\b|\bnão\b|\bnao\b|\bnada\b|\bnunca\b|\bno\s+(?:save|saved|memory|record|profile)\b/iu;
-const saveClaimPatterns = [
-  /\b(?:i|we)(?:['’]ve|\s+have)?(?:\s+just)?\s+(?:saved|stored|recorded|remembered|noted|locked\s+in)\b/iu,
-  /\b(?:i|we)(?:['’]ve|\s+have)?(?:\s+just)?\s+(?:made|took)\s+(?:a\s+)?note\b/iu,
-  /\b(?:it|that|this|your\s+\S+|the\s+\S+)\s+(?:(?:is|['’]s)\s+(?:now\s+)?|(?:has|have)\s+been\s+|was\s+)(?:saved|stored|recorded|remembered|noted)\b/iu,
-  /^saved(?:\s+(?:it|that|this|to|in|for|your|the)\b.*)?$/iu,
-  /\b(?:salvei|guardei|anotei|registei|registrei|memorizei)\b/iu,
-  /\b(?:ficou|está|esta|foi|já\s+está|ja\s+esta)\s+(?:agora\s+)?(?:salv[oa]s?|guardad[oa]s?|anotad[oa]s?|registad[oa]s?|registrad[oa]s?|memorizad[oa]s?)\b/iu,
-  /\b(?:tomei|fiz)\s+nota\b/iu,
-];
-// A summary reports what is already stored ("Here's what I have saved:") rather
-// than claiming a write in this turn. Split mixed replies into clauses so a
-// summary or negation in one clause does not suppress an unsupported current
-// write in another.
-const saveClaimClauseSplit =
-  /\n+|;+|:\s*|(?<=[.!?])\s+|,\s*(?=(?:but|however|yet|although|though|while|whereas|and|mas|por[eê]m|contudo|entretanto)\b)|\s+(?=(?:but|however|yet|although|though|while|whereas|and|mas|por[eê]m|contudo|entretanto)\b)/iu;
-const saveClaimTrailingNegation =
-  /^\s*(?:nothing|none|no\s+\S+|nada|nenhum\w*)\b/iu;
-function claimsSave(text: string) {
-  return text.split(saveClaimClauseSplit).some((raw) => {
-    const clause = raw.trim();
-    if (!clause || /[?？]$/u.test(clause)) return false;
-    return saveClaimPatterns.some((pattern) => {
-      const flags = pattern.flags.includes('g')
-        ? pattern.flags
-        : pattern.flags + 'g';
-      const global = new RegExp(pattern.source, flags);
-      let match: RegExpExecArray | null;
-      while ((match = global.exec(clause))) {
-        if (!match[0]) {
-          global.lastIndex++;
-          continue;
-        }
-        const start = match.index;
-        const end = start + match[0].length;
-        const before = clause.slice(0, start);
-        if ((before.match(/[\p{L}\p{N}]+/gu) ?? []).length >= 2) continue;
-        if (saveClaimNegation.test(before)) continue;
-        if (saveClaimTrailingNegation.test(clause.slice(end))) continue;
-        return true;
-      }
-      return false;
-    });
-  });
-}
-function writeSucceeded(tool: string, output: string) {
-  if (
-    tool === 'memory_save' ||
-    tool === 'remember' ||
-    tool === 'memory_correct'
-  ) {
-    try {
-      const value: unknown = JSON.parse(output);
-      return object(value) && value.saved === true;
-    } catch {
-      return false;
-    }
-  }
-  if (tool === 'profile_manage') {
-    try {
-      const value: unknown = JSON.parse(output);
-      return (
-        object(value) &&
-        typeof value.status === 'string' &&
-        [
-          'created',
-          'attached',
-          'unchanged',
-          'correct',
-          'reject',
-          'forget',
-          'restore',
-        ].includes(value.status)
-      );
-    } catch {
-      return false;
-    }
-  }
+const savedStatuses = new Set(['created', 'attached', 'appended', 'ingested']);
+const updatedStatuses = new Set([
+  'updated',
+  'corrected',
+  'correct',
+  'removed',
+  'forgotten',
+  'restored',
+  'rejected',
+  'archived',
+  'purged',
+]);
+const reminderStatuses = new Set(['active', 'paused', 'cancelled']);
+const personProfileMutations = new Set([
+  'create',
+  'update',
+  'log_interaction',
+  'set_primary',
+  'follow_up',
+]);
+function receiptMutation(tool: string, args: unknown) {
+  if (!receiptTools.has(tool) || !object(args)) return false;
+  if (tool === 'profile_manage')
+    return args.action !== 'inspect' && args.action !== 'review';
+  if (tool === 'scratchpad') return args.action === 'write';
+  if (tool === 'person_profile')
+    return (
+      typeof args.action === 'string' && personProfileMutations.has(args.action)
+    );
   return true;
+}
+const receiptLabels: Record<ReceiptOutcome, string> = {
+  saved: 'Saved',
+  updated: 'Updated',
+  unchanged: 'Unchanged',
+  pending_review: 'Pending review',
+  failed: 'Failed',
+};
+function mutationOutcome(
+  tool: string,
+  output: string,
+  isError: boolean,
+): ReceiptOutcome | undefined {
+  if (!receiptTools.has(tool)) return undefined;
+  if (isError) return 'failed';
+  let value: unknown;
+  try {
+    value = JSON.parse(output);
+  } catch {
+    return undefined;
+  }
+  if (!object(value) || typeof value.status !== 'string') return undefined;
+  const status = value.status;
+  if (status === 'unchanged') return 'unchanged';
+  if (status === 'review') return 'pending_review';
+  if (status === 'unresolved') return 'failed';
+  if (savedStatuses.has(status)) return 'saved';
+  if (updatedStatuses.has(status)) return 'updated';
+  if (reminderStatuses.has(status))
+    return tool === 'reminder_create' ||
+      tool === 'schedule_action' ||
+      tool === 'person_profile'
+      ? 'saved'
+      : 'updated';
+  return undefined;
+}
+function renderReceipt(outcomes: readonly ReceiptOutcome[]) {
+  if (!outcomes.length) return undefined;
+  const counts = new Map<ReceiptOutcome, number>();
+  for (const outcome of outcomes)
+    counts.set(outcome, (counts.get(outcome) ?? 0) + 1);
+  return [...counts]
+    .map(
+      ([outcome, count]) =>
+        `${receiptLabels[outcome]}${count > 1 ? ` ${count}` : ''}.`,
+    )
+    .join('\n');
 }
 
 export type Proposal = {
@@ -1269,13 +1265,24 @@ export async function openRuntime(
                   refuse(
                     'current unquoted naming request required, with one short complete sentence containing the name copied verbatim',
                   );
+                const before = identityLabels(
+                  onboarding.projection('IDENTITY.md', 1024),
+                );
                 const result = onboarding.name(args.name, style);
-                if (
-                  identityLabels(onboarding.projection('IDENTITY.md', 1024))
-                    .name !== result.name
-                )
+                const after = identityLabels(
+                  onboarding.projection('IDENTITY.md', 1024),
+                );
+                if (after.name !== result.name)
                   refuse('assistant name did not persist; inspect IDENTITY.md');
-                return result;
+                return {
+                  ...result,
+                  status:
+                    after.name === before.name && after.style === before.style
+                      ? 'unchanged'
+                      : before.name || before.style
+                        ? 'updated'
+                        : 'created',
+                };
               },
             ),
         }),
@@ -3944,7 +3951,8 @@ export async function openRuntime(
     let answer: EntryRecord | undefined;
     let warning: string | undefined;
     const modelErrorDiagnostics: unknown[] = [];
-    let savedThisTurn = false;
+    const receiptOutcomes: ReceiptOutcome[] = [];
+    const currentCalls = new Map<string, { name: string; mutation: boolean }>();
     const corrections = [];
     let savedReminder: string | undefined;
     const proposals: Proposal[] = [];
@@ -3964,14 +3972,29 @@ export async function openRuntime(
             Array.isArray(message.diagnostics)
           )
             modelErrorDiagnostics.push(...message.diagnostics);
-          if (
-            message.role === 'toolResult' &&
-            !message.isError &&
-            writeTools.has(message.toolName)
-          ) {
-            const output = message.content.find((part) => part.type === 'text');
-            if (output && writeSucceeded(message.toolName, output.text))
-              savedThisTurn = true;
+          if (message.role === 'assistant') {
+            for (const part of message.content)
+              if (part.type === 'toolCall' && part.id)
+                currentCalls.set(part.id, {
+                  name: part.name,
+                  mutation: receiptMutation(part.name, part.arguments),
+                });
+          }
+          if (message.role === 'toolResult') {
+            const call = currentCalls.get(message.toolCallId);
+            if (call?.mutation) {
+              const output = message.content.find(
+                (part) => part.type === 'text',
+              );
+              if (output) {
+                const outcome = mutationOutcome(
+                  call.name,
+                  output.text,
+                  Boolean(message.isError),
+                );
+                if (outcome) receiptOutcomes.push(outcome);
+              }
+            }
           }
           if (
             maintenance &&
@@ -4024,20 +4047,6 @@ export async function openRuntime(
     ) {
       afterReply = { conversation: String(id), submission: settled.id };
     }
-    if (
-      !maintenance &&
-      !savedThisTurn &&
-      settled.status === 'done' &&
-      settled.type === 'input' &&
-      answer?.model &&
-      claimsSave(
-        answer.model
-          .filter((message) => message.role === 'assistant')
-          .map(textOf)
-          .join('\n'),
-      )
-    )
-      warning = [warning, saveClaimNotice].filter(Boolean).join('\n\n');
     if ((observe || diagnostics) && settled.type === 'input') {
       const evidence = {
         input_entry: settled.entry,
@@ -4075,6 +4084,7 @@ export async function openRuntime(
         ? { failure: classifyProviderFailure(modelErrorDiagnostics) }
         : {}),
       warning,
+      receipt: renderReceipt(receiptOutcomes),
       answer: answer?.model,
       corrections,
       savedReminder,
