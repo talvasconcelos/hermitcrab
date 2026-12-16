@@ -150,7 +150,7 @@ test('unanswered replay pages its own correction and excludes a later request co
   config.interactiveMaxTurns = 1;
   writeFileSync(path, JSON.stringify(config));
   const a = await runtime.turn(
-    { request: 'request-a', prompt: prompt('A corrected evidence.\n') },
+    { request: 'request-a', prompt: prompt('A corrected evidence.') },
     async (_, conv) => {
       await conv.commit(async (tx) => {
         for (let i = 0; i < 140; i++)
@@ -166,7 +166,7 @@ test('unanswered replay pages its own correction and excludes a later request co
   writeFileSync(path, JSON.stringify(config));
   const b = await runtime.turn({
     request: 'request-b',
-    prompt: prompt('B corrected evidence.\n'),
+    prompt: prompt('B corrected evidence.'),
   });
   assert.equal(b.status, 'done');
   assert.equal(b.corrections.length, 1);

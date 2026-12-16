@@ -83,15 +83,26 @@ if (process.argv[2] === '--m655d-child') {
     const root = fixture(t);
     let request = 0;
     const chat = (name, args = {}, options) => {
+      const source =
+        name === 'memory_correct' || name === 'store_correct'
+          ? args.body
+          : name === 'person_profile'
+            ? args.notes
+            : undefined;
+      const prepared = { ...args };
+      if (typeof source === 'string') {
+        if (typeof prepared.body === 'string') prepared.body = 0;
+        if (typeof prepared.append === 'string') prepared.append = 0;
+        if (typeof prepared.notes === 'string') prepared.notes = 0;
+      }
+      const command = JSON.stringify({
+        call: { name, arguments: prepared },
+      });
+      const prompt =
+        typeof source === 'string' ? source + '\n' + command : command;
       const result = json(
         root,
-        [
-          'turn',
-          'scripted',
-          'fixture',
-          `daily-${request++}`,
-          JSON.stringify({ call: { name, arguments: args } }),
-        ],
+        ['turn', 'scripted', 'fixture', `daily-${request++}`, prompt],
         options,
       );
       assert.equal(result.status, 'done');

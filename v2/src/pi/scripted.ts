@@ -12,6 +12,41 @@ import {
 } from '@earendil-works/pi-ai/providers/faux';
 
 export const scriptedRef = { provider: 'scripted', modelId: 'fixture' };
+function parseFixtureInput(
+  raw: string,
+): { command: Record<string, unknown>; source?: string } | undefined {
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed))
+      return { command: parsed as Record<string, unknown> };
+  } catch {
+    /* Fixture prose may precede one JSON command line. */
+  }
+  const lines = raw.split(/\r?\n/u);
+  let index = lines.length - 1;
+  while (index >= 0 && !lines[index].trim()) index--;
+  if (index < 0) return undefined;
+  try {
+    const parsed = JSON.parse(lines[index].trim());
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
+      ('call' in parsed ||
+        'id' in parsed ||
+        'rounds' in parsed ||
+        'cutoff' in parsed ||
+        'write' in parsed)
+    )
+      return {
+        command: parsed as Record<string, unknown>,
+        ...(index > 0 ? { source: lines.slice(0, index).join('\n') } : {}),
+      };
+  } catch {
+    /* Not a fixture command line. */
+  }
+  return undefined;
+}
 export function scriptedProvider() {
   const faux = fauxProvider({
     api: 'scripted',
@@ -47,19 +82,22 @@ export function scriptedProvider() {
       write?: { path: string; content: string };
       call?: Omit<ToolCall, 'type' | 'id'>;
     } = {};
-    try {
-      if (input?.role === 'user')
-        command =
-          JSON.parse(
-            typeof input.content === 'string'
-              ? input.content
-              : input.content
-                  .filter((c) => c.type === 'text')
-                  .map((c) => c.text)
-                  .join(''),
-          ) ?? {};
-    } catch {
-      /* Non-fixture prose has no side effects. */
+    if (input?.role === 'user') {
+      const parsed = parseFixtureInput(
+        typeof input.content === 'string'
+          ? input.content
+          : input.content
+              .filter((c) => c.type === 'text')
+              .map((c) => c.text)
+              .join(''),
+      );
+      command = (parsed?.command ?? {}) as typeof command;
+      if (parsed?.source && command.call) {
+        const args = command.call.arguments as Record<string, unknown>;
+        if (args.body === 0) args.body = parsed.source;
+        if (args.append === 0) args.append = parsed.source;
+        if (args.notes === 0) args.notes = parsed.source;
+      }
     }
     if (
       result?.toolName === 'tool_search' &&

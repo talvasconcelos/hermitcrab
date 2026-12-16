@@ -1199,12 +1199,17 @@ test('Pi discovery loads scoped people and scratchpad tools across restarts', as
     /person not found/,
   );
   assert.match(
-    await ask(alpha, 'person_profile', {
-      action: 'update',
-      id: person.id,
-      revision: 'stale',
-      notes: 'Should not publish.',
-    }),
+    await ask(
+      alpha,
+      'person_profile',
+      {
+        action: 'update',
+        id: person.id,
+        revision: 'stale',
+        notes: 'Should not publish.',
+      },
+      'Should not publish.',
+    ),
     /stale revision/,
   );
   const interaction = JSON.parse(

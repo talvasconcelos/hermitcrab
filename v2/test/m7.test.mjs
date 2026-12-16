@@ -1739,12 +1739,15 @@ test('host receipts follow committed operation outcomes for identical replies', 
     ]);
     assert.equal(review.receipt, 'Pending review.');
 
-    const unchanged = await ask([
-      {
-        tool: 'memory_correct',
-        args: { id: saved.id, revision: saved.revision, body },
-      },
-    ]);
+    const unchanged = await ask(
+      [
+        {
+          tool: 'memory_correct',
+          args: { id: saved.id, revision: saved.revision, body },
+        },
+      ],
+      body,
+    );
     assert.equal(unchanged.receipt, 'Unchanged.');
 
     const updatedBody = '会議は金曜日です。';
@@ -2190,7 +2193,8 @@ test('multi-paragraph correction preserves unrelated details and rejects an ambi
     'Atlas AX-R65.\n\nWorking prototype.\n\nKeep notes in Markdown.\n\nShow the whole workflow.\n\n';
   const old = 'The prototype review will be internal.';
   const body =
-    'Correction: the prototype review is with design partners, not an internal review.';
+    'The prototype review is with design partners, not an internal review.';
+  const prompt = 'Correction: ' + body;
   const { id } = await store.create({
     category: 'facts',
     title: 'Atlas',
@@ -2222,17 +2226,13 @@ test('multi-paragraph correction preserves unrelated details and rejects an ambi
       ['exact', old],
     ]) {
       replace = target;
-      await runtime.turn({ request, prompt: body });
+      await runtime.turn({ request, prompt });
       if (target !== old) {
         assert.deepEqual(store.show(id), before);
         assert.match(feedback, /paragraph/i);
       }
     }
-    assert.equal(
-      store.show(id).body,
-      prefix +
-        'The prototype review is with design partners, not an internal review.',
-    );
+    assert.equal(store.show(id).body, prefix + body);
     await store.undo(id);
     assert.deepEqual(store.show(id), before);
   } finally {

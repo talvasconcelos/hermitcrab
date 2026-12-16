@@ -508,32 +508,6 @@ export function withSource(raw: Buffer, source: string, repeat = false) {
 export const withSourceOnce = (raw: Buffer, source: string) =>
   withSource(raw, source, true);
 
-// Corrections often copy a spoken lead-in such as "Actually," or "Correction:".
-// Strip only leading discourse markers outside quotations; keep negation,
-// quoted wording, names and every other byte unchanged.
-const correctionPrefix =
-  /^[ \t]*(?:(?:actually|correction|corrected|sorry|i['’]m sorry|i am sorry|sorry about that|my mistake|apologies|wait|no wait|hold on|hang on|i mean|i meant|well|oh|ah|hmm+|um+|uh+|no|nope|yes|yeah|ok|okay)|(?:na verdade|correção|corrigido|desculpe|desculpa|peço desculpa|espera|espera lá|aliás|bem|olha|não|sim|aguenta|calma))[ \t]*(?:[,:;–—][ \t]*|[ \t]-[ \t]+)/iu;
-const quotedStart = /^[ \t]*(?:[\p{Quotation_Mark}`>]|`{3,}|~{3,})/u;
-
-export function cleanCorrectionBody(text: string) {
-  if (!text || quotedStart.test(text)) return text;
-  let value = text;
-  for (let round = 0; round < 8; round++) {
-    const match = correctionPrefix.exec(value);
-    if (!match) break;
-    const rest = value.slice(match[0].length);
-    if (!rest.trim()) return text;
-    value = rest;
-  }
-  if (value === text) return text;
-  if (quotedStart.test(value)) return value;
-  const first = /^([\p{L}][\p{L}\p{M}]*)/u.exec(value)?.[1];
-  if (first && first === first.toLocaleLowerCase())
-    value =
-      first[0].toLocaleUpperCase() + first.slice(1) + value.slice(first.length);
-  return value;
-}
-
 export const titleFollowsBody = (item: Pick<Item, 'title' | 'body'>) =>
   item.title === derivedTitle(item.body);
 

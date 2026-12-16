@@ -36,7 +36,7 @@ const base = fileURLToPath(new URL('.', import.meta.url));
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const id = '448cede0-ec61-42b1-83c0-95bd861533a4';
 const deskId = '448cede0-ec61-42b1-83c0-95bd861533b5';
-const body = 'ALPHA_PRIVATE prefers oolong tea. See [[fixture-note]].\n';
+const body = 'ALPHA_PRIVATE prefers oolong tea. See [[fixture-note]].';
 const config = 'workspace.json';
 const system = 'system/hermitcrab';
 const fixture = (t, source = join(base, 'fixture')) => {

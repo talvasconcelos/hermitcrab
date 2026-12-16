@@ -193,7 +193,7 @@ A correction:
 
 - replaces only the Markdown body;
 - keeps the record ID, title (unless the title was auto-derived from the body), related links and both the original and correction sources;
-- strips a leading conversational lead-in such as `Actually,` or `Correction:` while preserving quoted wording and negation;
+- keeps the exact bytes selected from your current message in conversation (the assistant copies one unique verbatim span outside quotes and fences; it does not add, rewrite or capitalize a lead-in) and keeps CLI edits literal, including negation, punctuation and non-Latin text;
 - can append a new detail without touching the existing body;
 - writes a version snapshot of the previous body into the private workspace state;
 - returns a new revision.
