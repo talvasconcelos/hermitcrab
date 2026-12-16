@@ -11,24 +11,49 @@ import {
 } from '@earendil-works/pi-durable';
 
 const withheld = '[A saved detail was removed.]';
-const compactionPrefix =
-  'The conversation history before this point was compacted into the following summary:';
-const verifiedCache = new Map<
-  string,
-  { summaries: Set<string>; sources: Set<string> }
->();
 
-function compactionSummaryMessages(messages: readonly Message[]) {
-  return messages.filter(
-    (m) =>
-      m.role === 'user' &&
-      (typeof m.content === 'string'
-        ? m.content.startsWith(compactionPrefix)
-        : m.content.some(
-            (p) => p.type === 'text' && p.text.startsWith(compactionPrefix),
-          )),
-  );
+// Structural secret checks replace language-specific keyword lists. They match
+// credential formats, opaque tokens and assignments, never prose cue words.
+const privateKeyFormat = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/u;
+const urlCredential = /:\/\/[^\s/@]+:[^\s/@]+@/u;
+const providerToken =
+  /(?:nsec1[02-9ac-hj-np-z]{16,}|sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]+|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+)/u;
+const variableAssignment = /(?<![A-Za-z0-9_])[A-Z][A-Z0-9_]{2,}\s*=\s*\S+/u;
+const flagAssignment = /(?:^|\s)--?[A-Za-z0-9][A-Za-z0-9-]*=\S+/u;
+const candidateToken =
+  /(?<![A-Za-z0-9])[A-Za-z0-9!#$%^&*+_=~.]{6,}(?![A-Za-z0-9])/gu;
+const asciiDigit = /[0-9]/u;
+const hexDigest = /^[a-f0-9]{16,}$/u;
+function tokenIsCredentialLike(token: string) {
+  if (hexDigest.test(token) || token.length < 8) return false;
+  const classes = [
+    /[a-z]/u.test(token),
+    /[A-Z]/u.test(token),
+    asciiDigit.test(token),
+    /[!#$%^&*+_=~]/u.test(token),
+  ].filter(Boolean).length;
+  return classes >= 3;
 }
+export function hasStructuredCredential(value: string): boolean {
+  const text = value.normalize('NFKC');
+  if (
+    privateKeyFormat.test(text) ||
+    urlCredential.test(text) ||
+    providerToken.test(text) ||
+    variableAssignment.test(text) ||
+    flagAssignment.test(text)
+  )
+    return true;
+  for (const match of text.matchAll(candidateToken))
+    if (tokenIsCredentialLike(match[0])) return true;
+  return false;
+}
+
+type VerifiedSummarySet = {
+  summaries: Set<string>;
+  compaction: Set<string>;
+  sources: Set<string>;
+};
 
 export function includesForgotten(
   value: unknown,
@@ -58,26 +83,20 @@ export function includesForgotten(
   );
 }
 
-// Only Pi's own marker can attest to a summary. Recheck its raw history
-// against today's ledger, including prior compactions and source references.
+// Only Pi's own compaction entry can attest to a summary. Recheck its raw
+// history against today's ledger, including prior compactions and source refs.
 export async function verifiedSummaries(
-  messages: readonly Message[],
   filter: ReturnType<MemoryStore['backgroundFilter']>,
   scope: string,
   scan: (cursor?: Cursor) => Promise<Page<EntryRecord, Cursor>>,
-) {
+): Promise<VerifiedSummarySet> {
   const { allows } = filter;
-  const summaries = compactionSummaryMessages(messages);
-  if (!filter.hasSources && !summaries.length)
-    return { summaries: new Set<string>(), sources: new Set<string>() };
-  const cacheKey = `${scope}\0${filter.revision}`;
-  const cached = verifiedCache.get(cacheKey);
-  if (
-    cached &&
-    summaries.every((message) => cached.summaries.has(JSON.stringify(message)))
-  )
-    return cached;
-  const verified = { summaries: new Set<string>(), sources: new Set<string>() };
+  const verified: VerifiedSummarySet = {
+    summaries: new Set<string>(),
+    compaction: new Set<string>(),
+    sources: new Set<string>(),
+  };
+  const compactionIds = new Set<number>();
   let cursor: Cursor | undefined;
   let clean = true;
   let scanned = 0;
@@ -89,7 +108,9 @@ export async function verifiedSummaries(
       if (ResetEntry.is(entry)) {
         clean = true;
         verified.summaries.clear();
+        verified.compaction.clear();
         verified.sources.clear();
+        compactionIds.clear();
         first = undefined;
         continue;
       }
@@ -99,12 +120,19 @@ export async function verifiedSummaries(
         for (const m of entry.model ?? [])
           verified.sources.add(JSON.stringify(m));
       }
+      for (const edit of entry.edits ?? [])
+        if (edit.action === 'replace' && compactionIds.has(edit.target))
+          for (const m of edit.messages)
+            verified.compaction.add(JSON.stringify(m));
       if (
         entry.edits?.length ||
         (clean && includesForgotten(entry.model, allows))
       )
         clean = false;
       if (CompactionEntry.is(entry)) {
+        compactionIds.add(entry.id);
+        for (const m of entry.model ?? [])
+          verified.compaction.add(JSON.stringify(m));
         if (!entry.head || entry.head <= first || entry.head >= entry.id)
           clean = false;
         if (clean)
@@ -114,24 +142,19 @@ export async function verifiedSummaries(
     }
     cursor = page.next;
   } while (cursor);
-  verifiedCache.set(cacheKey, verified);
-  if (verifiedCache.size > 8) {
-    const oldest = verifiedCache.keys().next().value;
-    if (oldest !== undefined) verifiedCache.delete(oldest);
-  }
   return verified;
 }
 
 export function forgetFromMessage(
   message: Message,
   allows: (text: string) => boolean,
-  verified?: Awaited<ReturnType<typeof verifiedSummaries>>,
+  verified: VerifiedSummarySet,
 ): Message {
   const hidden = (text: unknown) => includesForgotten(text, allows);
+  const id = JSON.stringify(message);
   const omit = (text: string) =>
-    (verified?.sources.size && verified.sources.has(JSON.stringify(message))) ||
-    (text.startsWith(compactionPrefix) &&
-      !verified?.summaries.has(JSON.stringify(message))) ||
+    (verified.sources.size > 0 && verified.sources.has(id)) ||
+    (verified.compaction.has(id) && !verified.summaries.has(id)) ||
     hidden(text);
   if (message.role === 'system') {
     let sections = message.sections;
@@ -181,7 +204,7 @@ export function forgetFromMessage(
 export function forgetFromMessages(
   messages: readonly Message[],
   allows: (text: string) => boolean,
-  verified?: Awaited<ReturnType<typeof verifiedSummaries>>,
+  verified: VerifiedSummarySet,
 ) {
   const output = messages.map((message) =>
     forgetFromMessage(message, allows, verified),

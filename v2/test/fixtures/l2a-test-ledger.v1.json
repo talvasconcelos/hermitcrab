@@ -1636,10 +1636,6 @@
       "note": "Scripted per-operation receipts cover no tool, read success, denied, no-op, pending review, success, mixed success/failure, unrelated prior success and replay. Live model false-claim evaluation remains deferred per approved decision 1; no paid/live request in this slice."
     },
     {
-      "slice": "L2e",
-      "note": "Add structural secret canaries without cue words, benign former-cue text, changing/unreadable suppression state and Pi compaction structural marker checks; existing privacy-gate/h10/m65 cover current exclusions only."
-    },
-    {
       "slice": "L3a",
       "note": "Add model-selected shorter span, duplicate/quoted/invented/non-Latin text, ambiguous span, stale revision and literal CLI edit coverage; c6 currently asserts prefix stripping that must be removed."
     },

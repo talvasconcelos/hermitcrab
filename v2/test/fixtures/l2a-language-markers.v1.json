@@ -11506,26 +11506,6 @@
     },
     {
       "file": "src/pi/suppression.ts",
-      "symbol": "<module>.compactionSummaryMessages.anonymous",
-      "kind": "equality",
-      "operation": "===",
-      "field": "role",
-      "fingerprint": "33366d632792724a",
-      "occurrence": 1,
-      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
-    },
-    {
-      "file": "src/pi/suppression.ts",
-      "symbol": "<module>.compactionSummaryMessages.anonymous.anonymous",
-      "kind": "equality",
-      "operation": "===",
-      "field": "type",
-      "fingerprint": "2690b7d7b5a44563",
-      "occurrence": 1,
-      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
-    },
-    {
-      "file": "src/pi/suppression.ts",
       "symbol": "<module>.includesForgotten",
       "kind": "regex-literal",
       "operation": "regex",
@@ -11533,16 +11513,6 @@
       "fingerprint": "a741befacfcd90a1",
       "occurrence": 1,
       "note": "reviewed path, ID, schema, timestamp, control-character, URL/HTML or Markdown structural pattern"
-    },
-    {
-      "file": "src/pi/suppression.ts",
-      "symbol": "<module>.verifiedSummaries",
-      "kind": "call",
-      "operation": "get",
-      "field": "verifiedCache",
-      "fingerprint": "4c427f68f6031557",
-      "occurrence": 1,
-      "note": "reviewed filesystem, Markdown, CLI/chat command, URL/HTML or schema protocol operation"
     },
     {
       "file": "src/pi/suppression.ts",
@@ -14923,134 +14893,69 @@
       "fingerprint": "95d9fd20eeea0212",
       "occurrence": 3,
       "note": "reviewed protocol enum/status/configuration/CLI value comparison"
-    }
-  ],
-  "violations": [
+    },
     {
-      "file": "src/background.ts",
+      "file": "src/pi/suppression.ts",
       "symbol": "<module>",
       "kind": "regex-literal",
       "operation": "regex",
-      "fingerprint": "a57af0b48fbc933d",
+      "field": "pattern",
+      "fingerprint": "9a5edf14e22deda0",
       "occurrence": 1,
-      "preview": "/\\b(?:password|passphrase|senha|secret|api[ _-]?key|private[ _-]?key|seed phrase|recovery phrase|authorization|bearer|(?:access[ _-]?|refresh[ _-]?|bot[ _-]?)?token|nsec1[\\da-z]+|sk-[\\w-]{8,}|gh[pousr]_[\\w]+)\\b|:\\/\\/[^\\s",
-      "slice": "L2e",
-      "category": "credential cue keyword list",
-      "input": "Transcript turn/answer/tool text selected for Sleep evidence and Sleep output fields",
-      "decision": "Exclude suspected secret-bearing text before egress and reject unsafe output",
-      "replacement": "Use shared structural credential/suppression checks; keep pre-egress filtering independent of output validation; fail closed on unreadable/changing suppression state. Preserve exclusions without weakening privacy.",
-      "tests": [
-        "privacy-gate",
-        "h10",
-        "s1c",
-        "m7"
-      ],
-      "autoStructural": null
+      "note": "reviewed structural PEM private-key header format marker"
     },
     {
-      "file": "src/memory/store.ts",
-      "symbol": "MemoryStore.anonymous.anonymous",
+      "file": "src/pi/suppression.ts",
+      "symbol": "<module>",
       "kind": "regex-literal",
       "operation": "regex",
-      "fingerprint": "fcec24a7649a2a98",
+      "field": "pattern",
+      "fingerprint": "396065bae480cb2b",
       "occurrence": 1,
-      "preview": "/^\\p{Script=Latin}[\\p{Script=Latin}\\p{M}]*$/u",
-      "slice": "L2e",
-      "category": "script-specific suppression word-boundary branch",
-      "input": "Forgotten-claim body and candidate prompt/transcript text",
-      "decision": "Which forgotten text matching rule applies (Latin word boundary versus substring)",
-      "replacement": "Use shared structural suppression matching without script branches; preserve current exclusions and fail closed on inconsistent suppression state. New finding in L2a; cross-check L5a/L5b normalization rules.",
-      "tests": [
-        "privacy-gate",
-        "h10",
-        "m1",
-        "m7",
-        "h4"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/memory/store.ts",
-      "symbol": "MemoryStore.anonymous.anonymous",
-      "kind": "regex-constructor",
-      "operation": "RegExp",
-      "fingerprint": "1bf978f924b7328f",
-      "occurrence": 1,
-      "preview": "new RegExp(`(?<![\\\\p{L}\\\\p{M}])${body}(?![\\\\p{L}\\\\p{M}])`, 'u')",
-      "slice": "L2e",
-      "category": "script-specific suppression word-boundary branch",
-      "input": "Forgotten-claim body and candidate prompt/transcript text",
-      "decision": "Which forgotten text matching rule applies (Latin word boundary versus substring)",
-      "replacement": "Use shared structural suppression matching without script branches; preserve current exclusions and fail closed on inconsistent suppression state. New finding in L2a; cross-check L5a/L5b normalization rules.",
-      "tests": [
-        "privacy-gate",
-        "h10",
-        "m1",
-        "m7",
-        "h4"
-      ],
-      "autoStructural": null
+      "note": "reviewed structural provider token formats (Nostr, sk-, GitHub, JWT) without prose cue words"
     },
     {
       "file": "src/pi/suppression.ts",
-      "symbol": "<module>.compactionSummaryMessages.anonymous",
-      "kind": "call",
-      "operation": "startsWith",
-      "fingerprint": "359ec41ee9977e74",
+      "symbol": "<module>",
+      "kind": "regex-literal",
+      "operation": "regex",
+      "field": "pattern",
+      "fingerprint": "ada2410a080230b9",
       "occurrence": 1,
-      "preview": "m.content.startsWith(compactionPrefix)",
-      "slice": "L2e",
-      "category": "Pi compaction summary prefix prose match",
-      "input": "Pi message content text",
-      "decision": "Identify compaction-summary messages for verification/withholding",
-      "replacement": "Use a structural Pi summary/compaction seam or approved typed marker; never branch on generated prompt prose. New finding in L2a; check pinned Pi API before changing.",
-      "tests": [
-        "parity",
-        "privacy-gate",
-        "m7"
-      ],
-      "autoStructural": null
+      "note": "reviewed structural uppercase variable assignment/credential shape"
     },
     {
       "file": "src/pi/suppression.ts",
-      "symbol": "<module>.compactionSummaryMessages.anonymous.anonymous",
-      "kind": "call",
-      "operation": "startsWith",
-      "fingerprint": "cf3f320ddfb50bf9",
+      "symbol": "<module>",
+      "kind": "regex-literal",
+      "operation": "regex",
+      "field": "pattern",
+      "fingerprint": "d989de6c282e8791",
       "occurrence": 1,
-      "preview": "p.text.startsWith(compactionPrefix)",
-      "slice": "L2e",
-      "category": "Pi compaction summary prefix prose match",
-      "input": "Pi message content text",
-      "decision": "Identify compaction-summary messages for verification/withholding",
-      "replacement": "Use a structural Pi summary/compaction seam or approved typed marker; never branch on generated prompt prose. New finding in L2a; check pinned Pi API before changing.",
-      "tests": [
-        "parity",
-        "privacy-gate",
-        "m7"
-      ],
-      "autoStructural": null
+      "note": "reviewed structural opaque token shape for entropy/class validation"
     },
     {
       "file": "src/pi/suppression.ts",
-      "symbol": "<module>.forgetFromMessage.omit",
-      "kind": "call",
-      "operation": "startsWith",
-      "fingerprint": "393e2025d5f43069",
+      "symbol": "<module>",
+      "kind": "regex-literal",
+      "operation": "regex",
+      "field": "pattern",
+      "fingerprint": "8ad0658bc3fcd29e",
       "occurrence": 1,
-      "preview": "text.startsWith(compactionPrefix)",
-      "slice": "L2e",
-      "category": "Pi compaction summary prefix prose match",
-      "input": "Pi message content text",
-      "decision": "Identify compaction-summary messages for verification/withholding",
-      "replacement": "Use a structural Pi summary/compaction seam or approved typed marker; never branch on generated prompt prose. New finding in L2a; check pinned Pi API before changing.",
-      "tests": [
-        "parity",
-        "privacy-gate",
-        "m7"
-      ],
-      "autoStructural": null
+      "note": "reviewed structural lowercase hex digest exclusion (revisions/hashes not credentials)"
     },
+    {
+      "file": "src/pi/suppression.ts",
+      "symbol": "<module>.verifiedSummaries",
+      "kind": "equality",
+      "operation": "===",
+      "field": "action",
+      "fingerprint": "152e53ac9b82b9c8",
+      "occurrence": 1,
+      "note": "reviewed Pi entry edit action enum comparison"
+    }
+  ],
+  "violations": [
     {
       "file": "src/records.ts",
       "symbol": "<module>",
@@ -16859,21 +16764,6 @@
         "h10",
         "m65-background",
         "s1c"
-      ]
-    },
-    {
-      "file": "src/pi/suppression.ts",
-      "symbol": "compactionPrefix",
-      "lines": "14-15",
-      "slice": "L2e",
-      "category": "English Pi compaction summary prefix constant",
-      "input": "Pi compaction summary message text",
-      "decision": "Identify summary messages by exact prefix",
-      "replacement": "Use pinned Pi structural summary entry/seam or approved typed marker.",
-      "tests": [
-        "parity",
-        "m7",
-        "privacy-gate"
       ]
     }
   ]

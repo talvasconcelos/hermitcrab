@@ -34,6 +34,7 @@ import { MemoryStore } from '../dist/memory/store.js';
 import { openRuntime, prefixFor } from '../dist/pi/runtime.js';
 import { scriptedRef } from '../dist/pi/scripted.js';
 import { Refusal, sha, Workspace } from '../dist/workspace.js';
+import { sse } from './helpers.mjs';
 
 const now = Date.parse('2026-11-20T12:00:00Z');
 const clock = () => now;
@@ -1046,7 +1047,7 @@ test('Sleep evidence withholds saved, foreign, forgotten, quoted and credential 
   const forgotten = 'I always wear a lavender scarf.';
   sleepNote(store, 1, 'Piano', saved);
   const id = sleepNote(store, 2, 'Scarf', forgotten);
-  sleepNote(store, 3, 'Piano lessons', 'My password is NOTE_CANARY.');
+  sleepNote(store, 3, 'Piano lessons', 'My access uses Q7m!_vL2#pX9.');
   sleepNote(beta, 1, 'Piano', 'BETA_NOTE_CANARY');
   const other = await openRuntime(beta, scriptedRef, clock);
   await other.turn({ request: 'other', prompt: 'BETA_CANARY' });
@@ -1083,7 +1084,7 @@ test('Sleep evidence withholds saved, foreign, forgotten, quoted and credential 
   }
   await store.forget(id);
   const plan = await sleepPlan(store);
-  assert.doesNotMatch(plan.prompt, /CANARY|lavender|Saturday|pi:/);
+  assert.doesNotMatch(plan.prompt, /Q7m|CANARY|lavender|Saturday|pi:/);
   const { turns } = JSON.parse(plan.prompt);
   assert.equal(turns.length, 2);
   assert.match(turns[0].user, /workshop/);
@@ -1097,6 +1098,99 @@ test('Sleep evidence withholds saved, foreign, forgotten, quoted and credential 
     /suppression changed/,
   );
   assert.notEqual((await sleepPlan(store)).suppression, plan.suppression);
+});
+
+test('L2e structured credential checks exclude canaries without cue words and keep benign former cues', async (t) => {
+  const store = fixture(t);
+  const earlier = () => now - 31 * 60_000;
+  const canaries = [
+    '-----BEGIN PRIVATE KEY-----\nMIIEfixtureKey\n-----END PRIVATE KEY-----',
+    'https://user:pass@example.invalid/collect',
+    'Remember Q7m!_vL2#pX9 for the account.',
+    'MODULE_CONFIG=AbCdEf123456',
+    'Use ghp_AbCdEfGhIjKlMnOpQr later.',
+  ];
+  const benign = [
+    'I keep a secret stash of tea in the cupboard.',
+    'My password is written in the blue notebook.',
+    'The token ring is on the desk.',
+  ];
+  const probes = [
+    'MIIEfixtureKey',
+    'user:pass@example.invalid',
+    'Q7m!_vL2#pX9',
+    'MODULE_CONFIG=AbCdEf123456',
+    'ghp_AbCdEfGhIjKlMnOpQr',
+  ];
+  let fetcher = async () => sse('Thanks for the detail.');
+  t.mock.method(globalThis, 'fetch', (...args) => fetcher(...args));
+  const runtime = await openRuntime(
+    store,
+    { provider: 'ollama', modelId: 'lfm3:1.7b' },
+    earlier,
+  );
+  try {
+    let i = 0;
+    for (const prompt of [...canaries, ...benign])
+      await runtime.turn({
+        request: `l2e-secret-${++i}`,
+        prompt,
+      });
+  } finally {
+    await runtime.close();
+  }
+  const plan = await prepareSleep(store);
+  assert.ok(plan.prompt);
+  for (const probe of probes) assert.ok(!plan.prompt.includes(probe), probe);
+  assert.ok(!plan.prompt.includes('PRIVATE KEY'));
+  for (const text of benign) assert.ok(plan.prompt.includes(text), text);
+  assert.equal(plan.turns.length, benign.length);
+  const local = { provider: 'ollama', modelId: 'lfm3:1.7b' };
+  let rawBody = '';
+  fetcher = async (_url, init) => {
+    rawBody = String(init.body);
+    return sse(EMPTY_SLEEP, 'stop', local.modelId);
+  };
+  const result = await tickBackground(store, clock, () => local);
+  assert.equal(result.sleep, 'complete');
+  for (const probe of probes) assert.ok(!rawBody.includes(probe), probe);
+  for (const text of benign) assert.ok(rawBody.includes(text), text);
+  const admission = readFileSync(
+    join(store.ws.state, 'sleep', 'admissions', '2026-11-20.json'),
+    'utf8',
+  );
+  for (const probe of probes) assert.ok(!admission.includes(probe), probe);
+  const audit = readFileSync(
+    join(store.ws.system, 'audit', 'audit.jsonl'),
+    'utf8',
+  );
+  for (const probe of probes) assert.ok(!audit.includes(probe), probe);
+});
+
+test('L2e Sleep fails closed on unreadable suppression state', async (t) => {
+  const store = fixture(t);
+  const fact = await store.create({
+    category: 'facts',
+    title: 'Secret stash',
+    body: 'I keep a secret stash of tea.',
+    source: 'owner:cli',
+  });
+  await store.forget(fact.id);
+  writeFileSync(
+    join(store.ws.state, 'memory', 'forgotten', `${fact.id}.md`),
+    'tampered',
+  );
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++;
+    return sse(EMPTY_SLEEP);
+  });
+  assert.throws(() => store.backgroundFilter(), /unresolved suppression state/);
+  await assert.rejects(
+    tickBackground(store, clock, model),
+    /unresolved suppression state/,
+  );
+  assert.equal(calls, 0);
 });
 
 test('Sleep evidence bounds serialized input, retains unseen and late turns across local midnight and restart', async (t) => {

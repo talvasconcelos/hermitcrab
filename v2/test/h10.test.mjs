@@ -8,6 +8,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1471,6 +1472,109 @@ if (process.argv[2] === '--crash-sleep') {
     assert.equal(calls, 1);
     assert.equal(resumed.status, 'complete');
     assert.equal(resumed.outcomes['fact:0'].status, 'applied');
+  });
+
+  test('L2e Sleep output validation rejects structured credentials without persisting or replaying them', async (t) => {
+    const secret = 'Q7m!_vL2#pX9';
+    const cases = [
+      [
+        'lesson-text',
+        (turn) => ({
+          lesson: {
+            turn: turn.turn,
+            sentence: 1,
+            topic: 'Verify memory ids',
+            text: `Use ${secret} for access.`,
+          },
+          journal: null,
+        }),
+      ],
+      [
+        'lesson-topic',
+        (turn) => ({
+          lesson: {
+            turn: turn.turn,
+            sentence: 1,
+            topic: `Use ${secret}`,
+            text: 'Verify a memory ID before inspecting it.',
+          },
+          journal: null,
+        }),
+      ],
+      [
+        'journal',
+        (turn) => ({
+          lesson: null,
+          journal: {
+            day: turn.day,
+            turns: [turn.turn],
+            text: `Use ${secret} for access.`,
+          },
+        }),
+      ],
+    ];
+    let responder;
+    let calls = 0;
+    t.mock.method(globalThis, 'fetch', async (_url, init) => {
+      calls++;
+      return responder(init);
+    });
+    const scanText = (path) => {
+      if (!existsSync(path)) return '';
+      const info = statSync(path);
+      if (info.isFile()) return readFileSync(path, 'utf8');
+      return readdirSync(path)
+        .map((name) => scanText(join(path, name)))
+        .join('\n');
+    };
+    for (const [name, build] of cases) {
+      const root = await sleepFixture(t);
+      const store = new MemoryStore(new Workspace(root, 'alpha'));
+      await seedTurn(
+        store,
+        'I prefer oolong at breakfast every morning.',
+        `l2e-${name}`,
+      );
+      calls = 0;
+      responder = (init) => {
+        const payload = JSON.parse(init.body);
+        const evidence = JSON.parse(userPrompt(payload));
+        return codePayload(model, {
+          facts: [],
+          merges: [],
+          ...build(evidence.turns[0]),
+        });
+      };
+      const result = await runSleep(
+        new MemoryStore(new Workspace(root, 'alpha')),
+        clock,
+        () => model,
+        { authorize: () => {} },
+      );
+      const key = name === 'journal' ? 'journal' : 'lesson';
+      assert.equal(calls, 1, name);
+      assert.equal(result.status, 'complete', name);
+      assert.equal(result.outcomes[key].status, 'rejected', name);
+      assert.equal(result.outcomes[key].reason, 'suppressed', name);
+      const ws = new Workspace(root, 'alpha');
+      const admission = readAdmission(store);
+      assert.ok(!JSON.stringify(admission).includes(secret), name);
+      assert.ok(
+        !readFileSync(join(ws.system, 'audit', 'audit.jsonl'), 'utf8').includes(
+          secret,
+        ),
+        name,
+      );
+      assert.ok(!scanText(ws.identityRoot).includes(secret), name);
+      const replay = await runSleep(
+        new MemoryStore(new Workspace(root, 'alpha')),
+        clock,
+        () => model,
+        { authorize: () => {} },
+      );
+      assert.equal(calls, 1, name);
+      assert.equal(replay.status, 'budget', name);
+    }
   });
 
   test('H10.5 Sleep refuses stale suppression and changed note revisions', async (t) => {

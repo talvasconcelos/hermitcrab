@@ -163,8 +163,10 @@ activity, at most once per identity per local day, including manual `hc tick`.
 Manual ticks and the gateway share the same local-day reservation. Inputs combine
 settled chat turns, tool failures or corrections, relevant changed notes and the day
 context under local labels; already saved evidence, forgotten content, secrets and
-other identities are excluded. Empty, unchanged, dismissed and ineligible work
-makes no request. The request has a 24,000-character input cap, 2,048 output tokens
+other identities are excluded. Credential filtering matches structural formats and
+opaque-looking tokens; an unlabeled secret written as ordinary prose cannot be
+reliably recognized and relies on Sleep's explicit consent and your suppression
+controls. Empty, unchanged, dismissed and ineligible work makes no request. The request has a 24,000-character input cap, 2,048 output tokens
 and a 90-second timeout; a failed or uncertain send is never retried automatically.
 Late and missed work is carried forward oldest first and journal output is labelled
 as a partial day. Options are resolved as described in [Models and providers](models-and-providers.md).
