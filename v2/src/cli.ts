@@ -78,7 +78,7 @@ Memory
   whats-left                      show outstanding work
   index rebuild                   regenerate Index.md for this identity
   status ID VALUE                 change a record lifecycle status
-  correct ID REVISION BODY [--due VALUE] [--priority VALUE]
+  correct ID REVISION BODY [--due VALUE] [--priority p1|p2|p3]
                                   revise a record body and task scheduling metadata
   revisions ID                    inspect a record's revision history
   undo ID [VERSION]               restore an earlier record version
@@ -159,14 +159,14 @@ const commandHelp = new Map(
     turn: 'turn PROVIDER MODEL REQUEST_ID PROMPT',
     resume: 'resume PROVIDER MODEL SUBMISSION_ID',
     history: 'history\n  Show entries in the root conversation.',
-    save: 'save CATEGORY TITLE BODY [--due VALUE] [--priority VALUE] [--related ID]... [--related-goal ID]',
+    save: 'save CATEGORY TITLE BODY [--due VALUE] [--priority p1|p2|p3] [--related ID]... [--related-goal ID]',
     index:
       'index rebuild\n  Regenerate Index.md from the current identity memory.',
     recall:
       'recall QUERY [CATEGORY]\n  Recall searches memory records only; use hc store STORE list for knowledge, people, lists, projects, reminders and scratchpads.',
     show: 'show ID',
     'whats-left': 'whats-left\n  Show the outstanding work overview.',
-    correct: 'correct ID REVISION BODY [--due VALUE] [--priority VALUE]',
+    correct: 'correct ID REVISION BODY [--due VALUE] [--priority p1|p2|p3]',
     revisions: 'revisions ID',
     undo: 'undo ID [VERSION]',
     forget: 'forget ID',
@@ -877,7 +877,7 @@ export async function main(
         const related: string[] = [];
         const values: string[] = [];
         const syntax =
-          'usage: save CATEGORY TITLE BODY [--due VALUE] [--priority VALUE] [--related ID]... [--related-goal ID]';
+          'usage: save CATEGORY TITLE BODY [--due VALUE] [--priority p1|p2|p3] [--related ID]... [--related-goal ID]';
         for (let index = 0; index < args.length; index += 1) {
           const key = args[index];
           if (
@@ -1201,7 +1201,7 @@ export async function main(
           let due: string | null | undefined;
           let priority: string | null | undefined;
           const syntax =
-            'usage: correct ID REVISION BODY [--due VALUE] [--priority VALUE]';
+            'usage: correct ID REVISION BODY [--due VALUE] [--priority p1|p2|p3]';
           for (let index = 0; index < args.length; index += 1) {
             const key = args[index];
             if (key === '--due' || key === '--priority') {

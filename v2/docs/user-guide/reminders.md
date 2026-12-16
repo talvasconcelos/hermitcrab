@@ -47,6 +47,8 @@ After the reminder is saved, the assistant confirms the resolved local date, tim
 hc reminder list
 ```
 
+For an ordinary reminder, the assistant puts only the activity in the title and body and keeps the delivery time in the schedule. If the text contains a numeric 24-hour clock matching the delivery time in UTC or your workspace time zone, the host refuses it so the wording stays accurate if the schedule moves. Event times belong in `event_at` with `remind_before`; to keep a quoted clock as exact wording, use the exact-text form below.
+
 ### Exact reminder text
 
 If you need the delivered message to be copied word for word, put it in a single fenced `text` block and ask the assistant to use it verbatim:

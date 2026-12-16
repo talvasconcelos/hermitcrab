@@ -438,6 +438,19 @@ function validateDueDate(value: string) {
   if (/^\d[\d\s.,/-]*$/u.test(value)) refuse('invalid due date');
 }
 
+export function priorityRank(priority?: string) {
+  switch (priority) {
+    case 'p1':
+      return 0;
+    case 'p2':
+      return 1;
+    case 'p3':
+      return 2;
+    default:
+      return undefined;
+  }
+}
+
 export function scheduleFields(due: unknown, priority: unknown) {
   const text = (value: unknown, field: string, limit: number) => {
     if (value === undefined) return undefined;
@@ -452,9 +465,12 @@ export function scheduleFields(due: unknown, priority: unknown) {
   };
   const value = text(due, 'due date', 128);
   if (value !== undefined) validateDueDate(value);
+  const priorityValue = text(priority, 'priority', 32);
+  if (priorityValue !== undefined && priorityRank(priorityValue) === undefined)
+    refuse('invalid priority');
   return {
     due: value,
-    priority: text(priority, 'priority', 32),
+    priority: priorityValue,
   };
 }
 

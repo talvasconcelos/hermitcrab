@@ -3,6 +3,7 @@ import {
   cpSync,
   existsSync,
   linkSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -21,6 +22,7 @@ import { connectLocal } from '../dist/local-client.js';
 import { ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable';
 import { npubEncode } from 'nostr-tools/nip19';
 import { MemoryStore } from '../dist/memory/store.js';
+import { Reminders } from '../dist/reminders.js';
 import { instructions } from '../dist/pi/guidance.js';
 import { initOnboarding, Onboarding } from '../dist/onboarding.js';
 import { coreTools, openRuntime, releasePhase } from '../dist/pi/runtime.js';
@@ -236,19 +238,37 @@ test('task deadlines and priority survive save, list, show and overview', (t) =>
     '--due',
     'next week',
     '--priority',
-    'high',
+    'p1',
   ]);
   assert.equal(created.due, 'next week');
-  assert.equal(created.priority, 'high');
+  assert.equal(created.priority, 'p1');
 
   const listed = json(root, ['list', 'tasks']).find(
     (row) => row.id === created.id,
   );
   assert.equal(listed.due, 'next week');
-  assert.equal(listed.priority, 'high');
+  assert.equal(listed.priority, 'p1');
   const shown = json(root, ['show', created.id]);
   assert.match(shown.frontmatter, /due: next week/);
-  assert.match(shown.frontmatter, /priority: high/);
+  assert.match(shown.frontmatter, /priority: p1/);
+  refused(
+    root,
+    [
+      'save',
+      'tasks',
+      'Free text priority',
+      'Should not save.',
+      '--priority',
+      'high',
+    ],
+    /invalid priority/,
+  );
+  assert.equal(
+    json(root, ['list', 'tasks']).some(
+      ({ title }) => title === 'Free text priority',
+    ),
+    false,
+  );
 
   const left = json(root, ['whats-left']);
   assert.ok(left.tasks.some((row) => row.title === 'Send the bank extract'));
@@ -264,6 +284,85 @@ test('task deadlines and priority survive save, list, show and overview', (t) =>
     root,
     ['save', 'facts', 'Tea', 'Earl grey', '--due', 'tomorrow'],
     /apply to tasks and goals/,
+  );
+});
+
+test('structured priorities order p1, normal and p3 without rewriting legacy values', (t) => {
+  const root = fixture(t);
+  const vault = join(root, 'identities', 'alpha');
+  const tasksDir = join(vault, 'memory', 'tasks');
+  mkdirSync(tasksDir, { recursive: true });
+  const legacy = (name, id, title, priority, due) => {
+    const raw = `---\nid: ${id}\ntitle: ${JSON.stringify(title)}\ntype: tasks\ndue: ${due}\npriority: ${priority}\n---\nLegacy task body.\n`;
+    const path = join(tasksDir, name);
+    writeFileSync(path, raw);
+    return { path, raw };
+  };
+  const critical = legacy(
+    'critical.md',
+    '00000000-0000-4000-8000-000000000001',
+    'Critical legacy',
+    'critical',
+    '2027-01-01',
+  );
+  const urgent = legacy(
+    'urgent.md',
+    '11111111-1111-4111-8111-111111111111',
+    'Urgent legacy',
+    'urgent',
+    '2027-01-01',
+  );
+  const high = legacy(
+    'high.md',
+    '22222222-2222-4222-8222-222222222222',
+    'High legacy',
+    'high',
+    '2027-01-01',
+  );
+  for (const [title, due, priority] of [
+    ['Earlier p1', '2027-02-01', 'p1'],
+    ['Due later p1', '2027-03-01', 'p1'],
+    ['Title p1 urgent code', '2027-01-02', undefined],
+    ['Unset normal', '2027-01-10', undefined],
+    ['Normal p2', '2027-01-20', 'p2'],
+    ['Low p3', '2026-12-01', 'p3'],
+  ]) {
+    json(root, [
+      'save',
+      'tasks',
+      title,
+      'Task body.',
+      '--due',
+      due,
+      ...(priority ? ['--priority', priority] : []),
+    ]);
+  }
+  const view = json(root, ['whats-left']);
+  assert.deepEqual(
+    view.tasks.map(({ title }) => title),
+    [
+      'Earlier p1',
+      'Due later p1',
+      'Critical legacy',
+      'Urgent legacy',
+      'High legacy',
+      'Title p1 urgent code',
+      'Unset normal',
+      'Normal p2',
+      'Low p3',
+    ],
+  );
+  const byTitle = Object.fromEntries(view.tasks.map((row) => [row.title, row]));
+  assert.equal(byTitle['Critical legacy'].priority, 'critical');
+  assert.equal(byTitle['Urgent legacy'].priority, 'urgent');
+  assert.equal(byTitle['High legacy'].priority, 'high');
+  assert.equal('priority' in byTitle['Unset normal'], false);
+  assert.equal(readFileSync(critical.path, 'utf8'), critical.raw);
+  assert.equal(readFileSync(urgent.path, 'utf8'), urgent.raw);
+  assert.equal(readFileSync(high.path, 'utf8'), high.raw);
+  assert.match(
+    ok(root, ['show', '11111111-1111-4111-8111-111111111111']),
+    /priority urgent/u,
   );
 });
 
@@ -945,6 +1044,7 @@ test('Pi discovery loads scoped people and scratchpad tools across restarts', as
   let request = 0;
   let sent;
   let toolsAtStart;
+  let reminderDescription;
   t.mock.method(globalThis, 'fetch', async (input, init) => {
     assert.equal(String(input), 'http://localhost:11434/v1/chat/completions');
     assert.equal(init.redirect, 'error');
@@ -954,6 +1054,7 @@ test('Pi discovery loads scoped people and scratchpad tools across restarts', as
       (tool) => tool.function.name === 'reminder_create',
     );
     assert.ok(reminderTool, 'reminder_create should be offered');
+    reminderDescription ??= reminderTool.function.description;
     assert.match(
       reminderTool.function.description,
       /ordinary reminder.*omit exactBody/,
@@ -1046,6 +1147,10 @@ test('Pi discovery loads scoped people and scratchpad tools across restarts', as
     }),
   );
   assert.equal(person.status, 'created');
+  assert.match(
+    reminderDescription ?? '',
+    /only the activity in title and body/,
+  );
   assert.ok(toolsAtStart.includes('tool_search'));
   assert.ok(
     !toolsAtStart.includes('person_profile') &&
@@ -1158,29 +1263,19 @@ test('Pi discovery loads scoped people and scratchpad tools across restarts', as
   assert.deepEqual(json(root, ['reminder', 'list']), beforeReminders);
   for (const { body, at, promptTime } of [
     {
-      body: 'Reminder: pick up groceries tomorrow at 6:30 pm (Lisbon time).',
-      at: '2026-11-21T18:30:00Z',
-      promptTime: '6:30 pm',
-    },
-    {
-      body: 'Reminder to pick up groceries at 6:30 pm Lisbon time.',
-      at: '2026-11-21T18:30:00Z',
-      promptTime: '6:30 pm',
-    },
-    {
       body: 'Pick up groceries (18:30).',
       at: '2026-11-21T18:30:00Z',
       promptTime: '18:30',
     },
     {
-      body: 'Reminder: pick up groceries tomorrow at 6:30 am (Lisbon time).',
+      body: 'Pick up groceries at 06:30 (Lisbon time).',
       at: '2026-11-21T06:30:00Z',
-      promptTime: '6:30 am',
+      promptTime: '06:30',
     },
     {
-      body: 'Reminder to pick up groceries at 6:30 a.m. Lisbon time.',
+      body: 'Pick up groceries at 6:30 (Lisbon time).',
       at: '2026-11-21T06:30:00Z',
-      promptTime: '6:30 a.m.',
+      promptTime: '6:30',
     },
   ]) {
     const refusal = await ask(
@@ -1196,6 +1291,51 @@ test('Pi discovery loads scoped people and scratchpad tools across restarts', as
     );
     assert.match(refusal, /delivery time only in the schedule/);
     assert.deepEqual(json(root, ['reminder', 'list']), beforeReminders);
+  }
+  for (const { body, at, promptTime } of [
+    {
+      body: 'Reminder: pick up groceries tomorrow at 6:30 pm (Lisbon time).',
+      at: '2026-11-21T18:30:00Z',
+      promptTime: '6:30 pm',
+    },
+    {
+      body: 'Reminder to pick up groceries at 6:30 p.m. Lisbon time.',
+      at: '2026-11-21T18:30:00Z',
+      promptTime: '6:30 p.m.',
+    },
+    {
+      body: 'Call the plumber at 6 pm.',
+      at: '2026-11-21T18:00:00Z',
+      promptTime: '6 pm',
+    },
+    {
+      body: 'Bring 18 snacks to the market.',
+      at: '2026-11-21T18:30:00Z',
+      promptTime: 'six in the evening',
+    },
+  ]) {
+    const created = JSON.parse(
+      await ask(
+        alpha,
+        'reminder_create',
+        {
+          title: 'Pick up groceries',
+          body,
+          kind: 'at',
+          at,
+        },
+        `Please remind me to pick up groceries tomorrow at ${promptTime}, Lisbon time.`,
+      ),
+    );
+    assert.ok(created.id);
+    assert.equal(json(root, ['reminder', 'show', created.id]).body, body);
+    const cancelled = JSON.parse(
+      await ask(alpha, 'reminder_change', {
+        id: created.id,
+        action: 'cancel',
+      }),
+    );
+    assert.equal(cancelled.status, 'cancelled');
   }
   const ordinary = JSON.parse(
     await ask(
@@ -1552,7 +1692,7 @@ test('memory_save tool accepts due and priority and returns honest per-item stat
         title: 'Renew the passport',
         body: 'Book the appointment first.',
         due: '2026-12-01',
-        priority: 'normal',
+        priority: 'p2',
       },
     },
   });
@@ -1568,7 +1708,36 @@ test('memory_save tool accepts due and priority and returns honest per-item stat
     (row) => row.title === 'Renew the passport',
   );
   assert.equal(task.due, '2026-12-01');
-  assert.equal(task.priority, 'normal');
+  assert.equal(task.priority, 'p2');
+  const refused = json(root, [
+    'turn',
+    'scripted',
+    'fixture',
+    '44444444-4444-4444-8444-444444444444',
+    JSON.stringify({
+      call: {
+        name: 'memory_save',
+        arguments: {
+          category: 'tasks',
+          title: 'Free text priority',
+          body: 'Should not save.',
+          priority: 'high',
+        },
+      },
+    }),
+  ]);
+  const refusedText = refused.answer
+    .flatMap((message) => message.content)
+    .filter((part) => part.type === 'text')
+    .map((part) => part.text)
+    .join('\n');
+  assert.match(refusedText, /Memory action refused:/);
+  assert.equal(
+    json(root, ['list', 'tasks']).some(
+      ({ title }) => title === 'Free text priority',
+    ),
+    false,
+  );
 
   const overviewPrompt = JSON.stringify({
     call: { name: 'whats_left', arguments: {} },
@@ -1589,6 +1758,56 @@ test('memory_save tool accepts due and priority and returns honest per-item stat
   assert.match(text, /Renew the passport/);
   assert.match(text, /Garden/);
   assert.match(text, /order seeds/);
+});
+
+test('ordinary reminder duplicate-clock check is numeric-only in UTC and workspace time', (t) => {
+  const root = fixture(t);
+  const configPath = join(root, 'workspace.json');
+  const config = JSON.parse(readFileSync(configPath, 'utf8'));
+  config.identities.alpha.timezone = 'America/New_York';
+  writeFileSync(configPath, JSON.stringify(config));
+  const ws = new Workspace(root, 'alpha');
+  const now = Date.parse('2026-11-20T12:00:00Z');
+  const reminders = new Reminders(ws, () => now);
+  const base = {
+    kind: 'at',
+    at: '2026-11-20T18:30:00Z',
+    title: 'Pick up groceries',
+    ordinaryMessage: true,
+  };
+  for (const [source, body] of [
+    ['owner:clock:utc', 'Pick up groceries at 18:30 UTC.'],
+    ['owner:clock:local', 'Pick up groceries at 13:30 local time.'],
+  ])
+    assert.throws(
+      () => reminders.create({ ...base, source, body }),
+      /delivery time only in the schedule/,
+    );
+  assert.deepEqual(reminders.list(), []);
+  const prose = reminders.create({
+    ...base,
+    source: 'owner:clock:prose',
+    body: 'Pick up groceries at 6:30 p.m.',
+  });
+  assert.equal(prose.status, 'active');
+  assert.equal(reminders.list(prose.id).body, 'Pick up groceries at 6:30 p.m.');
+  const bare = reminders.create({
+    ...base,
+    source: 'owner:clock:bare',
+    body: 'Bring 13 or 18 items.',
+  });
+  assert.equal(bare.status, 'active');
+  const event = reminders.create({
+    kind: 'at',
+    event_at: '2026-11-20T19:00:00Z',
+    remind_before: 30,
+    title: 'Meeting',
+    body: 'Meeting at 18:30 UTC and 13:30 local.',
+    ordinaryMessage: true,
+    source: 'owner:clock:event',
+  });
+  assert.equal(event.next_due_at, '2026-11-20T18:30:00.000Z');
+  assert.equal(event.status, 'active');
 });
 
 test('first contact greets warmly, a name is the user’s to give, and the greeting never repeats', async (t) => {
