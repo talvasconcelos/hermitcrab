@@ -1295,7 +1295,7 @@
       "slices": [
         "L4c"
       ],
-      "contract": "Consolidation group merge uses claimRelation; migrate to structured relation evidence and preserve undo/interruption/idempotence.",
+      "contract": "Group merge with structured relation evidence is reversible, interruption-safe, idempotent and restores the whole group.",
       "action": "migrate"
     },
     {
@@ -1334,7 +1334,7 @@
         "L5b",
         "L5a"
       ],
-      "contract": "Directly imports/calls claimRelation for equivalence/contradiction/different-subject/historical/ambiguity; replace with structured relation decisions. Uses claimRelation/equivalenceKey recurring-time and subject/tense/negation/predicate heuristics; migrate to structured relations and exact canonical evidence.",
+      "contract": "Structured claim relation labels route contradiction/ambiguity to review once, refuse different subjects and keep compatible evidence; no direct claimRelation heuristic assertion.",
       "action": "migrate"
     },
     {
@@ -1630,6 +1630,24 @@
       ],
       "contract": "Legacy pending Sleep admission prompt hash remains readable while new schema is enforced on replay.",
       "action": "migrate"
+    },
+    {
+      "file": "v2/test/h4.test.mjs",
+      "test": "L4c consolidation requires complete structured claim relation evidence",
+      "slices": [
+        "L4c"
+      ],
+      "contract": "Structured store consolidation requires complete canonical claim relation evidence, rejects foreign/forged/stale/duplicate/conflicting relations, different-subject refusal and routes contradiction to review once; reversed pair order replays one key.",
+      "action": "migrate"
+    },
+    {
+      "file": "v2/test/h10.test.mjs",
+      "test": "L4c Sleep merges validate structured claim relations against admitted claims",
+      "slices": [
+        "L4c"
+      ],
+      "contract": "Sleep merge validation checks current claim IDs/revisions, exact text, pair membership, complete relation coverage, conflicts and foreign labels before store apply.",
+      "action": "migrate"
     }
   ],
   "helpers": [
@@ -1670,10 +1688,6 @@
     {
       "slice": "L2d",
       "note": "Scripted per-operation receipts cover no tool, read success, denied, no-op, pending review, success, mixed success/failure, unrelated prior success and replay. Live model false-claim evaluation remains deferred per approved decision 1; no paid/live request in this slice."
-    },
-    {
-      "slice": "L4c",
-      "note": "Add structured relation-evidence validation (reverse pair order, foreign label, incomplete group, concurrent edit, contradiction, repeated review, archive failure, interrupted merge, restore/forget); H4.6 currently imports claimRelation directly."
     },
     {
       "slice": "L5a",

@@ -15223,72 +15223,119 @@
       "fingerprint": "8d032ad62c7b775b",
       "occurrence": 3,
       "note": "reviewed protocol schema/status/type enum comparison"
-    }
-  ],
-  "violations": [
+    },
     {
       "file": "src/memory/store.ts",
       "symbol": "MemoryStore.anonymous",
       "kind": "equality",
       "operation": "===",
+      "field": "relation",
       "fingerprint": "f59ff1cbb492be1d",
       "occurrence": 1,
-      "preview": "relation === 'different-subject'",
-      "slice": "L4c",
-      "category": "store dependency on semantic claimRelation labels",
-      "input": "Host claimRelation result derived from natural-language analysis",
-      "decision": "Route overlapping claims to review/merge/keep based on different-subject/contradiction/ambiguous",
-      "replacement": "Wire model-proposed structured relation evidence validated for note pair membership, coverage, uniqueness and exact source text; remove store dependency on semantic claimRelation; ambiguity/conflict reviews once; legacy/restricted labels fail closed.",
-      "tests": [
-        "h4",
-        "m65-background",
-        "m7",
-        "s1c"
-      ],
-      "autoStructural": null
+      "note": "reviewed structured relation schema enum comparison"
     },
     {
       "file": "src/memory/store.ts",
       "symbol": "MemoryStore.anonymous",
       "kind": "equality",
       "operation": "!==",
+      "field": "relation",
       "fingerprint": "d4558772a7bc3788",
       "occurrence": 1,
-      "preview": "relation !== 'contradiction'",
-      "slice": "L4c",
-      "category": "store dependency on semantic claimRelation labels",
-      "input": "Host claimRelation result derived from natural-language analysis",
-      "decision": "Route overlapping claims to review/merge/keep based on different-subject/contradiction/ambiguous",
-      "replacement": "Wire model-proposed structured relation evidence validated for note pair membership, coverage, uniqueness and exact source text; remove store dependency on semantic claimRelation; ambiguity/conflict reviews once; legacy/restricted labels fail closed.",
-      "tests": [
-        "h4",
-        "m65-background",
-        "m7",
-        "s1c"
-      ],
-      "autoStructural": null
+      "note": "reviewed structured relation schema enum comparison"
     },
     {
       "file": "src/memory/store.ts",
       "symbol": "MemoryStore.anonymous",
       "kind": "equality",
       "operation": "!==",
+      "field": "relation",
       "fingerprint": "2e944a6739e2a2ff",
       "occurrence": 1,
-      "preview": "relation !== 'ambiguous'",
-      "slice": "L4c",
-      "category": "store dependency on semantic claimRelation labels",
-      "input": "Host claimRelation result derived from natural-language analysis",
-      "decision": "Route overlapping claims to review/merge/keep based on different-subject/contradiction/ambiguous",
-      "replacement": "Wire model-proposed structured relation evidence validated for note pair membership, coverage, uniqueness and exact source text; remove store dependency on semantic claimRelation; ambiguity/conflict reviews once; legacy/restricted labels fail closed.",
-      "tests": [
-        "h4",
-        "m65-background",
-        "m7",
-        "s1c"
-      ],
-      "autoStructural": null
+      "note": "reviewed structured relation schema enum comparison"
     },
+    {
+      "file": "src/background.ts",
+      "symbol": "<module>.validateSleepAdmission.anonymous.anonymous",
+      "kind": "regex-literal",
+      "operation": "regex",
+      "field": "id",
+      "fingerprint": "8b395699a78609f5",
+      "occurrence": 1,
+      "note": "structural hex claim ID pattern"
+    },
+    {
+      "file": "src/background.ts",
+      "symbol": "<module>.sleepEvidenceFor.anonymous",
+      "kind": "regex-literal",
+      "operation": "regex",
+      "field": "id",
+      "fingerprint": "e1be2d3c18c3316e",
+      "occurrence": 1,
+      "note": "structural hex claim ID pattern"
+    },
+    {
+      "file": "src/background.ts",
+      "symbol": "<module>.validateSleepMerge.resolveSide",
+      "kind": "regex-literal",
+      "operation": "regex",
+      "field": "id",
+      "fingerprint": "1b0cb638ad81cf25",
+      "occurrence": 1,
+      "note": "structural hex claim ID pattern"
+    },
+    {
+      "file": "src/background.ts",
+      "symbol": "<module>.validateSleepMerge",
+      "kind": "switch",
+      "operation": "switch",
+      "field": "relation",
+      "fingerprint": "97edbd228c52b3df",
+      "occurrence": 1,
+      "note": "reviewed structured relation schema enum field"
+    },
+    {
+      "file": "src/background.ts",
+      "symbol": "<module>.validateSleepMerge",
+      "kind": "call",
+      "operation": "has",
+      "field": "seenPairs",
+      "fingerprint": "a6a525917611826a",
+      "occurrence": 1,
+      "note": "hashed claim pair uniqueness set lookup"
+    },
+    {
+      "file": "src/background.ts",
+      "symbol": "<module>.memoryReviewChat.anonymous",
+      "kind": "equality",
+      "operation": "!==",
+      "field": "digest",
+      "fingerprint": "c1ae95d20aa9f599",
+      "occurrence": 1,
+      "note": "reviewed preview digest comparison protocol"
+    },
+    {
+      "file": "src/memory/store.ts",
+      "symbol": "MemoryStore.anonymous.anonymous.anonymous",
+      "kind": "regex-literal",
+      "operation": "regex",
+      "field": "id",
+      "fingerprint": "9359725c3de4484f",
+      "occurrence": 1,
+      "note": "structural hex claim ID pattern"
+    },
+    {
+      "file": "src/memory/store.ts",
+      "symbol": "MemoryStore.anonymous",
+      "kind": "switch",
+      "operation": "switch",
+      "field": "relation",
+      "fingerprint": "39ade65953447a40",
+      "occurrence": 1,
+      "note": "reviewed structured relation schema enum field"
+    }
+  ],
+  "violations": [
     {
       "file": "src/memory/notes.ts",
       "symbol": "<module>",

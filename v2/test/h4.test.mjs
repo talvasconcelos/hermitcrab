@@ -12,7 +12,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { MemoryStore, validateMemory } from '../dist/memory/store.js';
-import { claimRelation, rankRelated } from '../dist/memory/notes.js';
+import {
+  claimIdOf,
+  rankRelated,
+  splitSentences,
+} from '../dist/memory/notes.js';
 import { Refusal, sha, Workspace } from '../dist/workspace.js';
 
 function fixture(t) {
@@ -28,6 +32,34 @@ function fixture(t) {
 function currentSource(root, n) {
   const id = JSON.parse(readFileSync(join(root, 'workspace.json'), 'utf8')).id;
   return `pi:${id}:alpha:1:${n}`;
+}
+const canonical = (text) => text.normalize('NFC').trim().replace(/\s+/gu, ' ');
+function claimRefsOf(store, participant) {
+  const shown = store.show(participant.id);
+  if (shown.claims?.length)
+    return shown.claims.map((claim) => ({
+      id: claim.id,
+      record: claim.record,
+      revision: claim.revision,
+      text: claim.text,
+    }));
+  return splitSentences(shown.body).map((text, index) => ({
+    id: claimIdOf(shown.id, shown.revision, index, text),
+    record: shown.id,
+    revision: shown.revision,
+    text,
+  }));
+}
+function relationsFor(store, participants, relation = 'compatible') {
+  const refs = participants.flatMap((participant) =>
+    claimRefsOf(store, participant),
+  );
+  const out = [];
+  for (let i = 0; i < refs.length; i++)
+    for (let j = i + 1; j < refs.length; j++)
+      if (canonical(refs[i].text) !== canonical(refs[j].text))
+        out.push({ left: refs[i], right: refs[j], relation });
+  return out;
 }
 
 async function fiveTea(store, root) {
@@ -259,6 +291,7 @@ test('H4.3 claim evidence keeps source revisions and legacy provenance round-tri
     participants: facts.map(({ id, revision }) => ({ id, revision })),
     survivor: facts[0].id,
     title: 'Tea preferences',
+    relations: relationsFor(store, facts),
     claims: [
       {
         record: facts[0].id,
@@ -415,6 +448,7 @@ test('H4.4 group merge is reversible, interruption-safe, idempotent and restores
     survivor: facts[0].id,
     title: 'Tea',
   };
+  const relations = relationsFor(store, facts);
   // Crash after the replacement write but before archiving absorbed originals.
   const killing = new MemoryStore(
     new Workspace(root, 'alpha'),
@@ -428,6 +462,7 @@ test('H4.4 group merge is reversible, interruption-safe, idempotent and restores
       participants: input.participants,
       survivor: input.survivor,
       title: 'Tea',
+      relations,
       key: '1'.repeat(64),
     }),
     /simulated interruption/,
@@ -449,6 +484,7 @@ test('H4.4 group merge is reversible, interruption-safe, idempotent and restores
     participants: input.participants,
     survivor: input.survivor,
     title: 'Tea',
+    relations,
     key: '1'.repeat(64),
   });
   assert.equal(resumed.status, 'corrected');
@@ -466,6 +502,7 @@ test('H4.4 group merge is reversible, interruption-safe, idempotent and restores
     participants: input.participants,
     survivor: input.survivor,
     title: 'Tea',
+    relations,
     key: '1'.repeat(64),
   });
   assert.equal(repeat.status, 'unchanged');
@@ -529,6 +566,7 @@ test('H4.4 interruption at every merge step keeps one consistent view and resume
     const root = fixture(t);
     const base = new MemoryStore(new Workspace(root, 'alpha'));
     const facts = await fiveTea(base, root);
+    const relations = relationsFor(base, facts);
     const key = String(index + 1).repeat(64);
     let thrown = false;
     const killing = new MemoryStore(
@@ -545,6 +583,7 @@ test('H4.4 interruption at every merge step keeps one consistent view and resume
         participants: facts.map(({ id, revision }) => ({ id, revision })),
         survivor: facts[0].id,
         title: 'Tea',
+        relations,
         key,
       }),
       new RegExp(`interrupted at ${target}`),
@@ -576,6 +615,7 @@ test('H4.4 interruption at every merge step keeps one consistent view and resume
       participants: facts.map(({ id, revision }) => ({ id, revision })),
       survivor: facts[0].id,
       title: 'Tea',
+      relations,
       key,
     });
     assert.equal(resumed.status, 'corrected', target);
@@ -616,6 +656,7 @@ test('H4.4 an archive write failure preserves originals and the consistent merge
       participants: facts.map(({ id, revision }) => ({ id, revision })),
       survivor: facts[0].id,
       title: 'Tea',
+      relations: relationsFor(store, facts),
       key,
     }),
     /archive changed|unresolved memory merge/,
@@ -661,6 +702,7 @@ test('H4.5 forgetting a source after two consolidations removes its contribution
     participants: facts.map(({ id, revision }) => ({ id, revision })),
     survivor: facts[0].id,
     title: 'Tea preferences',
+    relations: relationsFor(store, facts),
   });
   assert.equal(first.status, 'corrected');
   // Second consolidation: merge the survivor with a sixth detail.
@@ -678,6 +720,7 @@ test('H4.5 forgetting a source after two consolidations removes its contribution
     ],
     survivor: survivor.id,
     title: 'Tea routine',
+    relations: relationsFor(store, [survivor, sixth]),
   });
   assert.equal(second.status, 'corrected');
   const beforeForget = store.show(second.id).body;
@@ -740,6 +783,7 @@ test('H4.5 forgetting a source after two consolidations removes its contribution
       { id: again2.id, revision: again2.revision },
     ],
     survivor: again.id,
+    relations: relationsFor(reopened, [again, again2]),
   });
   const note = reopened.show(nested.id);
   const noteFile = join(
@@ -772,30 +816,6 @@ test('H4.5 forgetting a source after two consolidations removes its contribution
 test('H4.6 equivalence and contradictions route ambiguity to review once', async (t) => {
   const root = fixture(t);
   const store = new MemoryStore(new Workspace(root, 'alpha'));
-  assert.equal(
-    claimRelation('I live in Berlin.', 'I live in Berlin.'),
-    'equivalent',
-  );
-  assert.equal(
-    claimRelation('I live in Berlin.', 'I live in Lisbon.'),
-    'contradiction',
-  );
-  assert.equal(
-    claimRelation('I live in Lisbon.', 'I lived in Berlin in 2019.'),
-    'historical',
-  );
-  assert.equal(
-    claimRelation('I live in Berlin.', 'My friend lives in Berlin.'),
-    'different-subject',
-  );
-  assert.equal(
-    claimRelation("I don't drink coffee.", 'I drink coffee.'),
-    'contradiction',
-  );
-  assert.equal(
-    claimRelation('I buy coffee every morning.', 'Every morning I buy coffee.'),
-    'equivalent',
-  );
   // Explicit correction applies immediately and keeps supersession history.
   const berlin = await store.create({
     category: 'facts',
@@ -836,6 +856,7 @@ test('H4.6 equivalence and contradictions route ambiguity to review once', async
       { id: two.id, revision: two.revision },
     ],
     survivor: one.id,
+    relations: relationsFor(store, [one, two], 'ambiguous'),
   });
   assert.equal(review.status, 'review');
   const again = await store.consolidate({
@@ -844,6 +865,7 @@ test('H4.6 equivalence and contradictions route ambiguity to review once', async
       { id: two.id, revision: two.revision },
     ],
     survivor: one.id,
+    relations: relationsFor(store, [one, two], 'ambiguous'),
   });
   assert.equal(again.status, 'review');
   const { memoryReviews } = await import('../dist/background.js');
@@ -878,6 +900,7 @@ test('H4.7 tea acceptance story consolidates into one editable recallable note w
     participants: facts.map(({ id, revision }) => ({ id, revision })),
     survivor: facts[0].id,
     title: 'Tea preferences',
+    relations: relationsFor(store, facts),
     claims: [
       {
         record: facts[0].id,
@@ -972,6 +995,7 @@ test('H4.7 tea acceptance story consolidates into one editable recallable note w
     ],
     survivor: note.id,
     title: 'Tea preferences',
+    relations: relationsFor(store, [note, sixth]),
   };
   const updated = await store.consolidate(repeatInput);
   assert.equal(updated.status, 'corrected');
@@ -1019,12 +1043,17 @@ for (const nested of [false, true]) {
       );
     const store = open();
     const [tea, , sugar, milk] = await fiveTea(store, root);
-    await store.consolidate({ participants: [tea, milk], survivor: tea.id });
+    await store.consolidate({
+      participants: [tea, milk],
+      survivor: tea.id,
+      relations: relationsFor(store, [tea, milk]),
+    });
     const outer =
       nested &&
       (await store.consolidate({
         participants: [sugar, store.show(tea.id)],
         survivor: sugar.id,
+        relations: relationsFor(store, [sugar, store.show(tea.id)]),
       }));
     await store.forget(milk.id);
     const reopened = open();
@@ -1085,7 +1114,19 @@ for (const [label, left, right, expected] of [
       participants.push(store.show(row.id));
     }
     const survivor = participants[0].id;
-    const pending = store.consolidate({ participants, survivor });
+    const pending = store.consolidate({
+      participants,
+      survivor,
+      ...(expected === 'combine'
+        ? {}
+        : {
+            relations: relationsFor(
+              store,
+              participants,
+              expected === 'separate' ? 'different-subject' : 'ambiguous',
+            ),
+          }),
+    });
     if (expected === 'combine') {
       const result = await pending;
       const note = store.show(survivor);
@@ -1100,9 +1141,184 @@ for (const [label, left, right, expected] of [
       await assert.rejects(pending, /different subjects/);
     } else {
       assert.equal((await pending).status, 'review');
-      assert.equal(claimRelation(left, right), 'ambiguous');
     }
     for (const row of participants)
       assert.equal(store.show(row.id).revision, row.revision);
   });
 }
+
+test('L4c consolidation requires complete structured claim relation evidence', async (t) => {
+  const root = fixture(t);
+  const store = new MemoryStore(new Workspace(root, 'alpha'));
+  const make = async (title, body) =>
+    store.show(
+      (
+        await store.create({
+          category: 'facts',
+          title,
+          body,
+          source: `owner:${title}`,
+        })
+      ).id,
+    );
+  const a = await make('Drink A', 'I prefer coffee.');
+  const b = await make('Drink B', 'I prefer tea.');
+  const c = await make('Friend', 'My friend prefers tea.');
+  const d = await make('Place A', 'I live in Berlin.');
+  const e = await make('Place B', 'I live in Lisbon.');
+  const participants = (rows) =>
+    rows.map((row) => ({ id: row.id, revision: row.revision }));
+  const pairRelation = (left, right, relation = 'compatible') => ({
+    left,
+    right,
+    relation,
+  });
+  // Missing proof cannot authorize a merge.
+  await assert.rejects(
+    store.consolidate({
+      participants: participants([a, b]),
+      survivor: a.id,
+    }),
+    /relation evidence/,
+  );
+  // Foreign, forged and stale claim references are refused.
+  const aRef = claimRefsOf(store, a)[0];
+  const bRef = claimRefsOf(store, b)[0];
+  await assert.rejects(
+    store.consolidate({
+      participants: participants([a, b]),
+      survivor: a.id,
+      relations: [pairRelation({ ...aRef, id: 'f'.repeat(16) }, bRef)],
+    }),
+    /selected current claims/,
+  );
+  await assert.rejects(
+    store.consolidate({
+      participants: participants([a, b]),
+      survivor: a.id,
+      relations: [pairRelation({ ...aRef, text: 'I prefer juice.' }, bRef)],
+    }),
+    /selected current claims/,
+  );
+  await assert.rejects(
+    store.consolidate({
+      participants: participants([a, b]),
+      survivor: a.id,
+      relations: [pairRelation({ ...aRef, revision: '0'.repeat(64) }, bRef)],
+    }),
+    /selected current claims/,
+  );
+  await assert.rejects(
+    store.consolidate({
+      participants: participants([a, b]),
+      survivor: a.id,
+      relations: [
+        pairRelation(aRef, bRef, 'compatible'),
+        pairRelation(bRef, aRef, 'contradiction'),
+      ],
+    }),
+    /duplicate or conflicting/,
+  );
+  await assert.rejects(
+    store.consolidate({
+      participants: participants([a, b]),
+      survivor: a.id,
+      relations: [pairRelation(aRef, bRef, 'not-a-relation')],
+    }),
+    /invalid claim relation|invalid consolidation relation/,
+  );
+  // Three distinct claims need every unordered pair.
+  const a3 = claimRefsOf(store, a)[0];
+  const b3 = claimRefsOf(store, b)[0];
+  const c3 = claimRefsOf(store, c)[0];
+  await assert.rejects(
+    store.consolidate({
+      participants: participants([a, b, c]),
+      survivor: a.id,
+      relations: [pairRelation(a3, b3)],
+    }),
+    /every distinct claim pair/,
+  );
+  // Different subjects refuse and leave records untouched.
+  await assert.rejects(
+    store.consolidate({
+      participants: participants([a, c]),
+      survivor: a.id,
+      relations: [pairRelation(aRef, c3, 'different-subject')],
+    }),
+    /different subjects/,
+  );
+  assert.equal(store.show(a.id).revision, a.revision);
+  assert.equal(store.show(c.id).revision, c.revision);
+
+  // Contradiction routes to the existing review queue once.
+  const contradiction = await store.consolidate({
+    participants: participants([d, e]),
+    survivor: d.id,
+    relations: [
+      pairRelation(
+        claimRefsOf(store, d)[0],
+        claimRefsOf(store, e)[0],
+        'contradiction',
+      ),
+    ],
+  });
+  assert.equal(contradiction.status, 'review');
+  const contradictionAgain = await store.consolidate({
+    participants: participants([d, e]),
+    survivor: d.id,
+    relations: [
+      pairRelation(
+        claimRefsOf(store, d)[0],
+        claimRefsOf(store, e)[0],
+        'contradiction',
+      ),
+    ],
+  });
+  assert.equal(contradictionAgain.status, 'review');
+  const { memoryReviews } = await import('../dist/background.js');
+  assert.equal(memoryReviews(store).length, 1);
+  assert.equal(store.show(d.id).body, 'I live in Berlin.');
+  assert.equal(store.show(e.id).body, 'I live in Lisbon.');
+
+  // Reversed pair order and relation order normalize to one replay key.
+  const f = await make('Tea F', 'I prefer green tea.');
+  const g = await make('Tea G', 'I take tea without sugar.');
+  const forward = [
+    pairRelation(
+      claimRefsOf(store, f)[0],
+      claimRefsOf(store, g)[0],
+      'compatible',
+    ),
+  ];
+  const reversed = [
+    {
+      left: forward[0].right,
+      right: forward[0].left,
+      relation: 'compatible',
+    },
+  ];
+  const merged = await store.consolidate({
+    participants: participants([f, g]),
+    survivor: f.id,
+    title: 'Tea merged',
+    relations: reversed,
+  });
+  assert.equal(merged.status, 'corrected');
+  const note = store.show(f.id);
+  assert.match(note.body, /green tea/);
+  assert.match(note.body, /without sugar/);
+  assert.equal(note.claims.length, 2);
+  const repeat = await store.consolidate({
+    participants: participants([f, g]),
+    survivor: f.id,
+    title: 'Tea merged',
+    relations: forward,
+  });
+  assert.equal(repeat.status, 'unchanged');
+  assert.equal(repeat.merge, merged.merge);
+  assert.equal(store.show(f.id).revision, note.revision);
+  await store.undoMerge(merged.merge);
+  assert.equal(store.show(f.id).body, f.body);
+  assert.equal(store.show(g.id).body, g.body);
+});

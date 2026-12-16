@@ -55,13 +55,13 @@ import {
   informativeTerms,
   normalizeRecallText,
   claimIdOf,
-  claimRelation,
   claimsMatchBody,
   composeClaimsBody,
   containsTokens,
   residualText,
-  dedupeClaims,
+  dedupeClaimsDetailed,
   expandRecallTerms,
+  type ClaimRelation,
   fold,
   rankRelated,
   sameClaimText,
@@ -789,6 +789,40 @@ export class MemoryStore {
     const { path, generated } = this.indexFile();
     if (generated) unlinkSync(path);
   }
+  // Current claim units for one note, including derived units for legacy notes
+  // that do not store claim frontmatter yet.
+  claimUnits(id: string) {
+    if (!uuid.test(id)) refuse('invalid fact ID');
+    return this.unitsForFact(this.fact(id));
+  }
+
+  private unitsForFact(fact: Fact): Claim[] {
+    const stored = claimsOf(fact);
+    let units: Claim[];
+    if (stored.length) {
+      if (!claimsMatchBody(fact.body, stored))
+        refuse(`ambiguous hand edit in ${fact.name}; no consolidation written`);
+      units = stored.map((claim) => ({
+        ...claim,
+        sources: [...claim.sources],
+      }));
+    } else {
+      const chunks = fact.body
+        .split(/\n{2,}/u)
+        .flatMap((part) => splitSentences(part))
+        .filter(Boolean);
+      units = chunks.map((text, index) => ({
+        id: claimIdOf(fact.id, fact.revision, index, text),
+        text,
+        record: fact.id,
+        revision: fact.revision,
+        sources: sources(fact.raw),
+      }));
+    }
+    if (!units.length) refuse(`empty claim in ${fact.name}`);
+    return units;
+  }
+
   show(id: string) {
     const fact = this.fact(id);
     const { title, revision, frontmatter, body, category } = fact;
@@ -1663,6 +1697,11 @@ export class MemoryStore {
     survivor?: string;
     title?: string;
     claims?: { record: string; revision: string; text: string }[];
+    relations?: {
+      left: { id: string; record: string; revision: string; text: string };
+      right: { id: string; record: string; revision: string; text: string };
+      relation: ClaimRelation;
+    }[];
     key?: string;
     sleepKeys?: string[];
   }) {
@@ -1712,6 +1751,24 @@ export class MemoryStore {
         ))
     )
       refuse('invalid consolidation claim evidence', 'unsupported_proposal');
+    const relationRef = (ref: {
+      id: string;
+      record: string;
+      revision: string;
+      text: string;
+    }) => [ref.id, ref.record, ref.revision, ref.text];
+    const canonicalRelations = input.relations?.map((row) => {
+      const left = relationRef(row.left);
+      const right = relationRef(row.right);
+      const sides =
+        JSON.stringify(left) <= JSON.stringify(right)
+          ? [left, right]
+          : [right, left];
+      return [...sides, row.relation];
+    });
+    canonicalRelations?.sort((a, b) =>
+      JSON.stringify(a).localeCompare(JSON.stringify(b)),
+    );
     const key =
       input.key ??
       sha(
@@ -1723,6 +1780,7 @@ export class MemoryStore {
           input.title ?? null,
           input.claims?.map((row) => [row.record, row.revision, row.text]) ??
             null,
+          ...(canonicalRelations ? [canonicalRelations] : []),
         ]),
       );
     if (!/^[a-f0-9]{64}$/u.test(key))
@@ -1798,32 +1856,7 @@ export class MemoryStore {
     ];
     const unitsByRecord = new Map<string, Claim[]>();
     for (const fact of ordered) {
-      const stored = claimsOf(fact);
-      let units: Claim[];
-      if (stored.length) {
-        if (!claimsMatchBody(fact.body, stored))
-          refuse(
-            `ambiguous hand edit in ${fact.name}; no consolidation written`,
-          );
-        units = stored.map((claim) => ({
-          ...claim,
-          sources: [...claim.sources],
-        }));
-      } else {
-        const chunks = fact.body
-          .split(/\n{2,}/u)
-          .flatMap((part) => splitSentences(part))
-          .filter(Boolean);
-        units = chunks.map((text, index) => ({
-          id: claimIdOf(fact.id, fact.revision, index, text),
-          text,
-          record: fact.id,
-          revision: fact.revision,
-          sources: sources(fact.raw),
-        }));
-      }
-      if (!units.length) refuse(`empty claim in ${fact.name}`);
-      unitsByRecord.set(fact.id, units);
+      unitsByRecord.set(fact.id, this.unitsForFact(fact));
     }
     let selectedUnits: Claim[];
     if (input.claims) {
@@ -1861,11 +1894,124 @@ export class MemoryStore {
         (fact) => unitsByRecord.get(fact.id) ?? [],
       );
     }
-    const combined = dedupeClaims(selectedUnits);
+    if (input.relations !== undefined) {
+      if (
+        !Array.isArray(input.relations) ||
+        input.relations.length > 200 ||
+        input.relations.some(
+          (row) =>
+            !object(row) ||
+            !object(row.left) ||
+            !object(row.right) ||
+            typeof row.relation !== 'string' ||
+            [row.left, row.right].some(
+              (ref) =>
+                typeof ref.id !== 'string' ||
+                !/^[a-f0-9]{8,64}$/u.test(ref.id) ||
+                typeof ref.record !== 'string' ||
+                !uuid.test(ref.record) ||
+                typeof ref.revision !== 'string' ||
+                !digest.test(ref.revision) ||
+                typeof ref.text !== 'string' ||
+                !ref.text.trim() ||
+                ref.text.length > 32_768,
+            ),
+        )
+      )
+        refuse(
+          'invalid consolidation relation evidence',
+          'unsupported_proposal',
+        );
+    }
+    const combinedUnits = dedupeClaimsDetailed(selectedUnits);
+    const combined = combinedUnits.combined;
+    const selectedById = new Map(
+      selectedUnits.map((claim) => [claim.id, claim]),
+    );
+    const resolveRelation = (ref: {
+      id: string;
+      record: string;
+      revision: string;
+      text: string;
+    }) => {
+      const original = selectedById.get(ref.id);
+      if (
+        !original ||
+        original.record !== ref.record ||
+        original.revision !== ref.revision ||
+        !sameClaimText(original.text, ref.text)
+      )
+        return undefined;
+      return combinedUnits.byOriginalId.get(original.id);
+    };
+    const relationLabels = new Map<
+      string,
+      | 'equivalent'
+      | 'contradiction'
+      | 'different-subject'
+      | 'historical'
+      | 'ambiguous'
+      | 'compatible'
+      | 'unrelated'
+    >();
+    for (const row of input.relations ?? []) {
+      const left = resolveRelation(row.left);
+      const right = resolveRelation(row.right);
+      if (!left || !right)
+        refuse(
+          'relation evidence must reference selected current claims verbatim',
+          'unsupported_proposal',
+        );
+      if (left.id === right.id)
+        refuse(
+          'relation evidence must connect distinct claims',
+          'unsupported_proposal',
+        );
+      let relation:
+        | 'equivalent'
+        | 'contradiction'
+        | 'different-subject'
+        | 'historical'
+        | 'ambiguous'
+        | 'compatible'
+        | 'unrelated';
+      switch (row.relation) {
+        case 'equivalent':
+        case 'contradiction':
+        case 'different-subject':
+        case 'historical':
+        case 'ambiguous':
+        case 'compatible':
+        case 'unrelated':
+          relation = row.relation;
+          break;
+        default:
+          refuse('invalid claim relation label', 'unsupported_proposal');
+      }
+      const pair =
+        left.id < right.id
+          ? `${left.id}:${right.id}`
+          : `${right.id}:${left.id}`;
+      if (relationLabels.has(pair))
+        refuse(
+          'duplicate or conflicting relation labels',
+          'unsupported_proposal',
+        );
+      relationLabels.set(pair, relation);
+    }
     for (let i = 0; i < combined.length; i++) {
       for (let j = i + 1; j < combined.length; j++) {
         if (sameClaimText(combined[i].text, combined[j].text)) continue;
-        const relation = claimRelation(combined[i].text, combined[j].text);
+        const pair =
+          combined[i].id < combined[j].id
+            ? `${combined[i].id}:${combined[j].id}`
+            : `${combined[j].id}:${combined[i].id}`;
+        const relation = relationLabels.get(pair);
+        if (!relation)
+          refuse(
+            'consolidation requires relation evidence for every distinct claim pair',
+            'unsupported_proposal',
+          );
         if (relation === 'different-subject')
           refuse(
             'cannot consolidate claims about different subjects',

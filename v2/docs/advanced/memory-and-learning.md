@@ -184,9 +184,14 @@ reflection and journal settings and pending batches remain read-only for rollbac
   writes nothing, superseded earlier proposals are omitted, and the host copies
   the exact original sentence locally with provenance and claim deduplication.
 - **Topic merges** cover 2–12 notes connected by supplied pairs. Sleep rejects
-  overlapping proposals before writing. The host composes or validates each
-  retained claim verbatim, refuses paraphrases, keeps originals on ambiguity, and
-  routes contradictions to review instead of overwriting.
+  overlapping proposals before writing. The model cites current claim IDs, note
+  labels and exact claim text and labels every unordered pair of distinct claims
+  (`compatible`, `equivalent`, `historical`, `unrelated`, `contradiction`,
+  `ambiguous` or `different-subject`). Missing, duplicate, conflicting, foreign
+  or stale relation evidence refuses the merge; different subjects refuse and
+  contradiction or ambiguity routes to the existing review queue once. Compatible
+  claims keep every source claim and its evidence verbatim, and reverse pair order
+  canonicalizes to the same replay key.
 - **Reflection and profile**: at most one concrete lesson tied to a correction or
   failure, plus at most one `USER.md` or `IDENTITY.md` promotion request following
   existing caps, provenance, disclosure, reject, forget and restore rules.
