@@ -360,6 +360,31 @@ async function* submissionEntries(
   } while (cursor);
 }
 
+export type TaskLinkOperation = 'complete' | 'cancel';
+export type TaskLinkPayload = {
+  title: string;
+  body: string;
+  kind: 'at' | 'every' | 'calendar';
+  at?: string;
+  event_at?: string;
+  remind_before?: number;
+  seconds?: number;
+  local_time?: string;
+  days?: string[];
+  exactBody?: boolean;
+  ordinaryMessage: boolean;
+  source?: string;
+  operation: string;
+  destination: string;
+};
+export type TaskLinkProposal = {
+  identity: string;
+  taskId: string;
+  operation: TaskLinkOperation;
+  payload: TaskLinkPayload;
+};
+export type TaskLinkConfirmation = { command: string; preview: string };
+
 export async function openRuntime(
   store: MemoryStore,
   selected?: ModelRef,
@@ -373,6 +398,7 @@ export async function openRuntime(
     signal?: AbortSignal;
     warn?(message: string): void;
     sendFile?(file: MarkdownFile, authorize: () => void): Promise<Delivery>;
+    proposeTaskLink?(proposal: TaskLinkProposal): TaskLinkConfirmation;
   },
 ) {
   const debug = debugEnabled();
@@ -2718,7 +2744,7 @@ export async function openRuntime(
             description:
               name === 'schedule_action'
                 ? 'Schedule explicitly requested work, such as checking open tasks every hour. The assistant runs a bounded read-only workspace check at each due time and reports to this same conversation. Put the instruction to execute in body, never the current results or a prefabricated report. Use reminder_create for a saved message. Recurring actions require at least 300 seconds. Set kind to the JSON string "at" with at a UTC timestamp ending in Z, or "every" with seconds an integer interval. Do not embed extra quote characters in enum values or timestamps; do not supply both schedules. After schema feedback, fix the invalid field before retrying.'
-                : 'Send body. For an ordinary reminder, omit exactBody. Put only the activity in title and body; keep delivery date and time in the schedule only. Preserve event details. Set exactBody only to copy one fenced text block or one quoted span. Resolve today and tomorrow using the supplied local date and profile timezone. Schedule a clear request immediately. Use at (ISO time in the profile timezone or UTC ending in Z), every (integer seconds), or calendar (local_time, optional days). To remind before an event, use kind at with event_at and remind_before (whole minutes), omitting at. event_at uses the same timestamp format as at. Convert explicit times in other timezones to UTC. Ask for the event time if unknown. For a reminder-only request create only this reminder. Set task_to_close only when the user explicitly includes the line Link task ID to this reminder and cancel the task with it. Replace ID with the actual task UUID. Use schedule_action for work. On schema errors, fix the invalid field before retrying.',
+                : 'Send body. For an ordinary reminder, omit exactBody. Put only the activity in title and body; keep delivery date and time in the schedule only. Preserve event details. Set exactBody only to copy one fenced text block or one quoted span. Resolve today and tomorrow using the supplied local date and profile timezone. Schedule a clear request immediately. Use at (ISO time in the profile timezone or UTC ending in Z), every (integer seconds), or calendar (local_time, optional days). To remind before an event, use kind at with event_at and remind_before (whole minutes), omitting at. event_at uses the same timestamp format as at. Convert explicit times in other timezones to UTC. Ask for the event time if unknown. For a reminder-only request create only this reminder. Set task_to_close to an unfinished task UUID to cancel it with the reminder; a host preview needs /confirm in this chat within five minutes. Use schedule_action for work. On schema errors, fix the invalid field before retrying.',
             parameters: obj({
               title: str(),
               body: str(),
@@ -2732,7 +2758,7 @@ export async function openRuntime(
                           task_to_complete: opt(
                             str({
                               description:
-                                'Existing task ID explicitly linked to this one-off reminder for completion on confirmed delivery. Copy the approved link sentence in the current request.',
+                                'Unfinished task UUID to complete on confirmed delivery; the host preview requires /confirm in this chat within five minutes.',
                             }),
                           ),
                         }
@@ -2786,53 +2812,95 @@ export async function openRuntime(
                     'task_to_complete' in args
                       ? args.task_to_complete
                       : undefined;
-                  if (
-                    taskToComplete !== undefined &&
-                    (typeof taskToComplete !== 'string' ||
-                      !uuid.test(taskToComplete) ||
-                      !permitted(store.ws, 'memory:write') ||
-                      (channel?.surface !== 'telegram' &&
-                        channel?.surface !== 'nostr') ||
-                      !directUserText(await admittedText(api.conversationId))
-                        .split(/\r?\n/u)
-                        .some(
-                          (line) =>
-                            line.trim() ===
-                            `Link task ${taskToComplete} to this reminder and complete it when delivered.`,
-                        ))
-                  )
+                  const taskToClose =
+                    'task_to_close' in args ? args.task_to_close : undefined;
+                  if (taskToComplete !== undefined && taskToClose !== undefined)
                     refuse(
-                      'Ask for explicit confirmation using this sentence: Link task ID to this reminder and complete it when delivered. Replace ID with the actual task UUID.',
-                      'not_approved',
+                      'supply only one task link per reminder',
+                      'bad_argument',
                     );
-                  const taskToClose = args.task_to_close;
-                  if (
-                    taskToClose !== undefined &&
-                    (typeof taskToClose !== 'string' ||
-                      !uuid.test(taskToClose) ||
-                      !permitted(store.ws, 'memory:write') ||
-                      !directUserText(await admittedText(api.conversationId))
-                        .split(/\r?\n/u)
-                        .some(
-                          (line) =>
-                            line.trim() ===
-                            `Link task ${taskToClose} to this reminder and cancel the task with it.`,
-                        ))
-                  )
-                    refuse(
-                      'linking and cancelling a task requires explicit approval for that task ID',
-                      'not_approved',
-                    );
+                  const linkedTask = taskToComplete ?? taskToClose;
+                  const sourceReferenceForTurn = await sourceReference(
+                    api.conversationId,
+                    true,
+                  );
+                  if (linkedTask !== undefined) {
+                    const operation: TaskLinkOperation =
+                      taskToComplete !== undefined ? 'complete' : 'cancel';
+                    if (
+                      typeof linkedTask !== 'string' ||
+                      !uuid.test(linkedTask) ||
+                      !permitted(store.ws, 'memory:write')
+                    )
+                      refuse(
+                        'task link requires a valid task UUID and memory write permission',
+                        'not_approved',
+                      );
+                    if (!channel?.proposeTaskLink)
+                      refuse(
+                        'task link confirmation requires an active chat conversation',
+                        'not_approved',
+                      );
+                    if (
+                      operation === 'complete' &&
+                      channel.surface !== 'telegram' &&
+                      channel.surface !== 'nostr'
+                    )
+                      refuse(
+                        'task completion links are available only in Telegram or Nostr chats',
+                        'not_approved',
+                      );
+                    const payload: TaskLinkPayload = {
+                      title: args.title,
+                      body,
+                      kind: args.kind,
+                      ...(args.at !== undefined ? { at: args.at } : {}),
+                      ...(args.seconds !== undefined
+                        ? { seconds: args.seconds }
+                        : {}),
+                      ...(args.local_time !== undefined
+                        ? { local_time: args.local_time }
+                        : {}),
+                      ...(args.days !== undefined ? { days: args.days } : {}),
+                      ...(typeof args.event_at === 'string'
+                        ? { event_at: args.event_at }
+                        : {}),
+                      ...(typeof args.remind_before === 'number'
+                        ? { remind_before: args.remind_before }
+                        : {}),
+                      ...(name === 'reminder_create' && args.exactBody
+                        ? { exactBody: true }
+                        : {}),
+                      ordinaryMessage:
+                        name === 'reminder_create' && !args.exactBody,
+                      ...(sourceReferenceForTurn
+                        ? { source: sourceReferenceForTurn }
+                        : {}),
+                      operation: `pi:${scopeOf(store.ws)}${api.conversationId}:${api.taskId}`,
+                      destination: channel.destination,
+                    };
+                    const proposed = channel.proposeTaskLink({
+                      identity: store.ws.identity,
+                      taskId: linkedTask,
+                      operation,
+                      payload,
+                    });
+                    channel.warn?.(proposed.preview);
+                    return {
+                      status: 'pending_confirmation',
+                      task_id: linkedTask,
+                      operation,
+                      confirm: proposed.command,
+                      preview: proposed.preview,
+                      expires_in: 300,
+                    };
+                  }
                   return new Reminders(store.ws, clock).create({
                     ...args,
                     body,
-                    taskToClose,
                     ordinaryMessage:
                       name === 'reminder_create' && !args.exactBody,
-                    ...(typeof taskToComplete === 'string'
-                      ? { taskToComplete }
-                      : {}),
-                    source: await sourceReference(api.conversationId, true),
+                    source: sourceReferenceForTurn,
                     operation: `pi:${scopeOf(store.ws)}${api.conversationId}:${api.taskId}`,
                     destination: channel?.destination,
                     ...(name === 'schedule_action'

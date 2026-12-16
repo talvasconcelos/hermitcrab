@@ -225,8 +225,8 @@ These are typed in the bound Telegram or Nostr private chat. Reply quoting and f
 | `/review [N]` | Preview pending memory suggestion N (1–100) and its exact decision commands. |
 | `/review N 1\|2\|3` | Replace, keep both or dismiss the previewed suggestion; N must match the preview. |
 | `/forget PHRASE` | Review a single matching fact and print a `/confirm` command valid for five minutes. |
-| `/confirm CODE` | Execute the reviewed forget action. An edited fact needs a fresh review. |
-| `/cancel` | Cancel a pending memory action. |
+| `/confirm CODE` | Execute the reviewed forget action or a pending task-link proposal. The token is single-use and bound to this chat for five minutes. An edited fact or changed task needs a fresh preview. |
+| `/cancel` | Cancel a pending memory action, review preview or task-link proposal. |
 | `/undo` | Restore a fact forgotten earlier in this chat within five minutes. |
 | `/new` | Start a fresh conversation and keep history. |
 | `/model [NAME]` | List named models or move this chat to a fresh conversation on another model. Selection requires the owner identity. |

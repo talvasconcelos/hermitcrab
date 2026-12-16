@@ -260,14 +260,9 @@ Also open the record file in the identity folder, or in [Obsidian](obsidian.md),
 
 ## Reminders linked to tasks
 
-A one-time reminder can complete a task when a confirmed delivery arrives in a Telegram or Nostr chat, or cancel a task when you cancel the reminder in any conversation, if you explicitly approve the link. Ask in those exact terms in the conversation where you create the reminder:
+A one-time reminder can complete a task when a confirmed delivery arrives in a Telegram or Nostr chat, or cancel a task when you cancel the reminder in any chat conversation. Ask the assistant in the conversation where you create the reminder. The host previews the task, reminder, destination, schedule and exact effect, then requires a single-use `/confirm <opaque-id>` command in that chat within five minutes; `/cancel` discards the proposal and nothing changes before confirmation.
 
-```text
-Link task 7c38e22b-f335-45fd-835c-b6a6f2499838 to this reminder and complete it when delivered.
-Link task 7c38e22b-f335-45fd-835c-b6a6f2499838 to this reminder and cancel the task with it.
-```
-
-Completion is applied only after a confirmed delivery, cancellation only when the reminder is cancelled, and in both cases the task must still match the state you approved. There is no CLI equivalent for creating the link. See [Reminders](reminders.md).
+Completion is applied only after a confirmed delivery, cancellation only when the reminder is cancelled, and in both cases the task must still match the revision you approved. There is no CLI equivalent for creating the link. See [Reminders](reminders.md).
 
 ## Related
 

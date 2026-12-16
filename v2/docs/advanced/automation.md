@@ -25,8 +25,8 @@ Scheduled work can only be created in a conversation with a delivery route. The 
 | --- | --- | --- | --- |
 | Stored reminder | Yes | Yes | Yes, with `hc reminder add`; it has no delivery route |
 | Scheduled model action | Yes | Yes | Never: it cannot be created from the CLI |
-| Completing a task when a reminder is delivered | No: the option is not offered | Yes | No |
-| Cancelling a task with its reminder | Yes, with the exact approved sentence | Yes | No |
+| Completing a task when a reminder is delivered | No: the option is not offered | Yes, after host preview and `/confirm` | No |
+| Cancelling a task with its reminder | Yes, after host preview and `/confirm` | Yes, after host preview and `/confirm` | No |
 
 Asking the assistant is the normal way to create any schedule. The CLI forms below create stored reminders only.
 
@@ -41,7 +41,7 @@ Ask in the conversation where you want the result. The assistant uses `reminder_
 Wording matters in two cases:
 
 - **Exact text.** If you need the reminder to say something precise, include it as a single fenced `text` block and ask to use it verbatim. HermitCrab then copies that block rather than paraphrasing.
-- **Linked tasks.** Closing or cancelling a task as part of a reminder requires an explicit sentence containing the real task ID, for example `Link task <UUID> to this reminder and cancel the task with it.` The tool refuses the action without that exact approval sentence.
+- **Linked tasks.** Linking a task to a reminder requires confirmation in the same chat. The host previews the task, reminder, destination, schedule and exact effect with a single-use `/confirm <opaque-id>` token valid for five minutes. Nothing is created or linked before you send that command; `/cancel` discards the proposal. The task must still match the approved revision when you confirm.
 
 ### From the command line
 

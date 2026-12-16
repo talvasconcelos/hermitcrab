@@ -395,6 +395,19 @@ function readFields(meta: Record<string, unknown>): Fields | undefined {
 const render = (meta: Record<string, unknown>, body: string) =>
   `---\n${stringify(meta).trimEnd()}\n---\n${body}`;
 
+export type ReminderInput = ScheduleInput & {
+  title: string;
+  body: string;
+  source?: string;
+  operation?: string;
+  destination?: string;
+  actionModel?: ModelRef;
+  delegated?: true;
+  personId?: string;
+  taskToClose?: string;
+  taskToComplete?: string;
+  ordinaryMessage?: boolean;
+};
 export class Reminders {
   constructor(
     readonly ws: Workspace,
@@ -460,21 +473,7 @@ export class Reminders {
       });
   }
 
-  create(
-    input: ScheduleInput & {
-      title: string;
-      body: string;
-      source?: string;
-      operation?: string;
-      destination?: string;
-      actionModel?: ModelRef;
-      delegated?: true;
-      personId?: string;
-      taskToClose?: string;
-      taskToComplete?: string;
-      ordinaryMessage?: boolean;
-    },
-  ) {
+  private prepare(input: ReminderInput) {
     const title = input.title.trim();
     if (!title || title.length > 200 || /[\u0000\r\n]/u.test(title))
       refuse('invalid reminder title');
@@ -546,9 +545,11 @@ export class Reminders {
     if (matching.length > 1) refuse('ambiguous reminder source');
     if (matching.length)
       return {
-        status: 'unchanged',
-        id: matching[0].record.id,
-        ...matching[0].fields,
+        existing: {
+          status: 'unchanged' as const,
+          id: matching[0].record.id,
+          ...matching[0].fields,
+        },
       };
     const now = this.clock();
     const schedule = input.delegated
@@ -617,6 +618,60 @@ export class Reminders {
       ...(input.delegated ? { delegated: true } : {}),
       ...(input.personId ? { person_id: input.personId } : {}),
     };
+    return {
+      existing: undefined,
+      title,
+      body: input.body,
+      fields,
+      taskOnDelivery,
+      taskToClose: input.taskToClose,
+    };
+  }
+  preview(input: ReminderInput): {
+    existing: boolean;
+    title: string;
+    body: string;
+    destination: string | undefined;
+    schedule: Schedule;
+    tz: string;
+    next_due_at: string | null;
+    taskToClose: string | undefined;
+    taskToComplete: string | undefined;
+  } {
+    const prepared = this.prepare(input);
+    if (prepared.existing) {
+      const tz =
+        prepared.existing.tz ?? timezone(this.ws.authorize().timezone ?? 'UTC');
+      const schedule =
+        prepared.existing.schedule ?? scheduleOf(input, tz, this.clock());
+      return {
+        existing: true,
+        title: input.title.trim(),
+        body: input.body,
+        destination: input.destination,
+        schedule,
+        tz,
+        next_due_at: prepared.existing.next_due_at ?? due(schedule, 0, tz),
+        taskToClose: input.taskToClose,
+        taskToComplete: input.taskToComplete,
+      };
+    }
+    return {
+      existing: false,
+      title: prepared.title,
+      body: prepared.body,
+      destination: input.destination,
+      schedule: prepared.fields.schedule,
+      tz: prepared.fields.tz,
+      next_due_at: prepared.fields.next_due_at,
+      taskToClose: prepared.taskToClose,
+      taskToComplete: prepared.taskOnDelivery?.id,
+    };
+  }
+  create(input: ReminderInput) {
+    const prepared = this.prepare(input);
+    if (prepared.existing) return prepared.existing;
+    const { title, body, fields, taskOnDelivery, taskToClose } = prepared;
     const id = randomUUID();
     publish(
       allocate(folder(this.root(), true), title),
@@ -628,11 +683,11 @@ export class Reminders {
           ...(input.source ? { provenance: [{ source: input.source }] } : {}),
           ...(input.operation ? { creation_operation: input.operation } : {}),
           ...(input.destination ? { delivery_route: input.destination } : {}),
-          ...(input.taskToClose ? { task_to_close: input.taskToClose } : {}),
+          ...(taskToClose ? { task_to_close: taskToClose } : {}),
           ...(taskOnDelivery ? { task_on_delivery: taskOnDelivery } : {}),
           ...fields,
         },
-        input.body,
+        body,
       ),
       true,
     );
