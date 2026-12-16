@@ -54,6 +54,22 @@ export async function ensureGateway(ws: Workspace) {
 }
 
 type Event = Record<string, unknown>;
+export class LocalRequestError extends Error {
+  readonly status?: string;
+  readonly reason?: string;
+
+  constructor(
+    message: string,
+    details: { status?: unknown; reason?: unknown } = {},
+  ) {
+    super(message);
+    this.name = 'LocalRequestError';
+    this.status =
+      typeof details.status === 'string' ? details.status : undefined;
+    this.reason =
+      typeof details.reason === 'string' ? details.reason : undefined;
+  }
+}
 interface Pending {
   done: (value: Event) => boolean;
   pass?: (value: Event) => void;
@@ -216,7 +232,12 @@ export async function connectLocal(
           }
           if (typeof event.type === 'string' && event.type === 'error') {
             clearTimeout(timer);
-            reject(new Error(String(event.message ?? 'local request failed')));
+            reject(
+              new LocalRequestError(
+                String(event.message ?? 'local request failed'),
+                { status: event.status, reason: event.reason },
+              ),
+            );
             return true;
           }
           return false;

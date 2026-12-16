@@ -1966,6 +1966,8 @@ export async function runGateway(
             type: 'error',
             message: unansweredText(result),
             submission: result.submission,
+            status: result.status,
+            reason: result.reason,
           });
           return;
         }
@@ -2171,6 +2173,8 @@ export async function runGateway(
           type: 'error',
           message: unansweredText(result),
           submission: result.submission,
+          status: result.status,
+          reason: result.reason,
         });
         return;
       }

@@ -1609,7 +1609,13 @@ test(
     assert.deepEqual(transportAborts, []); // Other connections cannot stop the running socket's turn.
     client.cancel();
     client.cancel();
-    await assert.rejects(limit(first), /Turn unanswered \(aborted\)/);
+    const aborted = await limit(first).then(
+      () => assert.fail('expected the cancelled turn to reject'),
+      (error) => error,
+    );
+    assert.match(aborted.message, /Turn unanswered \(aborted\)/);
+    assert.equal(aborted.status, 'unanswered');
+    assert.equal(aborted.reason, 'aborted');
     assert.equal(progress[0], 'working');
     assert.equal(progress.at(-1), 'stopped');
     const notSent = await limit(queued);
@@ -1783,6 +1789,7 @@ test('a model failure has a private bounded submission report after gateway rest
   const correlation = '16161616-1616-4616-8616-161616161616';
   let submission;
   let seen;
+  let failure;
   try {
     await client.turn(
       correlation,
@@ -1794,6 +1801,7 @@ test('a model failure has a private bounded submission report after gateway rest
     );
     assert.fail('expected a model failure');
   } catch (error) {
+    failure = error;
     seen = error.message;
   } finally {
     client.close();
@@ -1802,6 +1810,8 @@ test('a model failure has a private bounded submission report after gateway rest
     seen,
     `Turn unanswered (model_error). For a private report, run: hc session failure ${submission}`,
   );
+  assert.equal(failure.status, 'unanswered');
+  assert.equal(failure.reason, 'model_error');
   assert.ok(submission);
   assert.equal(requests, 1);
   const inspect = (ref = submission, identity = 'alpha') =>

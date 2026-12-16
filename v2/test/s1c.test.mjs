@@ -15,7 +15,7 @@ import { FileCredentialStore } from '../dist/auth.js';
 import { MemoryStore } from '../dist/memory/store.js';
 import { openRuntime } from '../dist/pi/runtime.js';
 import { scriptedRef } from '../dist/pi/scripted.js';
-import { Workspace } from '../dist/workspace.js';
+import { Refusal, Workspace } from '../dist/workspace.js';
 import { sse } from './helpers.mjs';
 
 const clock = () => Date.parse('2026-12-15T20:00:00Z');
@@ -375,4 +375,166 @@ test('S1c keeps instruction and suppression denials intact', async (t) => {
   assert.equal(denied.status, 'unchanged');
   assert.equal(calls, 0);
   assert.equal(suppressed.list('facts').length, 0);
+});
+
+test('S1c tags Sleep store refusals and maps outcomes by code, not message text', async (t) => {
+  const ws = await fixture(t);
+  const store = new MemoryStore(ws);
+  const saved = await store.create({
+    category: 'facts',
+    title: 'Oolong breakfast',
+    body: 'I prefer oolong at breakfast every morning.',
+    source: 'owner:test',
+  });
+  await store.forget(saved.id);
+  await assert.rejects(
+    store.create({
+      category: 'facts',
+      title: 'Oolong breakfast again',
+      body: 'I prefer oolong at breakfast every morning.',
+      source: 'owner:test-2',
+    }),
+    (error) =>
+      error instanceof Refusal &&
+      error.code === 'suppressed' &&
+      /forgotten/u.test(error.message),
+  );
+
+  const revisionWs = await fixture(t);
+  const revisionStore = new MemoryStore(revisionWs);
+  const first = await revisionStore.create({
+    category: 'facts',
+    title: 'Tea morning',
+    body: 'I prefer green tea in the morning.',
+    source: 'owner:test',
+  });
+  const second = await revisionStore.create({
+    category: 'facts',
+    title: 'Tea evening',
+    body: 'I prefer green tea in the evening.',
+    source: 'owner:test',
+  });
+  const stale = revisionStore.show(first.id);
+  const corrected = await revisionStore.correct(
+    first.id,
+    stale.revision,
+    'I prefer green tea at noon.',
+  );
+  assert.equal(corrected.status, 'corrected');
+  await assert.rejects(
+    revisionStore.consolidate({
+      participants: [
+        { id: first.id, revision: stale.revision },
+        { id: second.id, revision: revisionStore.show(second.id).revision },
+      ],
+    }),
+    (error) =>
+      error instanceof Refusal &&
+      error.code === 'stale_revision' &&
+      error.message === 'stale revision',
+  );
+  const currentFirst = revisionStore.show(first.id);
+  const currentSecond = revisionStore.show(second.id);
+  await assert.rejects(
+    revisionStore.consolidate({
+      participants: [
+        { id: currentFirst.id, revision: currentFirst.revision },
+        { id: currentSecond.id, revision: currentSecond.revision },
+      ],
+      claims: [
+        {
+          record: currentFirst.id,
+          revision: currentFirst.revision,
+          text: 'Not a source claim.',
+        },
+      ],
+    }),
+    (error) =>
+      error instanceof Refusal &&
+      error.code === 'unsupported_proposal' &&
+      /verbatim/u.test(error.message),
+  );
+
+  let answer = '';
+  t.mock.method(globalThis, 'fetch', async () =>
+    sse(answer, 'stop', model.modelId),
+  );
+  const cases = [
+    [
+      'authorization',
+      'opaque message',
+      { status: 'rejected', reason: 'authorization' },
+    ],
+    [
+      'suppressed',
+      'opaque message',
+      { status: 'rejected', reason: 'suppressed' },
+    ],
+    [
+      'stale_revision',
+      'opaque message',
+      { status: 'rejected', reason: 'stale_revision' },
+    ],
+    [
+      'unsupported_proposal',
+      'opaque message',
+      { status: 'rejected', reason: 'unsupported_proposal' },
+    ],
+    [
+      'capture_ineligible',
+      'opaque message',
+      { status: 'rejected', reason: 'capture_ineligible' },
+    ],
+    [
+      'refused',
+      'consent authorized suppression forgotten stale revision verbatim automatic capture refused',
+      { status: 'unresolved', reason: 'store_refused' },
+    ],
+  ];
+  for (const [index, [code, message, expected]] of cases.entries()) {
+    const caseWs = await fixture(t);
+    const caseStore = new MemoryStore(caseWs);
+    await seedTurn(
+      caseStore,
+      'I prefer oolong at breakfast every morning.',
+      `typed-${index}`,
+    );
+    caseStore.create = async () => {
+      throw new Refusal(message, code);
+    };
+    answer = JSON.stringify({
+      facts: [{ turn: 1, sentence: 1, profile: null }],
+      merges: [],
+      lesson: null,
+      journal: null,
+    });
+    const result = await runSleep(caseStore, clock, () => model);
+    assert.equal(result.outcomes['fact:0'].status, expected.status, code);
+    assert.equal(result.outcomes['fact:0'].reason, expected.reason, code);
+    assert.equal(
+      result.outcomes['fact:0'].started,
+      expected.reason === 'store_refused' ? true : undefined,
+      code,
+    );
+  }
+  const failedWs = await fixture(t);
+  const failedStore = new MemoryStore(failedWs);
+  await seedTurn(
+    failedStore,
+    'I prefer oolong at breakfast every morning.',
+    'typed-error',
+  );
+  failedStore.create = async () => {
+    throw new Error('suppressed stale revision verbatim');
+  };
+  answer = JSON.stringify({
+    facts: [{ turn: 1, sentence: 1, profile: null }],
+    merges: [],
+    lesson: null,
+    journal: null,
+  });
+  const failed = await runSleep(failedStore, clock, () => model);
+  assert.equal(failed.outcomes['fact:0'].status, 'unresolved');
+  assert.equal(failed.outcomes['fact:0'].reason, 'store_failure');
+  assert.equal(failed.outcomes['fact:0'].started, true);
 });

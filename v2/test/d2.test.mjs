@@ -103,16 +103,44 @@ test(
   'D2 bounds endpoint waits and classifies connectivity, auth, rate limit and timeout without secrets',
   { timeout: 10_000 },
   async (t) => {
+    const cyclic = new Error('401 Unauthorized');
+    cyclic.cause = cyclic;
+    const nestedCause = new Error('opaque outer');
+    const innerCause = Object.assign(new Error('opaque inner'), {
+      code: 'ECONNRESET',
+    });
+    nestedCause.cause = innerCause;
+    innerCause.cause = nestedCause;
     for (const [error, kind] of [
-      [new Error('fetch failed'), 'connectivity'],
-      [new TypeError('connect ECONNREFUSED 127.0.0.1:9'), 'connectivity'],
-      [new Error('401 Unauthorized'), 'auth'],
-      [new Error('429 Too Many Requests'), 'rate_limit'],
       [
-        Object.assign(new Error('model request timed out'), {
+        Object.assign(new Error('opaque'), { code: 'ECONNREFUSED' }),
+        'connectivity',
+      ],
+      [nestedCause, 'connectivity'],
+      [Object.assign(new Error('different prose'), { status: 401 }), 'auth'],
+      [Object.assign(new Error('another wording'), { status: 403 }), 'auth'],
+      [Object.assign(new Error('same wording'), { status: 429 }), 'rate_limit'],
+      [Object.assign(new Error('opaque'), { code: 'ETIMEDOUT' }), 'timeout'],
+      [
+        Object.assign(new Error('opaque'), {
           name: 'TimeoutError',
         }),
         'timeout',
+      ],
+      [
+        Object.assign(new Error('same message'), { code: 'ECONNREFUSED' }),
+        'connectivity',
+      ],
+      [Object.assign(new Error('same message'), { code: 'EOTHER' }), 'unknown'],
+      [new Error('401 Unauthorized'), 'unknown'],
+      ['401 Unauthorized', 'unknown'],
+      [{ message: '429 Too Many Requests' }, 'unknown'],
+      [new Error('429 Too Many Requests'), 'unknown'],
+      [new Error('fetch failed'), 'unknown'],
+      [cyclic, 'unknown'],
+      [
+        Object.assign(new Error(`401 Unauthorized ${secret}`), { status: 401 }),
+        'auth',
       ],
     ]) {
       const failure = classifyProviderFailure(error);

@@ -3602,6 +3602,53 @@ test('suppressed reminder cannot settle a linked task or send on replay', async 
   );
 });
 
+test('a delivered reminder with a missing linked task records missing settlement and still completes', async (t) => {
+  const { ws } = workspace(t);
+  const store = new MemoryStore(ws);
+  let at = Date.UTC(2026, 11, 12);
+  const clock = () => at;
+  const reminders = new Reminders(ws, clock);
+  const task = await store.create({
+    category: 'tasks',
+    title: 'Linked missing task',
+    body: 'Call the linked number.',
+    source: 'owner:fixture',
+  });
+  const reminder = reminders.create({
+    kind: 'at',
+    at: new Date(at + 5000).toISOString(),
+    title: 'Check missing link',
+    body: 'Serve the linked activity.',
+    destination: sha(`${ws.binding.workspace}:alpha:telegram:900:123:123`),
+    taskToComplete: task.id,
+  });
+  await store.forget(task.id);
+  at += 6000;
+  const sent = await host(ws, [], {
+    clock,
+    ready: async () => {
+      for (let i = 0; i < 100 && reminderReceipts(ws).length < 1; i++)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+    },
+  });
+  assert.deepEqual(sent, [
+    ['123', 'Reminder: Check missing link\nServe the linked activity.'],
+  ]);
+  assert.equal(
+    reminderReceipts(ws).find((row) => row.id === reminder.id).status,
+    'delivered',
+  );
+  const settlement = readFileSync(
+    join(ws.system, 'audit', 'audit.jsonl'),
+    'utf8',
+  )
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line))
+    .find((row) => row.event === 'reminder.task_settlement');
+  assert.equal(settlement?.status, 'missing');
+});
+
 test('welcome follows receipt through failure, uncertainty and duplicate events', async (t) => {
   for (const status of ['failed', 'uncertain']) {
     const { ws } = workspace(t);

@@ -668,7 +668,7 @@ export class Reminders {
       try {
         task = store.show(linked);
       } catch (error) {
-        if (!(error instanceof Refusal) || error.message !== 'fact not found')
+        if (!(error instanceof Refusal) || error.code !== 'fact_not_found')
           throw error;
       }
       if (
@@ -1082,7 +1082,7 @@ export async function tickReminders(
                 } catch (error) {
                   if (
                     !(error instanceof Refusal) ||
-                    error.message !== 'fact not found'
+                    error.code !== 'fact_not_found'
                   )
                     throw error;
                   closed = 'missing';

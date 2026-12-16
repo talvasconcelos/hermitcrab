@@ -320,7 +320,7 @@ export async function sessionView(
       ctx,
     );
     let model: string | undefined;
-    let errorText = '';
+    const errorDiagnostics: unknown[] = [];
     for (const entry of page.items) {
       if (
         ((UserEntry.is(entry) || QuotedChannelEntry.is(entry)) &&
@@ -337,11 +337,11 @@ export async function sessionView(
         const label = `${message.provider}/${message.model}`;
         if (label.length <= 256 && /^[a-zA-Z0-9._:/-]+$/.test(label))
           model = label;
-        if (typeof message.errorMessage === 'string')
-          errorText += ` ${message.errorMessage}`;
+        if (Array.isArray(message.diagnostics))
+          errorDiagnostics.push(...message.diagnostics);
       }
     }
-    const failure = classifyProviderFailure(errorText.trim());
+    const failure = classifyProviderFailure(errorDiagnostics);
     ws.authorize();
     return {
       submission: scopeOf(ws) + submission.id,

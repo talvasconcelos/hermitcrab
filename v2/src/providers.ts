@@ -99,56 +99,250 @@ export function isSupportedHostedModel(modelId: string) {
 export type ProviderFailureKind =
   'connectivity' | 'auth' | 'rate_limit' | 'timeout' | 'unknown';
 
+type StructuredProviderCause = {
+  name?: string;
+  code?: string | number;
+  status?: number;
+};
+
+const providerFailureDiagnosticType = 'hermitcrab.provider_failure';
+const providerFailureMaxDepth = 4;
+const providerFailureMaxCauses = 16;
+const failureTimeout = 1;
+const failureConnectivity = 2;
+const failureRateLimit = 4;
+const failureAuth = 8;
+
+function failureNameFlags(value: string) {
+  switch (value) {
+    case 'TimeoutError':
+      return failureTimeout;
+    default:
+      return 0;
+  }
+}
+
+function failureCodeFlags(value: string) {
+  switch (value) {
+    case 'ETIMEDOUT':
+    case 'UND_ERR_CONNECT_TIMEOUT':
+      return failureTimeout;
+    case 'ECONNREFUSED':
+    case 'ENOTFOUND':
+    case 'ECONNRESET':
+    case 'EHOSTUNREACH':
+    case 'EAI_AGAIN':
+    case 'ENETUNREACH':
+      return failureConnectivity;
+    case '429':
+    case 'rate_limit':
+    case 'rate_limit_exceeded':
+    case 'too_many_requests':
+      return failureRateLimit;
+    case '401':
+    case '403':
+    case 'invalid_api_key':
+    case 'authentication_error':
+    case 'unauthorized':
+    case 'forbidden':
+    case 'credentials':
+      return failureAuth;
+    default:
+      return 0;
+  }
+}
+
+function failureStatusFlags(value: number) {
+  switch (value) {
+    case 401:
+    case 403:
+      return failureAuth;
+    case 429:
+      return failureRateLimit;
+    default:
+      return 0;
+  }
+}
+
+function structuredProviderCauses(error: unknown): StructuredProviderCause[] {
+  const causes: StructuredProviderCause[] = [];
+  const seen = new Set<object>();
+  const walk = (value: unknown, depth: number) => {
+    if (
+      depth >= providerFailureMaxDepth ||
+      causes.length >= providerFailureMaxCauses ||
+      value === null ||
+      typeof value !== 'object' ||
+      seen.has(value)
+    )
+      return;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      for (const item of value) walk(item, depth + 1);
+      return;
+    }
+    const record = value as Record<string, unknown>;
+    const cause: StructuredProviderCause = {};
+    if (typeof record.name === 'string') cause.name = record.name;
+    if (typeof record.code === 'string' || typeof record.code === 'number')
+      cause.code = record.code;
+    if (typeof record.status === 'number') cause.status = record.status;
+    if (
+      cause.name !== undefined ||
+      cause.code !== undefined ||
+      cause.status !== undefined
+    )
+      causes.push(cause);
+    if ('cause' in record) walk(record.cause, depth + 1);
+    if (record.error && typeof record.error === 'object')
+      walk(record.error, depth + 1);
+    if (
+      record.details &&
+      typeof record.details === 'object' &&
+      !Array.isArray(record.details)
+    ) {
+      const details = record.details as Record<string, unknown>;
+      if (Array.isArray(details.causes)) walk(details.causes, depth + 1);
+      if (typeof details.status === 'number')
+        causes.push({ status: details.status });
+      if (typeof details.errorCode === 'string')
+        causes.push({ code: details.errorCode });
+    }
+  };
+  walk(error, 0);
+  return causes;
+}
+
+function boundedProviderCauses(error: unknown): StructuredProviderCause[] {
+  const causes: StructuredProviderCause[] = [];
+  for (const cause of structuredProviderCauses(error)) {
+    const safe: StructuredProviderCause = {};
+    if (cause.name !== undefined && failureNameFlags(cause.name) !== 0)
+      safe.name = cause.name;
+    if (typeof cause.code === 'string') {
+      if (failureCodeFlags(cause.code) !== 0) safe.code = cause.code;
+    } else if (typeof cause.code === 'number') {
+      const value = String(cause.code);
+      if (failureCodeFlags(value) !== 0) safe.code = value;
+    }
+    if (
+      typeof cause.status === 'number' &&
+      Number.isSafeInteger(cause.status) &&
+      cause.status >= 100 &&
+      cause.status <= 599
+    )
+      safe.status = cause.status;
+    if (
+      safe.name !== undefined ||
+      safe.code !== undefined ||
+      safe.status !== undefined
+    )
+      causes.push(safe);
+  }
+  return causes;
+}
+
+type ProviderFailureCapture = {
+  begin(): void;
+  response(status: number): void;
+  error(value: unknown): void;
+  causes(): StructuredProviderCause[];
+};
+
+function providerFailureCapture(): ProviderFailureCapture {
+  let causes: StructuredProviderCause[] = [];
+  return {
+    begin() {
+      causes = [];
+    },
+    response(status) {
+      causes =
+        Number.isSafeInteger(status) && status >= 100 && status <= 599
+          ? [{ status }]
+          : [];
+    },
+    error(value) {
+      causes = boundedProviderCauses(value);
+    },
+    causes: () => causes.map((cause) => ({ ...cause })),
+  };
+}
+
+function capturingFetch(
+  fetchImpl: typeof globalThis.fetch,
+  capture: ProviderFailureCapture,
+): typeof globalThis.fetch {
+  return async (input, init) => {
+    capture.begin();
+    try {
+      const response = await fetchImpl(input, init);
+      capture.response(response.status);
+      return response;
+    } catch (error) {
+      capture.error(error);
+      throw error;
+    }
+  };
+}
+
+function withProviderFailureDiagnostic<T extends object>(
+  stream: T,
+  capture: ProviderFailureCapture,
+): T {
+  const target = stream as unknown as { push: (event: unknown) => void };
+  const push = target.push.bind(stream);
+  target.push = (event: unknown) => {
+    if (
+      event &&
+      typeof event === 'object' &&
+      'type' in event &&
+      event.type === 'error'
+    ) {
+      const failure = event as {
+        error?: { diagnostics?: unknown[] };
+      };
+      const causes = capture.causes();
+      if (causes.length && failure.error && typeof failure.error === 'object') {
+        const diagnostics = Array.isArray(failure.error.diagnostics)
+          ? failure.error.diagnostics
+          : [];
+        failure.error.diagnostics = [
+          ...diagnostics,
+          {
+            type: providerFailureDiagnosticType,
+            timestamp: Date.now(),
+            details: { version: 1, causes },
+          },
+        ];
+      }
+    }
+    push(event);
+  };
+  return stream;
+}
+
 export const providerRequestTimeoutMs = 90_000;
 
 export function classifyProviderFailure(error: unknown): {
   kind: ProviderFailureKind;
   message: string;
 } {
-  const parts: string[] = [];
-  let current: unknown = error;
-  for (let depth = 0; depth < 4 && current !== undefined; depth++) {
-    if (typeof current === 'string') {
-      parts.push(current);
-      break;
-    }
-    if (current instanceof Error) {
-      parts.push(current.name, current.message);
-      if ('code' in current && typeof current.code === 'string')
-        parts.push(current.code);
-      if ('status' in current && typeof current.status === 'number')
-        parts.push(String(current.status));
-      current = current.cause;
-      continue;
-    }
-    if (typeof current === 'object' && current !== null) {
-      if ('code' in current && typeof current.code === 'string')
-        parts.push(current.code);
-      if ('status' in current && typeof current.status === 'number')
-        parts.push(String(current.status));
-      current = 'cause' in current ? current.cause : undefined;
-      continue;
-    }
-    break;
+  let flags = 0;
+  for (const cause of structuredProviderCauses(error)) {
+    if (cause.name !== undefined) flags |= failureNameFlags(cause.name);
+    if (cause.code !== undefined) flags |= failureCodeFlags(String(cause.code));
+    if (cause.status !== undefined) flags |= failureStatusFlags(cause.status);
   }
-  const text = parts.join(' ');
-  const patterns: [ProviderFailureKind, RegExp][] = [
-    [
-      'timeout',
-      /\b(?:timeout|timed out|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|operation was aborted due to timeout)\b|\bTimeoutError\b/iu,
-    ],
-    [
-      'connectivity',
-      /\b(?:ECONNREFUSED|ENOTFOUND|ECONNRESET|EHOSTUNREACH|EAI_AGAIN|ENETUNREACH)\b|fetch failed|network error/iu,
-    ],
-    ['rate_limit', /\b429\b|rate[ _-]?limit|too many requests/iu],
-    [
-      'auth',
-      /\b(?:401|403)\b|unauthori[sz]ed|forbidden|invalid[_ ]?api[_ ]?key|authentication|credentials/iu,
-    ],
-  ];
-  const kind =
-    patterns.find(([, pattern]) => pattern.test(text))?.[0] ?? 'unknown';
+  const kind: ProviderFailureKind =
+    flags & failureTimeout
+      ? 'timeout'
+      : flags & failureConnectivity
+        ? 'connectivity'
+        : flags & failureRateLimit
+          ? 'rate_limit'
+          : flags & failureAuth
+            ? 'auth'
+            : 'unknown';
   const messages: Record<ProviderFailureKind, string> = {
     connectivity:
       'Model endpoint unreachable (connectivity failure). Check the endpoint and network connection.',
@@ -194,31 +388,52 @@ function guardProvider(
 ): Provider {
   const transport = (
     api: string,
-    headers?: Record<string, string | null | undefined>,
+    headers: Record<string, string | null | undefined> | undefined,
+    activeFetch: typeof globalThis.fetch,
   ) => {
     if (!supportsGuardedTransport(api))
       refuse(`Pi adapter ${api} does not support guarded transport`);
     // Codex's default WebSocket transport does not use the fetch guard.
     return api === 'openai-codex-responses'
       ? {
-          fetch,
+          fetch: activeFetch,
           transport: 'sse' as const,
           headers: { originator: 'HermitCrab', ...headers },
         }
-      : { fetch };
+      : { fetch: activeFetch };
   };
   return {
     ...provider,
-    stream: (model, context, options) =>
-      provider.stream(model, context, {
-        ...options!,
-        ...transport(model.api, { ...model.headers, ...options?.headers }),
-      }),
-    streamSimple: (model, context, options) =>
-      provider.streamSimple(model, context, {
-        ...options,
-        ...transport(model.api, { ...model.headers, ...options?.headers }),
-      }),
+    stream: (model, context, options) => {
+      const capture = providerFailureCapture();
+      const activeFetch = capturingFetch(fetch, capture);
+      return withProviderFailureDiagnostic(
+        provider.stream(model, context, {
+          ...options!,
+          ...transport(
+            model.api,
+            { ...model.headers, ...options?.headers },
+            activeFetch,
+          ),
+        }),
+        capture,
+      );
+    },
+    streamSimple: (model, context, options) => {
+      const capture = providerFailureCapture();
+      const activeFetch = capturingFetch(fetch, capture);
+      return withProviderFailureDiagnostic(
+        provider.streamSimple(model, context, {
+          ...options,
+          ...transport(
+            model.api,
+            { ...model.headers, ...options?.headers },
+            activeFetch,
+          ),
+        }),
+        capture,
+      );
+    },
   };
 }
 
