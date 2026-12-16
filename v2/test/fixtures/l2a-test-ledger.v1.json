@@ -1585,6 +1585,15 @@
       ],
       "contract": "Adapter status connected assertions; align with structured transport status contract if changed.",
       "action": "migrate"
+    },
+    {
+      "file": "v2/test/parity.test.mjs",
+      "test": "Pi discovery loads scoped people and scratchpad tools across restarts",
+      "slices": [
+        "L2c"
+      ],
+      "contract": "Pi discovery test covers reminder_create ordinary-message duplicate-clock refusal around line 1160 for 6:30 pm, 18:30 and 6:30 am/a.m.; L2c must migrate English period parsing while retaining numeric 24-hour checks, UTC/workspace clocks and exact wording. Existing L2c coverage was omitted from the first ledger and is now reconciled.",
+      "action": "migrate"
     }
   ],
   "helpers": [
@@ -1628,7 +1637,7 @@
     },
     {
       "slice": "L2c",
-      "note": "No current test asserts English a.m./p.m. duplicate-clock refusal or p1/p2/p3 ordering; d1 is save notices and m4-scheduler is Pi scheduler, not reminder priority. Add structured priority/tie-break/numeric-clock tests; plan check list should be reconciled with actual suites."
+      "note": "parity.test.mjs `Pi discovery loads scoped people and scratchpad tools across restarts` around line 1160 covers ordinary-message duplicate-clock refusal for 6:30 pm / 18:30 and now 6:30 am / 6:30 a.m.; L2c must migrate this away from English period parsing while retaining numeric 24-hour and UTC/workspace clock checks. No current test asserts p1/p2/p3 structured ordering or unset/legacy free-text tie-breakers; d1 is save notices and m4-scheduler is Pi scheduler, not reminder priority. Add structured priority/tie-break tests."
     },
     {
       "slice": "L2d",

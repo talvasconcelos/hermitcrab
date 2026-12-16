@@ -48,17 +48,31 @@ const violationEntry = (candidate) => ({
   occurrence: candidate.occurrence,
 });
 
+const assertRejectedAsUnregistered = (source, kind, label) => {
+  const candidates = scanSource({ file: 'src/mutation.ts', text: source });
+  const relevant = candidates.filter((candidate) => candidate.kind === kind);
+  assert.equal(relevant.length, 1, label);
+  assert.equal(relevant[0].autoProtocol, undefined, label);
+  const result = evaluatePolicy(candidates, emptyPolicy);
+  assert.equal(result.ok, false, label);
+  assert.equal(result.unexpected.length, candidates.length, label);
+  assert.ok(
+    result.errors.some((error) =>
+      error.includes('unregistered language-marker site'),
+    ),
+    label,
+  );
+};
+
 test('L2a source guard accounts for every v2/src marker site with narrow fingerprints', () => {
   const candidates = scanSources();
   const result = evaluatePolicy(candidates, policy);
   assert.ok(result.ok, result.errors.join('\n'));
   assert.equal(result.unexpected.length, 0);
-  assert.ok(policy.protocol.length > 0);
-  assert.ok(policy.violations.length > 0);
-  assert.deepEqual(
-    [...new Set(policy.violations.map((entry) => entry.slice))].sort(),
-    [...allowedSlices].sort(),
-  );
+  assert.ok(Array.isArray(policy.protocol));
+  assert.ok(Array.isArray(policy.violations));
+  for (const slice of new Set(policy.violations.map((entry) => entry.slice)))
+    assert.ok(allowedSlices.includes(slice), slice);
   for (const entry of [...policy.protocol, ...policy.violations]) {
     assert.match(entry.file, /^src\/.+\.ts$/u);
     assert.ok(
@@ -82,7 +96,7 @@ test('L2a source guard accounts for every v2/src marker site with narrow fingerp
     assert.ok(entry.replacement);
     assert.ok(Array.isArray(entry.tests) && entry.tests.length);
   }
-  assert.ok(policy.manualViolations.length >= 8);
+  assert.ok(Array.isArray(policy.manualViolations));
   for (const entry of policy.manualViolations) {
     assert.ok(allowedSlices.includes(entry.slice));
     assert.ok(entry.file && entry.symbol && entry.category);
@@ -101,7 +115,7 @@ test('L2a source guard accounts for every v2/src marker site with narrow fingerp
     else if (candidate.kind === 'equality')
       assert.match(
         candidate.autoProtocol,
-        /^(?:typeof-js-type|protocol-field:[a-zA-Z]+:(?:===|!==)|slash-command-literal|cli-flag-literal)$/u,
+        /^(?:typeof-js-type|slash-command-literal|cli-flag-literal)$/u,
       );
     else assert.fail(`unexpected auto protocol kind: ${candidate.kind}`);
   }
@@ -123,7 +137,7 @@ test('L2a source guard accounts for every v2/src marker site with narrow fingerp
   }
 });
 
-test('L2a guard accepts schema enums, user-derived equality, prompt literals and Unicode boundaries', () => {
+test('L2a guard accepts reviewed schema enums, user-derived equality, prompt literals and Unicode boundaries', () => {
   const source = `type Status = 'open' | 'done';
 export function clean(input: string, expected: string, row: { status: Status }) {
   const prompt = "Explain the result in the user's language.";
@@ -148,30 +162,31 @@ export function classify(status: Status) {
     file: 'src/synthetic-clean.ts',
     text: source,
   });
-  const result = evaluatePolicy(candidates, emptyPolicy);
+  const schemaSites = candidates.filter(
+    (candidate) => candidate.kind === 'equality' || candidate.kind === 'switch',
+  );
+  assert.equal(schemaSites.length, 2);
+  assert.ok(
+    schemaSites.every((candidate) => candidate.autoProtocol === undefined),
+  );
+  const reviewed = schemaSites.map((candidate) => ({
+    ...violationEntry(candidate),
+    field: candidate.field ?? 'status',
+    note: 'synthetic reviewed schema enum site',
+  }));
+  const result = evaluatePolicy(candidates, {
+    protocol: reviewed,
+    violations: [],
+  });
   assert.equal(result.ok, true, result.errors.join('\n'));
   assert.equal(result.unexpected.length, 0);
-  assert.equal(result.reviewedProtocol.length, 0);
+  assert.equal(result.reviewedProtocol.length, 2);
   assert.equal(result.reviewedViolations.length, 0);
-  assert.ok(
-    result.autoProtocol.some(
-      (candidate) =>
-        candidate.kind === 'equality' &&
-        candidate.autoProtocol === 'protocol-field:status:===',
-    ),
-  );
   assert.ok(
     result.autoProtocol.some(
       (candidate) =>
         candidate.kind === 'regex-literal' &&
         candidate.autoProtocol === 'structural-unicode-or-ascii-pattern',
-    ),
-  );
-  assert.ok(
-    result.autoProtocol.some(
-      (candidate) =>
-        candidate.kind === 'switch' &&
-        candidate.autoProtocol === 'protocol-field:status:switch',
     ),
   );
   assert.equal(
@@ -262,6 +277,147 @@ test('L2a guard rejects synthetic injected regex, equality, lookup and matching 
       injection.label,
     );
   }
+});
+
+test('L2a.1 guard rejects free-text aliases named like protocol fields', () => {
+  const candidates = [
+    {
+      label: 'status alias with Japanese literal',
+      source: `export function rule(input: string) {
+  const status = input.normalize('NFKC').toLowerCase();
+  return status === 'こんにちは';
+}
+`,
+    },
+    {
+      label: 'command alias with Arabic literal',
+      source: `export function rule(input: string) {
+  const command = input.trim().toLowerCase();
+  return command === 'مرحبا';
+}
+`,
+    },
+    {
+      label: 'action property alias with Arabic literal',
+      source: `export function rule(input: string) {
+  const row = { action: input.trim().toLowerCase() };
+  return row.action === 'مرحبا';
+}
+`,
+    },
+  ];
+  for (const item of candidates)
+    assertRejectedAsUnregistered(item.source, 'equality', item.label);
+});
+
+test('L2a.1 guard rejects literal arrays using .some() with text matching', () => {
+  const cases = [
+    {
+      label: 'inline array some with Japanese and Arabic literals',
+      kind: 'lookup-array-inline',
+      source: `export function rule(input: string) {
+  const alias = input.normalize('NFKC').toLowerCase();
+  return ['こんにちは', 'مرحبا'].some((word) => alias.includes(word));
+}
+`,
+    },
+    {
+      label: 'const array some with Japanese and Arabic literals',
+      kind: 'lookup-array-declaration',
+      source: `export function rule(input: string) {
+  const words = ['こんにちは', 'مرحبا'];
+  const alias = input.normalize('NFKC').toLowerCase();
+  return words.some((word) => alias === word);
+}
+`,
+    },
+    {
+      label: 'inline array every with Arabic and Japanese literals',
+      kind: 'lookup-array-inline',
+      source: `export function rule(input: string) {
+  const alias = input.normalize('NFKC').toLowerCase();
+  return ['مرحبا', 'こんにちは'].every((word) => !alias.startsWith(word));
+}
+`,
+    },
+  ];
+  for (const item of cases)
+    assertRejectedAsUnregistered(item.source, item.kind, item.label);
+});
+
+test('L2a.1 guard rejects inline object literals indexed by free text', () => {
+  const cases = [
+    {
+      label:
+        'parenthesized inline object indexed by aliased Japanese/Arabic input',
+      source: `export function rule(input: string) {
+  const alias = input.normalize('NFKC').toLowerCase();
+  return ({ 'こんにちは': 'greeting', 'مرحبا': 'greeting' })[alias];
+}
+`,
+    },
+    {
+      label: 'inline object indexed by trimmed Arabic input',
+      source: `export function rule(input: string) {
+  const key = input.trim();
+  return { 'مرحبا': 'ok', 'こんにちは': 'ok' }[key];
+}
+`,
+    },
+  ];
+  for (const item of cases)
+    assertRejectedAsUnregistered(item.source, 'lookup-object', item.label);
+});
+
+test('L2a.1 guard allows violation inventory to shrink progressively to zero without weakening new detection', () => {
+  const clean = `export function rule(input: string) {
+  const alias = input.normalize('NFKC').toLowerCase();
+  return alias;
+}
+`;
+  const twoViolations = `export function rule(input: string) {
+  const alias = input.normalize('NFKC').toLowerCase();
+  if (alias === 'こんにちは') return 1;
+  if (alias === 'مرحبا') return 2;
+  return 0;
+}
+`;
+  const both = scanSource({ file: 'src/shrink.ts', text: twoViolations });
+  assert.equal(both.length, 2);
+  const entries = both.map(violationEntry);
+  const withBoth = evaluatePolicy(both, {
+    protocol: [],
+    violations: entries,
+  });
+  assert.equal(withBoth.ok, true, withBoth.errors.join('\n'));
+  const oneFixed = scanSource({
+    file: 'src/shrink.ts',
+    text: twoViolations.replace(
+      "  if (alias === 'こんにちは') return 1;\n",
+      '',
+    ),
+  });
+  assert.equal(oneFixed.length, 1);
+  const withOne = evaluatePolicy(oneFixed, {
+    protocol: [],
+    violations: [entries[1]],
+  });
+  assert.equal(withOne.ok, true, withOne.errors.join('\n'));
+  const none = scanSource({ file: 'src/shrink.ts', text: clean });
+  assert.deepEqual(none, []);
+  const zero = evaluatePolicy(none, { protocol: [], violations: [] });
+  assert.equal(zero.ok, true, zero.errors.join('\n'));
+  assert.equal(zero.reviewedViolations.length, 0);
+  const injected = scanSource({
+    file: 'src/shrink.ts',
+    text: clean.replace('return alias;', "return alias === 'こんにちは';"),
+  });
+  const newViolation = evaluatePolicy(injected, {
+    protocol: [],
+    violations: [],
+  });
+  assert.equal(newViolation.ok, false);
+  assert.equal(newViolation.unexpected.length, 1);
 });
 
 test('L2a guard fails on new, moved, changed and stale violation entries', () => {

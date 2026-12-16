@@ -8,47 +8,6 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import * as prettierTs from 'prettier/plugins/typescript';
 
-// Reviewed protocol fields whose typed values are enums, statuses, IDs, or
-// schema keys. Equality/switch on these fields is protocol, not prose parsing.
-// A free-text variable is never accepted merely because it has a nearby name.
-export const protocolFields = new Set([
-  'action',
-  'api',
-  'args',
-  'category',
-  'cause',
-  'channel',
-  'code',
-  'collection',
-  'command',
-  'contentType',
-  'cutoff',
-  'field',
-  'kind',
-  'marker',
-  'mode',
-  'operation',
-  'outcome',
-  'phase',
-  'placement',
-  'profile',
-  'protocol',
-  'provider',
-  'reason',
-  'relation',
-  'role',
-  'scope',
-  'status',
-  'stopReason',
-  'store',
-  'surface',
-  'target',
-  'tier',
-  'tool',
-  'toolName',
-  'type',
-]);
-
 function unwrapExpr(node) {
   let cur = node;
   while (
@@ -541,14 +500,6 @@ export function scanSource({ file, text }, context = {}) {
         let autoProtocol;
         if (isTypeof && jsType) autoProtocol = 'typeof-js-type';
         else if (
-          subject.field &&
-          protocolFields.has(subject.field) &&
-          subject.subjectKind !== 'cli-arg'
-        )
-          autoProtocol = `protocol-field:${subject.field}:${node.operator}`;
-        else if (subject.subjectKind === 'cli-arg' && subject.field === 'args')
-          autoProtocol = `protocol-field:args:${node.operator}`;
-        else if (
           lit.kind === 'string' &&
           /^\/[a-z0-9][a-z0-9_-]*$/u.test(lit.value)
         )
@@ -574,10 +525,7 @@ export function scanSource({ file, text }, context = {}) {
       });
       if (cases.length) {
         const subject = subjectInfo(node.discriminant);
-        let autoProtocol;
-        if (subject.field && protocolFields.has(subject.field))
-          autoProtocol = `protocol-field:${subject.field}:switch`;
-        add('switch', 'switch', node, { ...subject, autoProtocol });
+        add('switch', 'switch', node, { ...subject });
       }
     }
     if (node.type === 'CallExpression') {
@@ -627,7 +575,15 @@ export function scanSource({ file, text }, context = {}) {
       if (
         callee?.type === 'MemberExpression' &&
         !callee.computed &&
-        ['includes', 'indexOf', 'has'].includes(callee.property?.name)
+        [
+          'includes',
+          'indexOf',
+          'has',
+          'some',
+          'every',
+          'find',
+          'findLast',
+        ].includes(callee.property?.name)
       ) {
         const receiver = unwrapExpr(callee.object);
         if (receiver?.type === 'ArrayExpression') {
@@ -655,22 +611,40 @@ export function scanSource({ file, text }, context = {}) {
         callee?.type === 'MemberExpression' &&
         !callee.computed &&
         callee.object?.name === 'Object' &&
-        callee.property?.name === 'hasOwn' &&
-        node.arguments?.[0]?.type === 'Identifier'
+        callee.property?.name === 'hasOwn'
       ) {
-        const bind = resolveIdentifier(
-          node.arguments[0].name,
-          node.arguments[0],
-        );
-        if (bind?.node?.type === 'ObjectExpression') {
-          const props = bind.node.properties.filter(
+        const first = unwrapExpr(node.arguments?.[0]);
+        let objectNode;
+        let declared;
+        if (first?.type === 'ObjectExpression') {
+          objectNode = first;
+          declared = '<inline>';
+        } else if (first?.type === 'Identifier') {
+          const bind = resolveIdentifier(first.name, first);
+          if (bind?.node?.type === 'ObjectExpression') {
+            objectNode = bind.node;
+            declared = first.name;
+          }
+        }
+        if (objectNode) {
+          const props = objectNode.properties.filter(
             (p) => p.type === 'Property',
           );
-          add('lookup-object', 'object-literal', bind.node, {
-            declared: node.arguments[0].name,
+          add('lookup-object', 'object-literal', objectNode, {
+            declared,
             propCount: props.length,
           });
         }
+      }
+    }
+    if (node.type === 'MemberExpression' && node.computed) {
+      const receiver = unwrapExpr(node.object);
+      if (receiver?.type === 'ObjectExpression') {
+        const props = receiver.properties.filter((p) => p.type === 'Property');
+        add('lookup-object', 'object-literal', receiver, {
+          declared: '<inline>',
+          propCount: props.length,
+        });
       }
     }
     if (
