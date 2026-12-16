@@ -1,4 +1,5 @@
 import { existsSync, readdirSync } from 'node:fs';
+import { createInterface } from 'node:readline';
 import {
   createModels,
   getSupportedThinkingLevels,
@@ -6,6 +7,7 @@ import {
 import type { ModelThinkingLevel } from '@earendil-works/pi-ai';
 import { join } from 'node:path';
 import { Audit, type AuditValue } from './audit.js';
+import { sleepDiagnosis } from './background.js';
 import { channelReceipts, gatewayConfig, localSocket } from './channel.js';
 import type { MemoryStore } from './memory/store.js';
 import {
@@ -27,7 +29,9 @@ import {
 import { FileCredentialStore } from './auth.js';
 import {
   hostedAllowed,
+  isSupportedHostedModel,
   registerAll,
+  sleepDisclosure,
   supportsGuardedTransport,
 } from './providers.js';
 import { loginProvider, logoutProvider } from './provider-auth.js';
@@ -39,7 +43,6 @@ import {
   filename,
   folder,
   interactiveMaxTurns,
-  memoryJobs,
   object,
   refuse,
   stat,
@@ -143,7 +146,8 @@ function recordDetail(value: unknown) {
 
 function matchesView(query: string, value: unknown) {
   const rows = rowsOf(value);
-  if (!rows.length) return `No records match "${query}".`;
+  if (!rows.length)
+    return `No records match "${query}". Recall searches memory records only; use hc store STORE list for knowledge, people, lists, projects, reminders and scratchpads.`;
   return [
     `${rows.length} ${rows.length === 1 ? 'match' : 'matches'} for "${query}"`,
     ...rows.map((row) =>
@@ -219,12 +223,17 @@ function reminderBlock(row: unknown) {
       schedule.days.length === 7 ? 'daily' : schedule.days.join(', ');
     timing = `${days} at ${field(schedule, 'local_time')} (${field(row, 'tz')})`;
   }
+  const delivery = object(row) && row.last_delivery;
+  const deliveryStatus = field(delivery, 'status');
+  const deliveryDue = field(delivery, 'due');
   const lines = [field(row, 'title') ?? 'Reminder'];
   lines.push(
     `  ${facts(
       timing,
       field(row, 'status'),
       field(row, 'next_due_at') && `next ${when(field(row, 'next_due_at'))}`,
+      deliveryStatus &&
+        `last send ${deliveryStatus}${deliveryDue ? ` (${when(deliveryDue)})` : ''}`,
     )}`,
   );
   const id = field(row, 'id');
@@ -339,6 +348,29 @@ export function human(
     return a === 'show' ? recordDetail(result) : listAction(a!, args, result);
   if (command === 'list') return recordsView(result, 'record');
   if (command === 'show') return recordDetail(result);
+  if (command === 'revisions') {
+    const rows = rowsOf(
+      object(result)
+        ? (result as Record<string, unknown>).revisions
+        : undefined,
+    );
+    const lines = [
+      `${field(result, 'title') ?? args[0]} (current ${field(result, 'revision') ?? 'unknown'})`,
+    ];
+    for (const row of rows) {
+      const version = field(row, 'version');
+      const revision = field(row, 'revision');
+      const created = field(row, 'createdAt');
+      lines.push(
+        `  ${version ?? '?'}. ${revision ?? '?'}${created ? ` ${created}` : ''}`,
+      );
+      const body = field(row, 'body');
+      if (body)
+        for (const line of body.trimEnd().split('\n'))
+          lines.push(`    ${line}`);
+    }
+    return lines.join('\n');
+  }
   if (command === 'save') {
     const id = field(result, 'id');
     const category = field(result, 'category') ?? args[0];
@@ -369,6 +401,18 @@ export function human(
   }
   if (command === 'journal' && a === 'append')
     return `Journal updated for ${field(result, 'date') ?? 'today'}.`;
+  if (command === 'memory' && a === 'archive') {
+    const archived = count(result, 'archived') ?? 0;
+    return archived
+      ? `Archived ${archived} stale record${archived === 1 ? '' : 's'}.`
+      : 'No stale records to archive.';
+  }
+  if (command === 'memory' && a === 'recover') {
+    const recovered = count(result, 'recovered') ?? 0;
+    return recovered
+      ? `Recovered ${recovered} pending memory merge${recovered === 1 ? '' : 's'}.`
+      : 'No pending memory merges.';
+  }
   if (command === 'session' && a === 'list') return sessionsView(result);
   if (command === 'session' && (a === 'show' || a === 'search'))
     return sessionEntries(result);
@@ -386,7 +430,10 @@ export function human(
 }
 
 function modelRows(ws: Workspace) {
-  return listModels(ws);
+  return listModels(ws).map((row) => ({
+    ...row,
+    supported: isSupportedHostedModel(row.modelId),
+  }));
 }
 
 async function providerRows(ws: Workspace) {
@@ -431,7 +478,7 @@ async function providerRows(ws: Workspace) {
   );
 }
 
-function statusReport(ws: Workspace) {
+async function statusReport(ws: Workspace, store: MemoryStore, clock: Clock) {
   const config = ws.config();
   const selected = identityModel(ws);
   const listed = new Reminders(ws, Date.now).list();
@@ -468,6 +515,32 @@ function statusReport(ws: Workspace) {
       return 'unavailable';
     }
   })();
+  const setting = config.policy.background?.sleep;
+  let sleepRef: ReturnType<typeof identityModel>['ref'];
+  const sleepDestination = (() => {
+    if (!setting) return 'off' as const;
+    const local = registerAll(createModels(), ws);
+    const model =
+      typeof setting === 'string' ? namedModel(ws, setting) : selected.ref;
+    sleepRef = model;
+    return model
+      ? {
+          provider: model.provider,
+          modelId: model.modelId,
+          local: local.has(model.provider),
+        }
+      : ('no default model' as const);
+  })();
+  const background =
+    sleepDestination === 'off'
+      ? 'off'
+      : sleepDestination === 'no default model'
+        ? 'sleep: no default model'
+        : `sleep: ${sleepDestination.provider}/${sleepDestination.modelId} (${sleepDestination.local ? 'local' : 'online'})`;
+  const sleep = await sleepDiagnosis(store, clock, sleepRef);
+  const memory = {
+    chat: config.policy.active && !config.policy.archived ? 'on' : 'off',
+  };
   return {
     workspace: {
       id: config.id,
@@ -494,35 +567,56 @@ function statusReport(ws: Workspace) {
       socket: existsSync(localSocket(ws)) ? 'present' : 'absent',
       receipts,
     },
-    background: (() => {
-      const configured = config.policy.background;
-      if (!configured) return 'off';
-      const local = registerAll(createModels(), ws);
-      return (
-        Object.entries(configured)
-          .filter(
-            ([, enabled]) => enabled === true || typeof enabled === 'string',
-          )
-          .map(([kind, enabled]) => {
-            const model =
-              typeof enabled === 'string'
-                ? namedModel(ws, enabled)
-                : selected.ref;
-            return `${kind}: ${model ? `${model.provider}/${model.modelId} (${local.has(model.provider) ? 'local' : 'online'})` : 'no default model'}`;
-          })
-          .join(', ') || 'off'
-      );
-    })(),
+    background,
+    sleepDestination,
+    memory,
+    sleep,
   };
 }
 
-export function humanStatus(report: ReturnType<typeof statusReport>) {
+const sleepUsageText = (usage: unknown) => {
+  if (!object(usage)) return 'none';
+  if (!object(usage.models)) return 'recorded';
+  const rows = Object.entries(usage.models).flatMap(([name, row]) => {
+    if (!object(row)) return [];
+    const input = count(row, 'input');
+    const output = count(row, 'output');
+    const total = count(row, 'totalTokens') ?? count(row, 'total');
+    if (input === undefined && output === undefined && total === undefined)
+      return [];
+    return [
+      `${name} ${input ?? 0} in/${output ?? 0} out${total === undefined ? '' : `/${total} total`}`,
+    ];
+  });
+  return rows.length ? rows.join(', ') : 'recorded';
+};
+
+export function humanStatus(report: Awaited<ReturnType<typeof statusReport>>) {
+  const sleepDestination =
+    typeof report.sleepDestination === 'string'
+      ? report.sleepDestination
+      : `${report.sleepDestination.provider}/${report.sleepDestination.modelId} (${report.sleepDestination.local ? 'local' : 'online'})`;
+  const sleepParts = [sleepDestination];
+  if (report.sleep.last) {
+    const last = report.sleep.last;
+    sleepParts.push(
+      `last ${last.day} ${last.status}${last.reason ? ` (${last.reason})` : ''}`,
+      `model ${last.model.provider}/${last.model.modelId}`,
+      `usage ${sleepUsageText(last.usage)}`,
+      `applied ${last.applied.length ? last.applied.join(', ') : 'none'}`,
+    );
+  } else sleepParts.push('no attempts yet');
+  sleepParts.push(
+    `pending evidence ${report.sleep.pendingEvidence.turns} turns/${report.sleep.pendingEvidence.notes} notes/${report.sleep.pendingEvidence.pairs} pairs`,
+    `next eligible ${report.sleep.nextEligibility.at ?? 'never'} (${report.sleep.nextEligibility.reason})`,
+  );
   const lines = [
     `Workspace  ${report.workspace.id} (${report.workspace.active ? 'active' : 'disabled'})`,
     `Identity   ${report.workspace.identity}${report.workspace.owner === report.workspace.identity ? ' (owner)' : ''}`,
     `Root       ${report.workspace.root}`,
     `Model      ${report.model.provider ?? '-'} ${report.model.modelId ?? ''} ${report.model.name ? `(${report.model.name}) ` : ''}[${report.model.source}]`.trimEnd(),
-    `Memory     ${report.background}`,
+    `Memory     chat: ${report.memory.chat} (facts, profiles, recall)`,
+    `Sleep      ${sleepParts.join('; ')}`,
     `Sessions   ${report.sessions}`,
     `Reminders  ${report.reminders.active} active${report.reminders.next ? `, next ${report.reminders.next}` : ''}`,
     `Gateway    ${report.gateway.configured ? `${report.gateway.bindings} binding(s)` : (report.gateway.note ?? 'not configured')}; socket ${report.gateway.socket}`,
@@ -897,13 +991,14 @@ export async function operator(
         json: rows,
         text: rows.length
           ? table(
-              ['name', 'provider', 'model', 'default', 'selected'],
+              ['name', 'provider', 'model', 'default', 'selected', 'supported'],
               rows.map((row) => [
                 row.name,
                 row.provider,
                 row.modelId,
                 yes(row.default),
                 yes(row.selected),
+                row.supported ? 'supported' : '',
               ]),
             )
           : 'No named models. Run model add NAME PROVIDER MODEL.',
@@ -1120,18 +1215,20 @@ export async function operator(
           api: model.api,
           contextWindow: model.contextWindow,
           maxTokens: model.maxTokens,
+          supported: isSupportedHostedModel(model.id),
         }))
         .sort((a, b) => a.id.localeCompare(b.id));
       return {
         json: rows,
         text: rows.length
           ? table(
-              ['model', 'name', 'context', 'maxTokens'],
+              ['model', 'name', 'context', 'maxTokens', 'supported'],
               rows.map((row) => [
                 row.id,
                 row.name,
                 String(row.contextWindow),
                 String(row.maxTokens),
+                row.supported ? 'supported' : '',
               ]),
             )
           : `No catalog models for ${args[1]}.`,
@@ -1203,7 +1300,7 @@ export async function operator(
         models: config.models,
         ...(config.modelTuning ? { modelTuning: config.modelTuning } : {}),
         hosted: config.policy.hosted,
-        background: config.policy.background ?? {},
+        background: { sleep: config.policy.background?.sleep ?? false },
         paths: {
           root: ws.root,
           identity: ws.identityRoot,
@@ -1214,23 +1311,85 @@ export async function operator(
       if (options.json) return { json: value, text: '' };
       return { json: value, text: JSON.stringify(value, null, 2) };
     }
-    if (action === 'set' && args.length === 3) {
+    if (
+      action === 'set' &&
+      (args.length === 3 ||
+        (args.length === 4 &&
+          args[1]?.startsWith('background.') &&
+          args[3] === '--yes'))
+    ) {
       requireOwner(ws);
       const [, key, raw] = args;
+      const yes = args[3] === '--yes';
       if (key?.startsWith('background.')) {
         const kind = key.slice('background.'.length);
-        if (!memoryJobs.includes(kind as (typeof memoryJobs)[number]))
-          fail('unknown background job');
-        if (raw !== '--default' && raw !== '--off') namedModel(ws, raw!);
+        if (kind !== 'sleep') fail('unknown background job');
+        const named =
+          raw !== '--default' && raw !== '--off'
+            ? namedModel(ws, raw!)
+            : undefined;
+        const target =
+          raw === '--off'
+            ? undefined
+            : raw === '--default'
+              ? identityModel(ws).ref
+              : named;
+        const local = target ? registerAll(createModels(), ws) : undefined;
+        const hosted =
+          target &&
+          target.provider !== 'scripted' &&
+          !local?.has(target.provider)
+            ? target
+            : undefined;
+        let disclosure: string | undefined;
+        if (hosted) {
+          const notice = sleepDisclosure(hosted);
+          if (yes) disclosure = notice.text;
+          else if (process.stdin.isTTY && process.stderr.isTTY) {
+            process.stderr.write(`\n${notice.text}\n${notice.question}: `);
+            const input = createInterface({
+              input: process.stdin,
+              crlfDelay: Infinity,
+            });
+            const lines = input[Symbol.asyncIterator]();
+            try {
+              const line = await lines.next();
+              if (line.done || line.value.trim().toLowerCase() !== 'yes')
+                refuse(notice.refusal);
+            } finally {
+              input.close();
+            }
+            disclosure = notice.text;
+          } else
+            refuse(
+              `${notice.text}\nHosted Sleep disclosure requires a terminal confirmation, or pass --yes.`,
+            );
+        }
         mutateWorkspace(ws, (value) => {
           const identities = value.identities as Record<string, Identity>;
-          const background = (identities[ws.identity].background ??= {});
-          background[kind as (typeof memoryJobs)[number]] =
+          const identity = identities[ws.identity];
+          const background = (identity.background ??= {});
+          background.sleep =
             raw === '--default' ? true : raw === '--off' ? false : raw!;
+          if (hosted) {
+            identity.hosted = {
+              enabled: true,
+              models: [
+                ...new Set([
+                  ...identity.hosted.models,
+                  `${hosted.provider}/${hosted.modelId}`,
+                ]),
+              ],
+            };
+          }
         });
         return {
-          json: { job: kind, model: raw },
-          text: `${kind}: ${raw}. Already admitted work keeps its model.`,
+          json: {
+            job: 'sleep',
+            model: raw,
+            ...(disclosure ? { disclosure, consent: true } : {}),
+          },
+          text: `${disclosure ? disclosure + '\n' : ''}sleep: ${raw}. Already admitted work keeps its model.`,
         };
       }
       if (key === 'timezone') {
@@ -1289,10 +1448,10 @@ export async function operator(
         };
       }
       return fail(
-        'usage: config set timezone TZ|--clear | default-model NAME|--clear | hosted PROVIDER/MODEL|off | interactive-max-turns N|--clear',
+        'usage: config set timezone TZ|--clear | default-model NAME|--clear | hosted PROVIDER/MODEL|off | background.sleep NAME|--default|--off | interactive-max-turns N|--clear',
       );
     }
-    return fail('usage: config show | config set KEY VALUE');
+    return fail('usage: config show | config set KEY VALUE [--yes]');
   }
 
   if (command === 'backup') {
@@ -1323,7 +1482,7 @@ export async function operator(
 
   if (command === 'status') {
     if (args.length) return undefined;
-    const report = statusReport(ws);
+    const report = await statusReport(ws, options.store, clock);
     return { json: report, text: humanStatus(report) };
   }
 

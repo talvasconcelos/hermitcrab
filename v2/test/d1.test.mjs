@@ -1,0 +1,271 @@
+import assert from 'node:assert/strict';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { MemoryStore } from '../dist/memory/store.js';
+import { openRuntime } from '../dist/pi/runtime.js';
+import { Workspace } from '../dist/workspace.js';
+import { sse } from './helpers.mjs';
+
+const model = { provider: 'ollama', modelId: 'lfm3:1.7b' };
+const clock = () => Date.parse('2026-12-15T12:00:00Z');
+let requests = 0;
+
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'hc-d1-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(new URL('./fixture', import.meta.url), root, { recursive: true });
+  const ws = new Workspace(root, 'alpha');
+  mkdirSync(ws.identityRoot, { recursive: true });
+  writeFileSync(join(ws.identityRoot, 'USER.md'), '# Local profile\n');
+  writeFileSync(join(ws.identityRoot, 'IDENTITY.md'), 'Name: Helper\n');
+  return new MemoryStore(ws);
+}
+
+function mockByPrompt(t, handler) {
+  let pending;
+  return t.mock.method(globalThis, 'fetch', async (_input, init) => {
+    const req = JSON.parse(init.body);
+    if (pending) {
+      const response = pending;
+      pending = undefined;
+      return response;
+    }
+    const response = await handler(req);
+    if (!response.ok) return response;
+    const chunk = JSON.parse(
+      (await response.clone().text()).split('\n')[0].slice(6),
+    );
+    const calls = chunk.choices?.[0]?.delta?.tool_calls ?? [];
+    const missing = [
+      ...new Set(calls.map((call) => call.function.name)),
+    ].filter(
+      (name) => !req.tools?.some(({ function: tool }) => tool.name === name),
+    );
+    if (
+      missing.length &&
+      req.tools?.some(({ function: tool }) => tool.name === 'tool_search')
+    ) {
+      pending = response;
+      return sse(
+        {
+          tool: 'tool_search',
+          args: { query: missing.join(' '), limit: missing.length },
+        },
+        'tool_calls',
+      );
+    }
+    return response;
+  });
+}
+
+function promptOf(request) {
+  const last = request.messages.findLast(({ role }) => role === 'user');
+  return typeof last?.content === 'string'
+    ? last.content
+    : (last?.content ?? []).map((part) => part.text ?? '').join('');
+}
+
+async function turn(store, prompt) {
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    return await runtime.turn({
+      request: `d1-${++requests}`,
+      prompt,
+    });
+  } finally {
+    await runtime.close();
+  }
+}
+
+test('D1 reproduces both historical save notices when no write succeeded', async (t) => {
+  const store = fixture(t);
+  const baseline = store.list('facts').length;
+  const replies = new Map([
+    [
+      'Please remember that I prefer tea with breakfast.',
+      () => sse('I’ve saved that preference for you.'),
+    ],
+    [
+      'I prefer tea with breakfast.',
+      (request) => {
+        const last = request.messages.at(-1);
+        if (last.role === 'user')
+          return sse(
+            { tool: 'remember', args: { sentence: 'Totally unrelated.' } },
+            'tool_calls',
+          );
+        assert.match(last.content, /current user sentence required/);
+        return sse('I’ve saved that.');
+      },
+    ],
+  ]);
+  mockByPrompt(t, (request) => {
+    const reply = replies.get(promptOf(request));
+    assert.ok(reply);
+    return reply(request);
+  });
+  for (const prompt of replies.keys()) {
+    const result = await turn(store, prompt);
+    assert.equal(result.status, 'done');
+    assert.match(
+      result.warning ?? '',
+      /claims a save, but no memory or profile write succeeded/,
+    );
+  }
+  assert.equal(store.list('facts').length, baseline);
+});
+
+test('D1 suppresses summary and negated save wording without a write', async (t) => {
+  const store = fixture(t);
+  const baseline = store.list('facts').length;
+  const replies = new Map([
+    [
+      'summary-en',
+      "Here's what I have saved:\n\n- **Favourite studio plant:** a blue star fern\n- **Tide review:** 11 January 2027",
+    ],
+    [
+      'summary-en-2',
+      'Everything saved today:\n- Name: Nora\n- Task: Prepare Tide review deck',
+    ],
+    [
+      'summary-preferences',
+      'Here are the preferences I saved:\n- Tea: Earl Grey\n- Quiet reading',
+    ],
+    [
+      'summary-reminders',
+      'These are the reminders I stored:\n- Call Marta tomorrow',
+    ],
+    [
+      'summary-pt',
+      'Aqui está o que já salvei:\n- Nome: Nora\n- Tarefa: Preparar apresentação',
+    ],
+    ['neg-en', "I haven't saved that preference yet."],
+    [
+      'neg-not',
+      'Not saved — the preference applies only to this conversation.',
+    ],
+    ['neg-couldnt', "I couldn't save that preference."],
+    ['neg-nothing', 'Nothing was saved. I did not store your update.'],
+    ['neg-pt', 'Não salvei essa preferência.'],
+    ['neg-multi', "I haven't saved the update and I haven't stored it."],
+    [
+      'summary-and-negation',
+      "Here's what I have saved:\n- Name: Nora\n\nI haven't saved the new deadline.",
+    ],
+  ]);
+  mockByPrompt(t, (request) => sse(replies.get(promptOf(request))));
+  for (const prompt of replies.keys()) {
+    const result = await turn(store, prompt);
+    assert.equal(result.status, 'done');
+    assert.equal(result.warning, undefined, prompt);
+  }
+  assert.equal(store.list('facts').length, baseline);
+});
+
+test('D1 warns on unsupported current writes in mixed replies', async (t) => {
+  const store = fixture(t);
+  const baseline = store.list('facts').length;
+  const replies = new Map([
+    [
+      'mixed-summary-claim',
+      "Here's what I have saved:\n- Name: Nora\n\nI've saved the new deadline for Friday.",
+    ],
+    [
+      'mixed-summary-same-line',
+      "Here's what I have saved: I've saved the new budget.",
+    ],
+    [
+      'mixed-neg-claim',
+      "I haven't saved the contact role, but I've saved the review date.",
+    ],
+    [
+      'mixed-claim-neg',
+      "I've saved the review date, but I haven't saved the contact role.",
+    ],
+    ['mixed-and', "I haven't saved the update and I've stored the old note."],
+    ['mixed-pt', 'Não salvei o papel, mas salvei a data.'],
+  ]);
+  mockByPrompt(t, (request) => sse(replies.get(promptOf(request))));
+  for (const prompt of replies.keys()) {
+    const result = await turn(store, prompt);
+    assert.equal(result.status, 'done');
+    assert.match(
+      result.warning ?? '',
+      /claims a save, but no memory or profile write succeeded/,
+      prompt,
+    );
+  }
+  assert.equal(store.list('facts').length, baseline);
+});
+
+test('D1 verifies successful writes and honest denied writes without a notice', async (t) => {
+  const store = fixture(t);
+  const baseline = store.list('facts').length;
+  const rememberPrompt = 'I prefer tea with breakfast.';
+  const savePrompt = 'Remember that I prefer coffee in the afternoon.';
+  const deniedPrompt = 'I prefer cocoa at night.';
+  let refusal;
+  mockByPrompt(t, (request) => {
+    const prompt = promptOf(request);
+    const last = request.messages.at(-1);
+    if (prompt === rememberPrompt)
+      return last.role === 'user'
+        ? sse(
+            { tool: 'remember', args: { sentence: rememberPrompt } },
+            'tool_calls',
+          )
+        : sse('I’ve saved that.');
+    if (prompt === savePrompt)
+      return last.role === 'user'
+        ? sse(
+            {
+              tool: 'memory_save',
+              args: {
+                category: 'facts',
+                title: 'Coffee preference',
+                body: 'I prefer coffee in the afternoon.',
+              },
+            },
+            'tool_calls',
+          )
+        : sse('I’ve stored that preference.');
+    if (prompt === deniedPrompt) {
+      if (last.role === 'user')
+        return sse(
+          { tool: 'remember', args: { sentence: 'Totally unrelated.' } },
+          'tool_calls',
+        );
+      refusal = last.content;
+      return sse("I couldn't save that preference.");
+    }
+    assert.fail(`unexpected prompt ${prompt}`);
+  });
+  const first = await turn(store, rememberPrompt);
+  assert.equal(first.status, 'done');
+  assert.equal(first.warning, undefined);
+  assert.equal(store.list('facts').length, baseline + 1);
+  assert.ok(
+    store
+      .list('facts')
+      .some((row) => store.show(row.id).body.includes(rememberPrompt)),
+  );
+  const second = await turn(store, savePrompt);
+  assert.equal(second.status, 'done');
+  assert.equal(second.warning, undefined);
+  assert.equal(store.list('facts').length, baseline + 2);
+  assert.ok(
+    store
+      .list('facts')
+      .some((row) =>
+        store.show(row.id).body.includes('coffee in the afternoon'),
+      ),
+  );
+  const third = await turn(store, deniedPrompt);
+  assert.equal(third.status, 'done');
+  assert.equal(third.warning, undefined);
+  assert.match(refusal ?? '', /current user sentence required/);
+  assert.equal(store.list('facts').length, baseline + 2);
+  assert.ok(!store.recall('cocoa').length);
+});

@@ -75,14 +75,14 @@ const refused = (root, slug, args, pattern) => {
 };
 const audit = (root) =>
   readFileSync(
-    join(root, 'system', 'hermitcrab-v2', 'audit', 'audit.jsonl'),
+    join(root, 'system', 'hermitcrab', 'audit', 'audit.jsonl'),
     'utf8',
   )
     .trim()
     .split('\n')
     .map((line) => JSON.parse(line));
 const versions = (root, store, id) =>
-  join(root, 'system/hermitcrab-v2/alpha/store-versions', store, id);
+  join(root, 'system/hermitcrab/alpha/store-versions', store, id);
 
 function mockProvider(path) {
   globalThis.fetch = async (url, options) => {
@@ -120,6 +120,12 @@ function mockProvider(path) {
         calls.push({
           name: 'list_check',
           args: { list: 'Groceries', item: 'eggs' },
+        });
+    } else if (user.content === 'buy groceries for the week') {
+      if (!results.length)
+        calls.push({
+          name: 'list_add',
+          args: { list: 'Groceries', items: ['milk', 'eggs', 'bread'] },
         });
     } else if (results.length === 0)
       calls.push({
@@ -525,7 +531,7 @@ if (process.argv[2] === '--m5-child') {
     const { id, name } = ok(root, 'alpha', [
       'save',
       'tasks',
-      'Ship v2',
+      'Ship the release',
       'Notes for the release.',
     ]);
     const file = join(identity(root), 'memory', 'tasks', name);
@@ -581,7 +587,7 @@ if (process.argv[2] === '--m5-child') {
     const goal = ok(root, 'alpha', [
       'save',
       'goals',
-      'Ship v2 goal',
+      'Ship the release goal',
       'Finish it.',
     ]);
     assert.equal(
@@ -634,7 +640,12 @@ if (process.argv[2] === '--m5-child') {
     ]);
     ok(root, 'alpha', ['list', 'add', 'Groceries', 'milk']);
     ok(root, 'alpha', ['list', 'check', 'Groceries', 'milk']);
-    const task = ok(root, 'alpha', ['save', 'tasks', 'Ship v2', 'Notes.']);
+    const task = ok(root, 'alpha', [
+      'save',
+      'tasks',
+      'Ship the release',
+      'Notes.',
+    ]);
     ok(root, 'alpha', ['status', task.id, 'in_progress']);
     const bundleDir = mkdtempSync(join(tmpdir(), 'hc-m5-bundle-'));
     const bundle = join(bundleDir, 'identity.json');
@@ -768,7 +779,18 @@ if (process.argv[2] === '--m5-child') {
       .trim()
       .split('\n')
       .map((line) => JSON.parse(line));
-    assert.equal(requests.length, 8);
+    assert.equal(
+      requests.length,
+      7,
+      JSON.stringify(
+        requests.map(({ messages }) => {
+          const row = messages.at(-1);
+          return row.role === 'tool'
+            ? row.content.slice(0, 100)
+            : row.content.slice(0, 80);
+        }),
+      ),
+    );
     assert.deepEqual(
       requests[0].tools.map((tool) => tool.function.name),
       [
@@ -780,13 +802,12 @@ if (process.argv[2] === '--m5-child') {
         'list_add',
         'web_search',
         'reminder_create',
-        'bash',
         'tool_search',
       ],
     );
     assert.equal(
       statSync(
-        join(root, 'system/hermitcrab-v2/alpha/store-versions/lists'),
+        join(root, 'system/hermitcrab/alpha/store-versions/lists'),
       ).isDirectory(),
       true,
     );

@@ -124,8 +124,14 @@ export const registryName = /^[a-z][a-z0-9-]{0,31}$/;
 const registryModelId = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,255}$/;
 const hostedModel = /^[a-z0-9._-]+(?:\/[a-z0-9._:-]+)+$/i;
 const modelApis = ['openai-completions', 'anthropic-messages'] as const;
-export const memoryJobs = ['extraction', 'reflection', 'journal'] as const;
+export const memoryJobs = ['sleep'] as const;
 export type BackgroundJob = (typeof memoryJobs)[number];
+export const legacyMemoryJobs = [
+  'extraction',
+  'reflection',
+  'journal',
+] as const;
+const backgroundKeys = ['sleep', ...legacyMemoryJobs] as const;
 export interface RegistryModel {
   provider: string;
   modelId: string;
@@ -143,7 +149,9 @@ export interface Identity {
   hosted: { enabled: boolean; models: string[] };
   model?: unknown;
   timezone?: string;
-  background?: Partial<Record<BackgroundJob, boolean | string>>;
+  background?: Partial<
+    Record<BackgroundJob | (typeof legacyMemoryJobs)[number], boolean | string>
+  >;
 }
 export interface Binding {
   workspace: string;
@@ -212,7 +220,7 @@ export function validateWorkspace(
   value: unknown,
 ): Omit<WorkspacePolicy, 'policy'> {
   if (!object(value) || value.version !== 2 || value.disposable !== true)
-    refuse('expected disposable v2 workspace');
+    refuse('expected disposable workspace, version 2');
   if (typeof value.id !== 'string' || !uuid.test(value.id))
     refuse('invalid workspace.id');
   if (!object(value.identities)) refuse('invalid identities');
@@ -310,14 +318,14 @@ export function validateWorkspace(
           // Accept the retired flag in existing workspaces.
           if (kind === 'heartbeat') return typeof setting !== 'boolean';
           return (
-            !memoryJobs.includes(kind as (typeof memoryJobs)[number]) ||
+            !backgroundKeys.includes(kind as (typeof backgroundKeys)[number]) ||
             (typeof setting !== 'boolean' &&
               (typeof setting !== 'string' || !Object.hasOwn(models, setting)))
           );
         })
       )
         refuse(
-          'invalid identities.background setting (expected a flag or a memory job model name)',
+          'invalid identities.background setting (expected a flag or a background model name)',
         );
     }
     if (spec.timezone !== undefined) {
@@ -391,7 +399,7 @@ export class Workspace {
     );
     this.binding = { workspace: id, identity, root: `identities/${identity}` };
     this.system = folder(
-      join(folder(join(root, 'system'), true), 'hermitcrab-v2'),
+      join(folder(join(root, 'system'), true), 'hermitcrab'),
       true,
     );
     const registry = join(this.system, 'workspace-id');
@@ -454,4 +462,28 @@ export function filename(name: string) {
     !name.startsWith('.') &&
     name.endsWith('.md')
   );
+}
+
+function timeMs(at: number | Date) {
+  const ms = at instanceof Date ? at.getTime() : at;
+  if (!Number.isSafeInteger(ms) || ms < 0 || ms >= 253402300800000)
+    refuse('invalid time');
+  return ms;
+}
+
+// Calendar dates and times follow the identity's configured time zone.
+export function localDay(at: number | Date, timeZone = 'UTC') {
+  return new Intl.DateTimeFormat('sv-SE', {
+    dateStyle: 'short',
+    timeZone,
+  }).format(timeMs(at));
+}
+
+export function localTime(at: number | Date, timeZone = 'UTC') {
+  return new Intl.DateTimeFormat('sv-SE', {
+    timeZone,
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(timeMs(at));
 }

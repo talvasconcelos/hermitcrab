@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { main } from '../dist/cli.js';
 import { localSocket, runGateway } from '../dist/channel.js';
 import { connectLocal } from '../dist/local-client.js';
 import { ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable';
@@ -24,7 +25,7 @@ import { instructions } from '../dist/pi/guidance.js';
 import { initOnboarding, Onboarding } from '../dist/onboarding.js';
 import { coreTools, openRuntime, releasePhase } from '../dist/pi/runtime.js';
 import { metaOf } from '../dist/records.js';
-import { RecordStore } from '../dist/stores.js';
+import { Journal, RecordStore } from '../dist/stores.js';
 import { Workspace } from '../dist/workspace.js';
 import { cliRun } from './helpers.mjs';
 
@@ -59,17 +60,13 @@ const refused = (root, args, pattern) => {
   assert.match(result.stderr, pattern);
 };
 
-test('init enables the flagship memory jobs and creates every memory category', (t) => {
+test('init starts Sleep off and creates every memory category', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'hc-init-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const init = run(root, ['init']);
   assert.equal(init.status, 0, init.stderr);
   const config = JSON.parse(readFileSync(join(root, 'workspace.json'), 'utf8'));
-  assert.deepEqual(config.identities.alpha.background, {
-    extraction: true,
-    reflection: true,
-    journal: true,
-  });
+  assert.equal(config.identities.alpha.background, undefined);
   for (const category of [
     'facts',
     'decisions',
@@ -85,49 +82,69 @@ test('init enables the flagship memory jobs and creates every memory category', 
     );
 });
 
-test('journal synthesis writes one daily entry and does not duplicate it', (t) => {
+test('Sleep journal writes one daily entry and does not duplicate it', async (t) => {
   const root = fixture(t);
   const configPath = join(root, 'workspace.json');
   const config = JSON.parse(readFileSync(configPath, 'utf8'));
   config.identities.alpha.model = { provider: 'scripted', modelId: 'fixture' };
-  config.identities.alpha.background = { journal: true };
+  config.identities.alpha.background = { sleep: true };
   writeFileSync(configPath, JSON.stringify(config));
-  const turn = run(root, [
-    'turn',
-    'scripted',
-    'fixture',
-    'journal-source',
-    JSON.stringify({
-      call: {
-        name: 'memory_save',
-        arguments: {
-          category: 'facts',
-          title: 'Gateway test',
-          body: 'We fixed the gateway today.',
-        },
-      },
-    }),
-  ]);
-  assert.equal(turn.status, 0, turn.stderr);
-  const tick = run(root, ['tick']);
-  assert.equal(tick.status, 0, tick.stderr);
-  const dates = JSON.parse(run(root, ['journal', 'list', '--json']).stdout);
-  assert.equal(dates.length, 1);
-  const entry = JSON.parse(
-    run(root, ['journal', 'show', dates[0], '--json']).stdout,
+  const turnAt = Date.parse('2026-12-01T10:00:00Z');
+  const store = new MemoryStore(new Workspace(root, 'alpha'));
+  const runtime = await openRuntime(
+    store,
+    { provider: 'scripted', modelId: 'fixture' },
+    () => turnAt,
   );
+  try {
+    await runtime.turn({
+      request: 'journal-source',
+      prompt: JSON.stringify({
+        call: {
+          name: 'memory_save',
+          arguments: {
+            category: 'facts',
+            title: 'Gateway test',
+            body: 'We fixed the gateway today.',
+          },
+        },
+      }),
+    });
+  } finally {
+    await runtime.close();
+  }
+  const tickClock = () => Date.parse('2026-12-01T10:31:00Z');
+  const logged = t.mock.method(console, 'log', () => {});
+  assert.equal(
+    await main(
+      ['--workspace', root, '--identity', 'alpha', 'tick', '--json'],
+      undefined,
+      tickClock,
+    ),
+    0,
+  );
+  const result = JSON.parse(logged.mock.calls[0].arguments[0]);
+  assert.deepEqual(result.background, { sleep: 'complete' });
+  const entry = new Journal(store.ws, tickClock).show('2026-12-01');
   assert.match(entry.body, /A quiet day of settled work/);
   const saved = new MemoryStore(new Workspace(root, 'alpha'))
     .list('facts')
     .find(({ title }) => title === 'Gateway test');
   assert.ok(saved);
   assert.ok(entry.body.includes(`[[memory/facts/gateway-test-${saved.id}]]`));
-  const again = run(root, ['tick']);
-  assert.equal(again.status, 0, again.stderr);
-  const second = JSON.parse(
-    run(root, ['journal', 'show', dates[0], '--json']).stdout,
+  logged.mock.resetCalls();
+  assert.equal(
+    await main(
+      ['--workspace', root, '--identity', 'alpha', 'tick', '--json'],
+      undefined,
+      tickClock,
+    ),
+    0,
   );
-  assert.equal(second.body.split('A quiet day of settled work').length - 1, 1);
+  assert.deepEqual(JSON.parse(logged.mock.calls[0].arguments[0]).background, {
+    sleep: 'budget',
+  });
+  const second = new Journal(store.ws, tickClock).show('2026-12-01');
   assert.equal(second.body, entry.body);
 });
 
@@ -301,7 +318,7 @@ test('the prompt carries bounded relevant memory and the behavioral baseline', (
   assert.match(prompt, /Pay the plumber/);
   assert.match(prompt, /Monday/);
   assert.match(prompt, /Shopping/);
-  assert.match(prompt, /never ask the user to name you/i);
+  assert.doesNotMatch(prompt, /just hatched/i);
   assert.match(prompt, /Help first/);
   assert.match(prompt, /Do not expose tool deliberation/);
   assert.match(
@@ -336,6 +353,57 @@ test('the prompt carries bounded relevant memory and the behavioral baseline', (
   assert.match(queried, /Project Cape/);
   assert.match(queried, /Relevant knowledge/);
   assert.match(queried, /Cape funder/);
+});
+
+test('a broad weekly question carries a saved weekday routine and keeps reminders distinct', async (t) => {
+  const root = fixture(t);
+  const ws = new Workspace(root, 'alpha');
+  const store = new MemoryStore(ws);
+  await store.create({
+    category: 'facts',
+    title: 'Sophie has swimming lessons on Wednesdays every week',
+    body: 'My daughter Sophie has swimming lessons on Wednesdays every week.',
+    source: 'owner:cli',
+  });
+  await store.create({
+    category: 'facts',
+    title: 'Archive locator',
+    body: 'The unrelated archive locator is STALE-EMBER.',
+    source: 'owner:cli',
+  });
+  await new MemoryStore(new Workspace(root, 'beta')).create({
+    category: 'facts',
+    title: 'Sophie has swimming lessons on Wednesdays every week',
+    body: 'My daughter Sophie has swimming lessons on Wednesdays every week. FOREIGN-CANARY.',
+    source: 'owner:cli',
+  });
+  ok(root, [
+    'reminder',
+    'add',
+    'at',
+    new Date(Date.now() + 86_400_000).toISOString(),
+    'Pick up groceries',
+    'After work.',
+  ]);
+  const prompt = Object.values(
+    instructions(
+      ws,
+      Date.now,
+      undefined,
+      store,
+      'After the restart, what do you remember about me, my week, and my project?',
+    ),
+  ).join('\n\n');
+  assert.match(
+    prompt,
+    /Relevant memory records[\s\S]*swimming lessons on Wednesdays/i,
+  );
+  assert.match(
+    prompt,
+    /Scheduled reminders \(not tasks\):[\s\S]*Pick up groceries/,
+  );
+  assert.doesNotMatch(prompt, /STALE-EMBER|FOREIGN-CANARY/);
+  assert.equal(store.recall('swimming').length, 1);
 });
 
 test('owner chat receives the configured gateway npub without exposing it to another identity', async (t) => {
@@ -463,6 +531,22 @@ test('automatic recall follows the latest user turn within the active session an
     }
   }
 
+  const short = await facts(store, 'Nickname', 'Art');
+  await store.forget(short.id);
+  const filter = store.backgroundFilter();
+  assert.equal(filter.allows('Can we start tomorrow?'), true);
+  assert.equal(filter.allows('“Art”'), false);
+  assert.equal(
+    new MemoryStore(new Workspace(root, 'beta'))
+      .backgroundFilter()
+      .allows('Art'),
+    true,
+  );
+  const accent = await facts(store, 'Second nickname', 'Árt');
+  await store.forget(accent.id);
+  assert.equal(store.backgroundFilter().allows('«A\u0301rt»'), false);
+  await store.restore(accent.id);
+  await store.restore(short.id);
   const direct = 'For Project Linden, how should I write the update?';
   const followUp = 'Could we do that again?';
   for (const prompt of [
@@ -618,6 +702,105 @@ test('fresh gateway chat saves a task with a core tool and keeps the same tools 
     core,
   );
   assert.equal(store.list('tasks').length, 1);
+});
+
+test('remote and unmarked turns cannot discover or call Bash', async (t) => {
+  const root = fixture(t);
+  const model = { provider: 'ollama', modelId: 'lfm3:1.7b' };
+  const observations = [];
+  let active;
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    const { messages, tools } = JSON.parse(init.body);
+    const latest = messages.at(-1);
+    let delta;
+    let finish_reason;
+    if (latest.role === 'user') {
+      active.offered = tools.map(({ function: tool }) => tool.name);
+      delta = {
+        role: 'assistant',
+        tool_calls: [
+          {
+            index: 0,
+            id: 'shell-boundary-call',
+            type: 'function',
+            function: {
+              name: active.name,
+              arguments: JSON.stringify(active.args),
+            },
+          },
+        ],
+      };
+      finish_reason = 'tool_calls';
+    } else {
+      active.output = latest.content;
+      delta = { role: 'assistant', content: 'Checked.' };
+      finish_reason = 'stop';
+    }
+    const chunk = {
+      id: 'shell-boundary-fixture',
+      object: 'chat.completion.chunk',
+      model: model.modelId,
+      choices: [{ index: 0, delta, finish_reason }],
+    };
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  });
+  const targets = [
+    ['alpha', 'telegram'],
+    ['beta', 'nostr'],
+    ['alpha', undefined],
+  ];
+  for (const [identity, surface] of targets) {
+    const store = new MemoryStore(new Workspace(root, identity));
+    for (const [name, args] of [
+      ['tool_search', { query: 'bash', limit: 1 }],
+      ['bash', { command: ':' }],
+      [
+        'tool_search',
+        { query: 'visible files and subdirectories directory', limit: 8 },
+      ],
+    ]) {
+      active = { identity, surface, name, args };
+      observations.push(active);
+      const runtime = await openRuntime(
+        store,
+        model,
+        () => Date.UTC(2026, 11, 12),
+        undefined,
+        surface && {
+          surface,
+          destination: `fixture-${surface}`,
+          authorize() {},
+        },
+      );
+      try {
+        const result = await runtime.turn({
+          request: `shell-boundary-${observations.length}`,
+          prompt: 'Check the tools.',
+        });
+        assert.equal(result.status, 'done');
+      } finally {
+        await runtime.close();
+      }
+    }
+  }
+  for (const {
+    identity,
+    surface,
+    name,
+    args,
+    offered,
+    output,
+  } of observations) {
+    const scope = `${identity}/${surface ?? 'unmarked'}/${name}`;
+    assert.ok(!offered.includes('bash'), scope);
+    if (name === 'bash')
+      assert.match(output, /unknown|unavailable|not available|not found/i);
+    else if (args.query === 'bash') assert.match(output, /no matching tools/i);
+    else if (!offered.includes('list_dir'))
+      assert.match(output, /list_dir/, scope);
+  }
 });
 
 test('the core tool set follows the release phase', () => {
@@ -973,6 +1156,25 @@ test('Pi discovery loads scoped people and scratchpad tools across restarts', as
     /at|enum/,
   );
   assert.deepEqual(json(root, ['reminder', 'list']), beforeReminders);
+  for (const body of [
+    'Reminder: pick up groceries tomorrow at 6:30 pm (Lisbon time).',
+    'Reminder to pick up groceries at 6:30 pm Lisbon time.',
+    'Pick up groceries (18:30).',
+  ]) {
+    const refusal = await ask(
+      alpha,
+      'reminder_create',
+      {
+        title: 'Pick up groceries',
+        body,
+        kind: 'at',
+        at: '2026-11-21T18:30:00Z',
+      },
+      'Please remind me to pick up groceries tomorrow at 6:30 pm, Lisbon time.',
+    );
+    assert.match(refusal, /delivery time only in the schedule/);
+    assert.deepEqual(json(root, ['reminder', 'list']), beforeReminders);
+  }
   const ordinary = JSON.parse(
     await ask(
       alpha,
@@ -997,7 +1199,16 @@ test('Pi discovery loads scoped people and scratchpad tools across restarts', as
       reminder,
       'Use exact body but no block here.',
     ),
-    /requires one fenced text block/,
+    /requires exactly one fenced text block or one quoted span/,
+  );
+  assert.match(
+    await ask(
+      alpha,
+      'reminder_create',
+      reminder,
+      'Use exact body: “ONE” or “TWO”.',
+    ),
+    /requires exactly one fenced text block or one quoted span/,
   );
   const saved = JSON.parse(
     await ask(
@@ -1010,6 +1221,18 @@ test('Pi discovery loads scoped people and scratchpad tools across restarts', as
   assert.equal(
     json(root, ['reminder', 'show', saved.id]).body,
     'PUNCTUATION DROPPED.\nSecond line!',
+  );
+  const quoted = JSON.parse(
+    await ask(
+      alpha,
+      'reminder_create',
+      { ...reminder, at: '2026-11-21T18:30:00Z' },
+      'Remind me with this exact wording: ‘KEEP PUNCTUATION, twice! 6:30 pm’',
+    ),
+  );
+  assert.equal(
+    json(root, ['reminder', 'show', quoted.id]).body,
+    'KEEP PUNCTUATION, twice! 6:30 pm',
   );
 
   const note = JSON.parse(
@@ -1357,18 +1580,355 @@ test('first contact greets warmly, a name is the user’s to give, and the greet
       '\n\n',
     );
   const first = read(undefined);
-  assert.match(first, /first thing they have said to you/);
-  assert.match(first, /meeting your person/);
+  assert.match(first, /one optional invitation/);
+  assert.match(first, /immediate task/);
+  assert.doesNotMatch(first, /Unfilled profile fields/);
   assert.match(first, /Never argue about identity/);
   assert.match(
     first,
     /A statement establishing what they call you is a standing fact/,
   );
-  assert.match(first, /never ask the user to name you/i);
-  assert.match(first, /Greet them once, warmly and briefly/);
+  assert.match(first, /Respect a skip/);
+  assert.match(first, /just hatched/);
   assert.match(first, /Help first\. Be warm, direct, and curious/);
   await new Onboarding(ws, clock).settle('1', 1);
   const later = read(undefined);
-  assert.doesNotMatch(later, /first thing they have said to you/);
+  assert.doesNotMatch(later, /just hatched/);
+  new Onboarding(ws, clock).control('resume');
+  assert.doesNotMatch(read(undefined), /just hatched/);
   assert.match(later, /Never argue about identity/);
+});
+test('a long request keeps matching passages ahead of lists and labels historical tasks', async (t) => {
+  const root = fixture(t);
+  const ws = new Workspace(root, 'alpha');
+  const store = new MemoryStore(ws);
+  const lists = new RecordStore(ws, 'lists');
+  for (let i = 0; i < 4; i++) {
+    lists.create({
+      title: 'Unrelated list ' + i,
+      source: 'owner:fixture',
+      body: Array.from(
+        { length: 12 },
+        (_, j) =>
+          '- [ ] Item ' + j + ' ' + 'Unrelated checklist detail '.repeat(5),
+      ).join('\n'),
+    });
+  }
+  await store.create({
+    category: 'facts',
+    title: 'Old route',
+    body:
+      'An unrelated opening. '.repeat(18) +
+      'I no longer use the Faról route 🚀.',
+    source: 'owner:fixture',
+  });
+  const task = await store.create({
+    category: 'tasks',
+    title: 'Orchid',
+    body: 'Water the orchid.',
+    source: 'owner:fixture',
+    due: '2026-12-10',
+  });
+  await store.setStatus(task.id, 'done');
+  assert.match(
+    store.recall('Faról')[0].excerpt,
+    /I no longer use the Faról route 🚀/,
+  );
+  const clock = () => Date.UTC(2026, 11, 12);
+  const scan = t.mock.method(store, 'scan');
+  const guide = instructions(
+    ws,
+    clock,
+    undefined,
+    store,
+    'General background. '.repeat(80) +
+      'What about the Faról route and the Orchid?',
+  );
+  assert.match(guide.turn, /I no longer use the Faról route 🚀/);
+  assert.match(guide.turn, /\[tasks.*done.*due: 2026-12-10\].*Orchid/);
+  assert.doesNotMatch(guide.turn, /Unrelated checklist detail/);
+  assert.equal(scan.mock.callCount(), 1);
+});
+test('identical successful recall reads return two full results per turn', async (t) => {
+  const root = fixture(t);
+  const store = new MemoryStore(new Workspace(root, 'alpha'));
+  const model = { provider: 'ollama', modelId: 'lfm3:1.7b' };
+  const lighthouse = 'Lighthouse '.repeat(60) + 'route evidence';
+  await store.create({
+    category: 'facts',
+    title: 'Lighthouse',
+    body: lighthouse,
+    source: 'owner:fixture',
+  });
+  let rounds = [];
+  let replies = 0;
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    const { messages } = JSON.parse(init.body);
+    const last = messages.at(-1);
+    if (last.role === 'tool') rounds.push(last.content);
+    const done = rounds.length === 7;
+    const delta = done
+      ? { content: 'Finished checking.' }
+      : {
+          tool_calls: [
+            {
+              index: 0,
+              id: 'recall-' + ++replies,
+              type: 'function',
+              function: {
+                name: 'memory_recall',
+                arguments: JSON.stringify({
+                  query: rounds.length === 6 ? 'route' : 'Lighthouse',
+                }),
+              },
+            },
+          ],
+        };
+    return new Response(
+      `data: ${JSON.stringify({
+        id: 'recall-round',
+        object: 'chat.completion.chunk',
+        model: model.modelId,
+        choices: [
+          {
+            index: 0,
+            delta: { role: 'assistant', ...delta },
+            finish_reason: done ? 'stop' : 'tool_calls',
+          },
+        ],
+      })}\n\ndata: [DONE]\n\n`,
+      { headers: { 'content-type': 'text/event-stream' } },
+    );
+  });
+  for (const request of ['recall-first', 'recall-followup']) {
+    rounds = [];
+    const runtime = await openRuntime(store, model, () =>
+      Date.UTC(2026, 11, 12),
+    );
+    try {
+      assert.equal(
+        (await runtime.turn({ request, prompt: 'Check the Lighthouse route.' }))
+          .status,
+        'done',
+      );
+    } finally {
+      await runtime.close();
+    }
+    const full = rounds.slice(0, 6).filter((reply) => reply.startsWith('['));
+    t.diagnostic(
+      `identical reads with full results: ${full.length}/6; bytes: ${Buffer.byteLength(rounds.slice(0, 6).join(''))}`,
+    );
+    assert.equal(full.length, 2);
+    assert.ok(
+      rounds[6].startsWith('['),
+      'changed query receives a full result',
+    );
+  }
+});
+test('a prior recall result is revalidated before the next provider request', async (t) => {
+  const root = fixture(t);
+  const store = new MemoryStore(new Workspace(root, 'alpha'));
+  const model = { provider: 'ollama', modelId: 'lfm3:1.7b' };
+  const secret = 'ECLIPSE-407-PRIVATE';
+  const fact = await store.create({
+    category: 'facts',
+    title: 'The archive code',
+    body: 'The archive code is ' + secret + '.',
+    source: 'owner:fixture',
+  });
+  const requests = [];
+  let recall = true;
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    const payload = JSON.parse(init.body);
+    requests.push(payload);
+    const call = recall;
+    recall = false;
+    const delta = call
+      ? {
+          tool_calls: [
+            {
+              index: 0,
+              id: 'archive-recall',
+              type: 'function',
+              function: {
+                name: 'memory_recall',
+                arguments: JSON.stringify({ query: 'archive code' }),
+              },
+            },
+          ],
+        }
+      : {
+          content:
+            requests.length === 2 ? 'It was ' + secret + '.' : 'Checked.',
+        };
+    return new Response(
+      `data: ${JSON.stringify({
+        id: 'archive-request',
+        object: 'chat.completion.chunk',
+        model: model.modelId,
+        choices: [
+          {
+            index: 0,
+            delta: { role: 'assistant', ...delta },
+            finish_reason: call ? 'tool_calls' : 'stop',
+          },
+        ],
+      })}\n\ndata: [DONE]\n\n`,
+      { headers: { 'content-type': 'text/event-stream' } },
+    );
+  });
+  async function turn(request, prompt) {
+    const runtime = await openRuntime(store, model, () =>
+      Date.UTC(2026, 11, 12),
+    );
+    try {
+      let entry;
+      assert.equal(
+        (
+          await runtime.turn(
+            { request, prompt },
+            undefined,
+            undefined,
+            false,
+            undefined,
+            (e) => {
+              entry = e.input_entry;
+            },
+          )
+        ).status,
+        'done',
+      );
+      return entry;
+    } finally {
+      await runtime.close();
+    }
+  }
+  await turn(
+    'read',
+    'The archive code is ' + secret + '. Can you check the archive?',
+  );
+  assert.match(JSON.stringify(requests.at(-1)), new RegExp(secret));
+  await store.forget(fact.id);
+  const short = await store.create({
+    category: 'facts',
+    title: 'Nickname',
+    body: 'Art',
+    source: 'owner:fixture',
+  });
+  await turn('mention', 'Call me “Art”.');
+  await turn(
+    'json',
+    JSON.stringify({ note: '{"alias":"\\u0041rt"}', label: 'hidden-json' }),
+  );
+  await store.forget(short.id);
+  await turn('forgotten', 'Can we start tomorrow?');
+  assert.match(JSON.stringify(requests.at(-1)), /Can we start tomorrow/);
+  assert.doesNotMatch(JSON.stringify(requests.at(-1)), /“Art”|hidden-json/);
+  await store.restore(short.id);
+  const entry = await turn('origin', 'My garden alias is Sunbeam.');
+  const { scopeOf } = await import('../dist/pi/sessions.js');
+  const corrected = await store.create({
+    category: 'facts',
+    title: 'Garden alias',
+    body: 'Sunshine',
+    source: `pi:${scopeOf(store.ws)}${ROOT_CONVERSATION_ID}:${entry}`,
+  });
+  await store.forget(corrected.id);
+  await turn('hidden-origin', 'Tell me about tomorrow.');
+  assert.ok(!JSON.stringify(requests.at(-1)).includes('Sunbeam'));
+  await store.restore(corrected.id);
+  assert.doesNotMatch(JSON.stringify(requests.at(-1)), new RegExp(secret));
+  const reader = await openRuntime(store);
+  try {
+    const { sessionView } = await import('../dist/pi/sessions.js');
+    const localHistory = await sessionView(
+      store.ws,
+      reader.harness,
+      'search',
+      secret,
+    );
+    assert.match(JSON.stringify(localHistory), new RegExp(secret));
+  } finally {
+    await reader.close();
+  }
+  await store.restore(fact.id);
+  await turn('restored', 'Hello again.');
+  assert.match(JSON.stringify(requests.at(-1)), new RegExp(secret));
+});
+
+test('Pi compaction retains clean summaries and hides paraphrases after restart', async (t) => {
+  const { Harness } = await import('@earendil-works/pi-durable');
+  const { BACKGROUND_CONTEXT: ctx } =
+    await import('@earendil-works/chord/context');
+  const open = Harness.open;
+  let writer;
+  t.mock.method(Harness, 'open', async function (storage, options, context) {
+    options.settings.compaction = {
+      reserveTokens: 1024,
+      backgroundTokens: 0,
+      keepRecentTokens: 30,
+    };
+    const h = await open.call(this, storage, options, context);
+    if (!options.readOnly) writer = h;
+    return h;
+  });
+  const store = new MemoryStore(new Workspace(fixture(t), 'alpha'));
+  const model = { provider: 'ollama', modelId: 'lfm3:1.7b' };
+  const cedar = 'Project Cedar launches Monday';
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (_, init) => {
+    const body = JSON.parse(init.body);
+    requests.push(body);
+    const content = JSON.stringify(body).includes('<conversation>')
+      ? cedar
+      : 'Acknowledged.';
+    return new Response(
+      `data: ${JSON.stringify({ id: 'compact', object: 'chat.completion.chunk', model: model.modelId, choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
+      { headers: { 'content-type': 'text/event-stream' } },
+    );
+  });
+  async function turn(request, prompt, compact = false) {
+    const r = await openRuntime(store, model, () => Date.UTC(2026, 11, 12));
+    try {
+      assert.equal((await r.turn({ request, prompt })).status, 'done');
+      if (compact) {
+        const root = await writer.conversation(ROOT_CONVERSATION_ID, ctx);
+        const id = await root.compact(undefined, ctx);
+        const { outcome } = (await writer.waitForTask(id, ctx)).state;
+        assert.equal(outcome.status, 'completed');
+        assert.ok(outcome.result.submissionId);
+        assert.equal(
+          (
+            await (
+              await writer.submission(outcome.result.submissionId, ctx)
+            ).wait(ctx)
+          ).status,
+          'done',
+        );
+      }
+    } finally {
+      await r.close();
+    }
+  }
+  const save = (body) =>
+    store.create({
+      category: 'facts',
+      title: body,
+      body,
+      source: 'owner:fixture',
+    });
+  const orchid = await save('Orchid');
+  const launch = await save('Cedar release day is Monday');
+  await turn('launch', 'Cedar release day is Monday');
+  await turn('keep', 'Independent recent text. '.repeat(15), true);
+  await store.forget(orchid.id);
+  await turn('later', 'Another independent question. '.repeat(15));
+  assert.ok(JSON.stringify(requests.at(-1)).includes(cedar));
+  await turn('more', 'Recent question. '.repeat(20), true);
+  await store.forget(launch.id);
+  await turn('private', 'What is left?');
+  assert.ok(!JSON.stringify(requests.at(-1)).includes(cedar));
+  await store.restore(launch.id);
+  await turn('restore-summary', 'And now?');
+  assert.ok(JSON.stringify(requests.at(-1)).includes(cedar));
 });

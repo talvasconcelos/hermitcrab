@@ -306,6 +306,133 @@ test('named model tuning applies to interactive requests and clears on the same 
   ]);
 });
 
+for (const modelId of [
+  'deepseek/deepseek-v4.1-flash',
+  'thinkingmachines/inkling-2-mini',
+]) {
+  test(`serialized ${modelId} requests keep the history prefix as time advances`, async (t) => {
+    const root = fixture(t);
+    const ws = new Workspace(root, 'alpha');
+    const selected = { provider: 'openrouter', modelId };
+    let now = Date.parse('2026-03-28T23:59:30.000Z');
+    initOnboarding(ws.state, now);
+    json(root, ['onboarding', 'complete']);
+    json(root, ['config', 'set', 'timezone', 'Europe/Lisbon']);
+    json(root, ['config', 'set', 'hosted', `openrouter/${modelId}`]);
+    const priorKey = process.env.OPENROUTER_API_KEY;
+    process.env.OPENROUTER_API_KEY = 'synthetic-not-a-real-credential';
+    t.after(() => {
+      if (priorKey === undefined) delete process.env.OPENROUTER_API_KEY;
+      else process.env.OPENROUTER_API_KEY = priorKey;
+    });
+    const requests = [];
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+      assert.equal(new URL(url).hostname, 'openrouter.ai');
+      requests.push(JSON.parse(init.body));
+      const chunk = {
+        id: 'prefix-fixture',
+        object: 'chat.completion.chunk',
+        model: modelId,
+        choices: [
+          {
+            index: 0,
+            delta: { role: 'assistant', content: 'OK' },
+            finish_reason: 'stop',
+          },
+        ],
+      };
+      return new Response(
+        `data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`,
+        {
+          headers: { 'content-type': 'text/event-stream' },
+        },
+      );
+    });
+    const times = [];
+    for (let i = 0; i < 11; i++) {
+      times.push(new Date(now).toISOString());
+      const runtime = await openRuntime(
+        new MemoryStore(ws),
+        selected,
+        () => now,
+      );
+      try {
+        const result = await runtime.turn({
+          request: `prefix-${i}`,
+          prompt: 'Answer briefly.',
+        });
+        assert.equal(result.status, 'done');
+        await runtime.afterReply();
+      } finally {
+        await runtime.close();
+      }
+      now += i === 1 ? 3_600_000 : 61_000;
+    }
+    assert.equal(requests.length, 11);
+    let shared = 0;
+    for (let i = 1; i < requests.length; i++) {
+      const previous = requests[i - 1];
+      const current = requests[i];
+      assert.deepEqual(current.tools, previous.tools);
+      if (
+        JSON.stringify(current.messages.slice(0, previous.messages.length)) ===
+        JSON.stringify(previous.messages)
+      )
+        shared++;
+    }
+    t.diagnostic(
+      `exact messages prefixes: ${shared}/10; tools: ${requests[0].tools.length}; tool bytes: ${Buffer.byteLength(JSON.stringify(requests[0].tools))}`,
+    );
+    assert.equal(shared, 10);
+    for (const [i, request] of requests.entries()) {
+      const current = request.messages.at(-1);
+      assert.equal(current.role, 'user');
+      assert.match(JSON.stringify(current.content), /Host context/);
+      assert.ok(JSON.stringify(current.content).includes(times[i]));
+      assert.ok(JSON.stringify(current.content).includes('Answer briefly.'));
+    }
+    assert.match(
+      JSON.stringify(requests[1].messages.at(-1).content),
+      /2026-03-29 00:00/,
+    );
+    assert.match(
+      JSON.stringify(requests[2].messages.at(-1).content),
+      /2026-03-29 02:00/,
+    );
+    const admittedTime = new Date(now).toISOString();
+    let admitted;
+    const interrupted = await openRuntime(
+      new MemoryStore(ws),
+      selected,
+      () => now,
+    );
+    try {
+      await assert.rejects(
+        interrupted.turn(
+          { request: 'prefix-recovery', prompt: 'Check the original time.' },
+          (token) => {
+            admitted = token;
+            throw new Error('Simulated restart after admission.');
+          },
+        ),
+        /Simulated restart after admission/,
+      );
+    } finally {
+      await interrupted.close();
+    }
+    now += 86_400_000;
+    const resumed = await openRuntime(new MemoryStore(ws), selected, () => now);
+    try {
+      assert.equal((await resumed.turn({ resume: admitted })).status, 'done');
+      const restored = requests.at(-1).messages.at(-1).content;
+      assert.ok(restored.includes(admittedTime));
+      assert.ok(!restored.includes(new Date(now).toISOString()));
+    } finally {
+      await resumed.close();
+    }
+  });
+}
+
 test('a refused correction exposes only current source sentences and accepts an exact retry', async (t) => {
   const root = fixture(t);
   const ws = new Workspace(root, 'alpha');
@@ -353,6 +480,7 @@ test('a refused correction exposes only current source sentences and accepts an 
       arguments: JSON.stringify({ query: 'hallway paint' }),
     },
     correct('Hallway paint: Dune-48.'),
+    correct('Please correct my hallway paint note.'),
     correct(updated),
   ];
   let step = 0;
@@ -361,7 +489,7 @@ test('a refused correction exposes only current source sentences and accepts an 
   const requests = t.mock.method(globalThis, 'fetch', async (_url, init) => {
     const body = JSON.parse(init.body);
     seen.push(body.messages);
-    if (step === 2) revisionAtRefusal = store.show(original.id).revision;
+    if (step === 3) revisionAtRefusal = store.show(original.id).revision;
     const call = calls[step++];
     const delta = call
       ? {
@@ -395,15 +523,12 @@ test('a refused correction exposes only current source sentences and accepts an 
       prompt,
     });
     assert.equal(result.status, 'done');
-    assert.equal(requests.mock.callCount(), 4);
+    assert.equal(requests.mock.callCount(), 5);
+    assert.match(seen[3].at(-1).content, /nothing was changed/);
     const feedback = seen[2].at(-1).content;
     assert.match(feedback, /This turn read untrusted content/);
-    assert.ok(
-      feedback.includes(
-        JSON.stringify(['Please correct my hallway paint note.', updated]),
-      ),
-    );
-    assert.doesNotMatch(feedback, /Quoted-99|Fenced-99/);
+    assert.ok(feedback.includes(JSON.stringify([updated])));
+    assert.doesNotMatch(feedback, /Please correct|Quoted-99|Fenced-99/);
     const auditText = readFileSync(
       join(ws.system, 'audit', 'audit.jsonl'),
       'utf8',
@@ -424,6 +549,36 @@ test('a refused correction exposes only current source sentences and accepts an 
     assert.equal(revisionAtRefusal, original.revision);
     assert.equal(store.show(original.id).body, updated);
     assert.equal(otherStore.show(foreign.id).revision, foreign.revision);
+
+    const merge =
+      'Can you merge my Markdown and bullet preferences into one saved note?';
+    const preferences = [];
+    for (const body of [
+      'Use Markdown for Atlas.',
+      'For lists, bullets work best for me.',
+    ]) {
+      const entry = await store.create({
+        category: 'facts',
+        title: body,
+        body,
+        source: 'owner:cli',
+      });
+      preferences.push(store.show(entry.id));
+    }
+    const { id, revision } = preferences[1];
+    calls[step] = {
+      name: 'memory_correct',
+      arguments: JSON.stringify({ id, revision, body: merge }),
+    };
+    await runtime.turn({
+      request: 'unsafe-merge',
+      prompt: merge + ' Tell me what changed.',
+    });
+    assert.deepEqual(
+      preferences.map((item) => store.show(item.id)),
+      preferences,
+    );
+    assert.match(seen.at(-1).at(-1).content, /cannot merge/i);
   } finally {
     await runtime.close();
   }

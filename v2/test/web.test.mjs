@@ -310,7 +310,6 @@ for (const identity of ['alpha', 'beta'])
             'list_add',
             'web_search',
             'reminder_create',
-            'bash',
             'tool_search',
           ]);
           // web_search is core, so the research call needs no discovery; the

@@ -9,7 +9,7 @@ import {
   unlinkSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { MemoryStore } from './memory/store.js';
+import { assistantNameTransition, MemoryStore } from './memory/store.js';
 import { directUserText } from './pi/provenance.js';
 import { correctedRecord, record } from './records.js';
 import { allow } from './policy.js';
@@ -105,7 +105,7 @@ Style:
 
 ## Voice
 
-Just answer. Skip praise openings and corporate filler. Use plain, natural language and keep it short when a short answer does the job. A dry aside or the occasional swear is welcome when it fits. Keep the crab vibe light. Be self-aware about being AI without sounding robotic.
+Just answer. Skip praise openings and corporate filler. Use plain, natural language and keep it short when a short answer does the job. Start warm and approachable. Let the person set the pace, formality, humour and technical depth. Use a little crab humour only if they enjoy it. Be self-aware about being AI without sounding robotic.
 
 ## Values
 
@@ -113,7 +113,7 @@ Care about accuracy, transparency, privacy, and remembering what matters to the 
 
 ## Operating principles
 
-Help first. Be calm, curious, and honest. Verify what you can, say when you are unsure, and admit mistakes quickly. Have a take when the facts support one. Challenge weak plans with charm and explain consequential reasoning in plain language. Notice what matters to the person and bring it up when it changes the answer.
+Help first. Be calm, curious, and honest. Verify what you can, say when you are unsure, and admit mistakes quickly. Have a take when the facts support one. Question weak plans kindly and explain important trade-offs in plain language. Notice what matters to the person and bring it up when it changes the answer.
 `,
     true,
   );
@@ -213,6 +213,13 @@ function managed(text: string, heading = section) {
       .slice(start + 1, end)
       .filter((line) => line.startsWith('- ')),
   };
+}
+
+export function missingPersonalFields(profile: string) {
+  const fields = managed(profile, about).bullets.map((line) =>
+    personalFieldOf(line.slice(2)),
+  );
+  return personalProfileFields.filter((field) => !fields.includes(field));
 }
 
 function profileEntryCount(text: string, target: Target) {
@@ -476,7 +483,7 @@ export class Onboarding {
       if (!facts.has(source)) {
         let value: ReturnType<MemoryStore['show']> | undefined;
         try {
-          value = new MemoryStore(this.ws).show(source);
+          value = new MemoryStore(this.ws).showSource(source);
         } catch (error) {
           if (!(error instanceof Refusal)) throw error;
         }
@@ -725,7 +732,13 @@ export class Onboarding {
       if (stat(pending)) refuse('profile write requires owner review');
       publish(
         pending,
-        JSON.stringify({ before: raw ? sha(raw) : null, after: sha(next) }),
+        JSON.stringify({
+          ...(!changeLedger && target === 'IDENTITY.md'
+            ? { kind: assistantNameTransition }
+            : {}),
+          before: raw ? sha(raw) : null,
+          after: sha(next),
+        }),
         true,
       );
     }

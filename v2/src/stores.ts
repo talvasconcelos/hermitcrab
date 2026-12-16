@@ -20,15 +20,19 @@ import {
   scan,
   sources,
   stores,
+  withSourceOnce,
   statusOf,
   type KnowledgeCollection,
   type StoreName,
+  type Unreadable,
 } from './records.js';
 import { allow } from './policy.js';
 import {
   boundedBytes,
   bytes,
   folder,
+  localDay,
+  localTime,
   object,
   publish,
   refuse,
@@ -72,6 +76,60 @@ function contactOf(item: ReturnType<typeof record>): ContactFields {
   };
 }
 
+function validateContactFields(fields: ContactFields): ContactFields {
+  const normalized: ContactFields = {};
+  if (fields.role !== undefined) {
+    if (
+      typeof fields.role !== 'string' ||
+      !fields.role.trim() ||
+      fields.role.length > 40 ||
+      /[\u0000-\u001f\u007f]/u.test(fields.role)
+    )
+      refuse('invalid contact role');
+    normalized.role = fields.role.trim();
+  }
+  if (fields.status !== undefined) {
+    if (fields.status !== 'active' && fields.status !== 'inactive')
+      refuse('invalid contact status');
+    normalized.status = fields.status;
+  }
+  if (fields.timezone !== undefined) {
+    if (
+      typeof fields.timezone !== 'string' ||
+      !fields.timezone.trim() ||
+      fields.timezone.length > 80 ||
+      /[\u0000-\u001f\u007f]/u.test(fields.timezone)
+    )
+      refuse('invalid contact timezone');
+    try {
+      new Intl.DateTimeFormat('en', { timeZone: fields.timezone });
+    } catch {
+      refuse('invalid contact timezone');
+    }
+    normalized.timezone = fields.timezone.trim();
+  }
+  for (const [key, values] of [
+    ['aliases', fields.aliases],
+    ['tags', fields.tags],
+  ] as const) {
+    if (values === undefined) continue;
+    if (
+      !Array.isArray(values) ||
+      values.length > 20 ||
+      values.some(
+        (value) =>
+          typeof value !== 'string' ||
+          !value.trim() ||
+          value.length > 120 ||
+          /[\p{Cc}]/u.test(value),
+      )
+    )
+      refuse('invalid contact aliases or tags');
+    normalized[key] = values.map((value) => value.trim());
+  }
+  return normalized;
+}
+
 function contactRecord(
   item: ReturnType<typeof record>,
   body: string,
@@ -81,9 +139,10 @@ function contactRecord(
   doc.set(
     'contact',
     Object.fromEntries(
-      Object.entries({ ...contactOf(item), ...fields }).filter(
-        ([, value]) => value !== undefined,
-      ),
+      Object.entries({
+        ...contactOf(item),
+        ...validateContactFields(fields),
+      }).filter(([, value]) => value !== undefined),
     ),
   );
   return Buffer.from(`---\n${doc.toString().trimEnd()}\n---\n${body}`);
@@ -214,10 +273,13 @@ export function editItem(
   );
 }
 
-// Everyday stores hold readable Markdown records. They share the identity-scoped
-// record shape with memory, but not its correction journal: a stale revision is
-// refused, and removal moves the record to operational trash instead of rewriting it.
+// Everyday stores hold readable Markdown records with the same identity-scoped
+// revision history as memory: corrections keep exact pre-images in private state,
+// a stale revision is refused, and removal moves the record to operational trash.
 export class RecordStore {
+  // Files skipped by the last scan; see MemoryStore for the read/write split.
+  private unreadable: Unreadable[] = [];
+
   constructor(
     readonly ws: Workspace,
     readonly name: StoreName,
@@ -236,17 +298,41 @@ export class RecordStore {
   }
   private scan() {
     const byId = new Map<string, Item>();
+    const unreadable: Unreadable[] = [];
     // Only knowledge descends into its collection folders; every other store stays
     // flat, so a stray subfolder cannot hide a record or resurrect a retired one.
     for (const { record: item, path, name } of scan(
       this.dir(),
       this.name === 'knowledge' ? 1 : 0,
+      unreadable,
     )) {
       if (byId.has(item.id))
         refuse('ambiguous record ID; inspect the identity files');
       byId.set(item.id, { ...item, path, name });
     }
+    this.unreadable = unreadable;
     return byId;
+  }
+  get invalid() {
+    return this.unreadable.map(
+      ({ file, message }) => `${this.name}/${file}: ${message}`,
+    );
+  }
+  private requireReadable() {
+    const facts = this.scan();
+    if (!this.unreadable.length) return facts;
+    const shown = this.invalid.slice(0, 5).join('; ');
+    const rest =
+      this.unreadable.length > 5
+        ? ` and ${this.unreadable.length - 5} more`
+        : '';
+    refuse(
+      `unreadable ${this.name} files: ${shown}${rest}. Fix the frontmatter in those files before saving.`,
+      'store_unreadable',
+    );
+  }
+  assertReadable() {
+    this.requireReadable();
   }
   // The frontmatter field wins; a hand-filed document keeps its folder, so moving a
   // file between collections by hand is enough to reclassify it.
@@ -257,9 +343,9 @@ export class RecordStore {
       defaultCollection
     );
   }
-  private item(id: string) {
+  private item(id: string, facts = this.scan()) {
     if (!uuid.test(id)) refuse('invalid record ID');
-    const found = this.scan().get(id);
+    const found = facts.get(id);
     if (!found) refuse('record not found');
     return found;
   }
@@ -420,25 +506,31 @@ export class RecordStore {
     if (this.name !== 'lists') refuse('checklists are available for lists');
     return [...this.scan().values()]
       .sort((a, b) => a.title.localeCompare(b.title))
-      .flatMap((item) => {
+      .map((item) => {
         let view;
         try {
           view = checklistView(item.body);
         } catch (error) {
           if (!(error instanceof Refusal)) throw error;
-          return [];
-        }
-        if (!view.remainingCount) return [];
-        return [
-          {
+          return {
             id: item.id,
             title: item.title,
-            remaining: view.remainingCount,
-            completed: view.completedCount,
-            items: view.items.filter((row) => !row.done).slice(0, 10),
-          },
-        ];
-      });
+            invalidChecklist: true as const,
+          };
+        }
+        if (!view.remainingCount) return;
+        return {
+          id: item.id,
+          title: item.title,
+          remaining: view.remainingCount,
+          completed: view.completedCount,
+          items: view.items.filter((row) => !row.done).slice(0, 10),
+          ...(view.remainingCount > 10
+            ? { itemsTruncated: true as const }
+            : {}),
+        };
+      })
+      .filter((row) => row !== undefined);
   }
   show(id: string) {
     const item = this.item(id);
@@ -482,6 +574,7 @@ export class RecordStore {
       refuse('invalid record body');
     if (!input.source.trim() || input.source.length > 500)
       refuse('invalid record provenance');
+    const facts = this.requireReadable();
     let collection: KnowledgeCollection | undefined;
     if (this.name === 'knowledge') {
       collection =
@@ -493,7 +586,7 @@ export class RecordStore {
           `invalid knowledge collection; use ${knowledgeCollections.join(', ')}`,
         );
     }
-    const existing = [...this.scan().values()].filter(
+    const existing = [...facts.values()].filter(
       (item) =>
         item.title === title &&
         item.body === input.body &&
@@ -514,7 +607,7 @@ export class RecordStore {
         title,
         type: this.name,
         ...(collection ? { collection } : {}),
-        journal: this.now().toISOString().slice(0, 10),
+        journal: localDay(this.now(), this.ws.authorize().timezone ?? 'UTC'),
         provenance: [input.source],
       },
       input.body,
@@ -532,18 +625,21 @@ export class RecordStore {
       revision: sha(raw),
     };
   }
-  // A checklist edit keeps the displaced bytes as an exact pre-image, so a toggle is
-  // reviewable and reversible without a second place to store list content.
-  private revisions(id: string) {
+  // Every change keeps the displaced bytes as an exact pre-image, so a
+  // correction is reviewable and reversible without a second vault copy.
+  private orders(id: string) {
     const root = join(this.ws.state, 'store-versions', this.name, id);
     if (!stat(root)) return [];
     return readdirSync(folder(root))
       .filter((name) => /^[0-9]{12}\.md$/.test(name))
-      .map((name) => Number(name.slice(0, -3)))
+      .map((name) => {
+        if (!Number(name.slice(0, -3))) refuse('invalid snapshot order');
+        return Number(name.slice(0, -3));
+      })
       .sort((a, b) => a - b);
   }
   private snapshot(item: Item) {
-    const order = (this.revisions(item.id).at(-1) ?? 0) + 1;
+    const order = (this.orders(item.id).at(-1) ?? 0) + 1;
     const root = folder(
       join(folder(join(this.ws.state, 'store-versions'), true), this.name),
       true,
@@ -552,38 +648,107 @@ export class RecordStore {
     publish(join(dir, `${String(order).padStart(12, '0')}.md`), item.raw, true);
     return order;
   }
-  update(id: string, revision: string, body: string, contact?: ContactFields) {
+  update(
+    id: string,
+    revision: string,
+    body: string,
+    contact?: ContactFields,
+    source?: string,
+  ) {
     if (
       (this.name !== 'lists' && this.name !== 'scratchpads' && !body.trim()) ||
       body.length > 32_768 ||
       body.includes('\0')
     )
       refuse('invalid record body');
-    const item = this.item(id);
+    if (
+      source !== undefined &&
+      (typeof source !== 'string' ||
+        !source.trim() ||
+        source.length > 500 ||
+        /[\u0000\r\n]/u.test(source))
+    )
+      refuse('invalid fact provenance');
+    const facts = this.requireReadable();
+    const item = this.item(id, facts);
     if (item.revision !== revision) refuse('stale revision');
-    const raw =
+    let raw: Buffer =
       this.name === 'people' && contact
         ? contactRecord(item, body, contact)
         : Buffer.from(item.header + body);
     if (raw.equals(item.raw)) return { status: 'unchanged', id, revision };
-    if (this.name === 'lists') this.snapshot(item);
+    if (source !== undefined) raw = withSourceOnce(raw, source);
+    this.snapshot(item);
     publish(item.path, raw);
-    return { status: 'updated', id, store: this.name, revision: sha(raw) };
+    return {
+      status: 'updated',
+      id,
+      store: this.name,
+      revision: sha(raw),
+      version: this.orders(id).at(-1),
+    };
+  }
+  // Inspect the current record together with its ordered pre-images. The
+  // history is identity-local private state and stays out of the vault.
+  revisions(id: string) {
+    const facts = this.requireReadable();
+    const item = this.item(id, facts);
+    return {
+      id,
+      store: this.name,
+      revision: item.revision,
+      revisions: this.orders(id).map((order) => {
+        const path = join(
+          this.ws.state,
+          'store-versions',
+          this.name,
+          id,
+          `${String(order).padStart(12, '0')}.md`,
+        );
+        const raw = bytes(path);
+        if (!raw || record(raw).id !== id) refuse('invalid snapshot binding');
+        const previous = record(raw);
+        const info = stat(path);
+        return {
+          version: order,
+          revision: previous.revision,
+          sources: sources(raw),
+          createdAt: (info?.mtime ?? new Date(0)).toISOString(),
+          body: previous.body,
+        };
+      }),
+    };
   }
   undo(id: string, version?: number) {
-    if (this.name !== 'lists') refuse('undo is available for checklists');
-    const item = this.item(id);
-    const selected = version ?? this.revisions(id).at(-1);
+    if (!uuid.test(id)) refuse('invalid record ID');
+    const facts = this.requireReadable();
+    const item = this.item(id, facts);
+    const selected = version ?? this.orders(id).at(-1);
     if (selected === undefined) refuse('no snapshot');
+    if (
+      !Number.isSafeInteger(selected) ||
+      selected < 1 ||
+      selected > 999999999999
+    )
+      refuse('invalid snapshot order');
     const name = `${String(selected).padStart(12, '0')}.md`;
     const previous = bytes(
       join(this.ws.state, 'store-versions', this.name, id, name),
     );
     if (!previous || record(previous).id !== id) refuse('snapshot not found');
-    return this.update(id, item.revision, record(previous).body);
+    this.snapshot(item);
+    publish(item.path, previous);
+    return {
+      status: 'updated',
+      id,
+      store: this.name,
+      revision: sha(previous),
+      version: selected,
+    };
   }
   remove(id: string) {
-    const item = this.item(id);
+    const facts = this.requireReadable();
+    const item = this.item(id, facts);
     const trash = folder(
       join(folder(join(this.ws.system, 'trash'), true), this.ws.identity),
       true,
@@ -596,13 +761,12 @@ export class RecordStore {
   }
   purge(id: string) {
     allow(this.ws, 'admin');
-    const item = this.item(id);
-    if (this.name === 'lists') {
-      const root = join(this.ws.state, 'store-versions', this.name);
-      if (stat(root)) {
-        const dir = join(folder(root), id);
-        if (stat(dir)) rmSync(folder(dir), { recursive: true });
-      }
+    const facts = this.requireReadable();
+    const item = this.item(id, facts);
+    const root = join(this.ws.state, 'store-versions', this.name);
+    if (stat(root)) {
+      const dir = join(folder(root), id);
+      if (stat(dir)) rmSync(folder(dir), { recursive: true });
     }
     unlinkSync(item.path);
     return { status: 'purged', id, store: this.name };
@@ -612,13 +776,16 @@ export class RecordStore {
 const date = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/u;
 
 // The journal is owner-readable narrative, not a record store: one append-only file
-// per UTC day. It is never rewritten and never carries a record ID.
+// per identity-local day. It is never rewritten and never carries a record ID.
 export class Journal {
   constructor(
     readonly ws: Workspace,
     private readonly now = () => new Date(),
   ) {}
 
+  private zone() {
+    return this.ws.authorize().timezone ?? 'UTC';
+  }
   private root(create = false) {
     this.ws.authorize();
     const path = join(this.ws.identityRoot, 'journal');
@@ -632,14 +799,16 @@ export class Journal {
       .map((name) => name.slice(0, -3))
       .sort();
   }
-  show(day = this.now().toISOString().slice(0, 10)) {
+  show(day = localDay(this.now(), this.zone())) {
     if (!date.test(day)) refuse('invalid journal date');
     const raw = bytes(join(this.root(), `${day}.md`));
     if (!raw) refuse('journal entry not found');
     return { date: day, body: raw.toString() };
   }
-  ensure(at = this.now()) {
-    const day = at.toISOString().slice(0, 10);
+  ensure(at = this.now(), selected?: string) {
+    const zone = this.zone();
+    const day = selected ?? localDay(at, zone);
+    if (!date.test(day)) refuse('invalid journal date');
     const path = join(this.root(true), `${day}.md`);
     const info = stat(path);
     if (info && !info.isFile()) refuse('invalid journal entry');
@@ -651,14 +820,20 @@ export class Journal {
       );
     return { day, path };
   }
-  append(text: string, idempotencyKey?: string, links: readonly string[] = []) {
+  append(
+    text: string,
+    idempotencyKey?: string,
+    links: readonly string[] = [],
+    selected?: string,
+  ) {
     const body = text.trim();
     if (!body || body.length > 4000 || body.includes('\0'))
       refuse('invalid journal entry');
     if (idempotencyKey !== undefined && !/^[a-f0-9]{64}$/u.test(idempotencyKey))
       refuse('invalid journal entry key');
     const at = this.now();
-    const { day, path } = this.ensure(at);
+    const zone = this.zone();
+    const { day, path } = this.ensure(at, selected);
     const existing = bytes(path)?.toString() ?? '';
     if (
       idempotencyKey &&
@@ -670,12 +845,7 @@ export class Journal {
       : '';
     appendFileSync(
       path,
-      `\n## ${at
-        .toISOString()
-        .slice(
-          11,
-          16,
-        )} UTC\n${idempotencyKey ? `<!-- journal:${idempotencyKey} -->\n` : ''}\n${body}\n${related}`,
+      `\n## ${localTime(at, zone)} ${zone}\n${idempotencyKey ? `<!-- journal:${idempotencyKey} -->\n` : ''}\n${body}\n${related}`,
       { mode: 0o600, flag: 'a' },
     );
     return { status: 'appended', date: day, revision: sha(bytes(path)!) };

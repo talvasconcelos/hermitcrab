@@ -77,7 +77,7 @@ async function fixture(t) {
   const socket = join(
     root,
     'system',
-    'hermitcrab-v2',
+    'hermitcrab',
     'alpha',
     'gateway',
     'local.sock',

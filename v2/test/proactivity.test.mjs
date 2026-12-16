@@ -61,7 +61,7 @@ test('legacy heartbeat settings leave existing workspaces usable without unsolic
       join(
         root,
         'system',
-        'hermitcrab-v2',
+        'hermitcrab',
         'alpha',
         'gateway',
         'local-outbox.jsonl',

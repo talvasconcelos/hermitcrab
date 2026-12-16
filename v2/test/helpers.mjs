@@ -4,7 +4,12 @@ import { spawnSync } from 'node:child_process';
 // envelope in one place so a provider-format change lands everywhere at once.
 
 /** One `chat.completion.chunk` SSE response for a text or tool-call delta. */
-export const sse = (content, finish_reason = 'stop', model = 'lfm3:1.7b') =>
+export const sse = (
+  content,
+  finish_reason = 'stop',
+  model = 'lfm3:1.7b',
+  usage,
+) =>
   new Response(
     'data: ' +
       JSON.stringify({
@@ -36,9 +41,19 @@ export const sse = (content, finish_reason = 'stop', model = 'lfm3:1.7b') =>
             finish_reason,
           },
         ],
+        ...(usage === undefined ? {} : { usage }),
       }) +
       '\n\ndata: [DONE]\n\n',
     { headers: { 'content-type': 'text/event-stream' } },
+  );
+
+/** Whether a provider request is the Sleep system prompt. */
+export const isSleepRequest = (request) =>
+  request.messages.some(
+    (message) =>
+      message.role === 'system' &&
+      typeof message.content === 'string' &&
+      message.content.includes('Return only one compact JSON object'),
   );
 
 /** One `hc` CLI invocation against a disposable workspace. */
@@ -56,5 +71,11 @@ export const cliRun =
         options.identity ?? 'alpha',
         ...args,
       ],
-      { encoding: 'utf8', timeout, env: { ...env, ...options.env } },
+      {
+        encoding: 'utf8',
+        timeout,
+        input: options.input,
+        cwd: options.cwd,
+        env: { ...env, ...options.env },
+      },
     );

@@ -2,7 +2,8 @@ import { createModels } from '@earendil-works/pi-ai/models';
 import { fuzzyFilter } from '@earendil-works/pi-tui';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { decode, npubEncode } from 'nostr-tools/nip19';
+import { generateSecretKey, getPublicKey } from 'nostr-tools';
+import { decode, npubEncode, nsecEncode } from 'nostr-tools/nip19';
 import { gatewayConfig } from './channel.js';
 import {
   numericId,
@@ -18,21 +19,21 @@ import { operator, type OperatorContext } from './operator.js';
 import { allow } from './policy.js';
 import {
   hostedAllowed,
+  isSupportedHostedModel,
   registerAll,
+  sleepDisclosure,
   supportsGuardedTransport,
 } from './providers.js';
 import {
   bytes,
   lockWorkspace,
   loopback,
-  memoryJobs,
   modelSpec,
   object,
   publish,
   refuse,
 } from './workspace.js';
 
-// Shared defaults from Faro's src/services/nostrRelay.js.
 export const defaultNostrRelays = [
   'wss://relay.damus.io',
   'wss://nos.lol',
@@ -138,28 +139,39 @@ export async function setup(
         matches = fuzzyFilter(choices, answer, ({ label }) => label);
       }
     };
-    const consent = async (model: { provider: string; modelId: string }) => {
+    const consent = async (
+      model: { provider: string; modelId: string },
+      purpose: 'chat' | 'sleep' = 'chat',
+    ) => {
       const local = registerAll(createModels(), ws);
-      if (local.has(model.provider) || hostedAllowed(ws.authorize(), model))
-        return;
+      const allowed = hostedAllowed(ws.authorize(), model);
+      if (local.has(model.provider)) return;
+      if (allowed && purpose !== 'sleep') return;
+      const sleep = purpose === 'sleep' ? sleepDisclosure(model) : undefined;
       process.stderr.write(
-        `\n${model.provider}/${model.modelId} runs online and may charge for usage.\nConversation data and relevant workspace context would leave this computer.\n` +
-          'Enabled memory jobs inherit the effective chat model unless assigned separately in settings.\n' +
-          'Distillation, reflection and journalling may therefore send conversation evidence online.\n' +
-          'Learning during chat uses the chat model separately from those jobs.\n',
+        sleep
+          ? `\n${sleep.text}\n`
+          : `\n${model.provider}/${model.modelId} runs online and may charge for usage.\nConversation data and relevant workspace context would leave this computer. Learning during chat uses the chat model separately from Sleep.\n`,
       );
       if (
-        (await ask('Allow this model to receive that data? (yes/no)', 'no')) !==
-        'yes'
+        (await ask(
+          sleep
+            ? sleep.question
+            : 'Allow this model to receive that data? (yes/no)',
+          'no',
+        )) !== 'yes'
       )
         refuse(
-          'Hosted access was not granted. No model was selected; run setup again to continue.',
+          sleep
+            ? `${sleep.refusal} Run setup again to continue.`
+            : 'Hosted access was not granted. No model was selected; run setup again to continue.',
         );
-      await run('config', [
-        'set',
-        'hosted',
-        `${model.provider}/${model.modelId}`,
-      ]);
+      if (!allowed)
+        await run('config', [
+          'set',
+          'hosted',
+          `${model.provider}/${model.modelId}`,
+        ]);
     };
     try {
       let configure = !selected;
@@ -169,15 +181,26 @@ export async function setup(
         const action = await choose('Settings', [
           { id: 'chat', label: 'Choose a chat model' },
           { id: 'connection', label: 'Add a model connection' },
-          { id: 'memory', label: 'Choose models for memory jobs' },
+          { id: 'memory', label: 'Choose a model for Sleep' },
           { id: 'login', label: 'Sign in to a provider' },
+          { id: 'timezone', label: 'Set the time zone for reminders' },
         ]);
         const configured = ws.config().models;
         const choices = Object.entries(configured).map(([id, model]) => ({
           id,
           label: `${id} — ${model.provider}/${model.modelId}`,
         }));
-        if (action === 'chat') {
+        if (action === 'timezone') {
+          const suggested =
+            ws.authorize().timezone ||
+            Intl.DateTimeFormat().resolvedOptions().timeZone ||
+            'UTC';
+          const zone = await ask(
+            'Time zone for reminders (for example Europe/Lisbon)',
+            suggested,
+          );
+          await run('config', ['set', 'timezone', zone]);
+        } else if (action === 'chat') {
           if (!choices.length)
             refuse('No named models. Add a connection in settings first.');
           const scope = await choose(
@@ -216,22 +239,17 @@ export async function setup(
           makeDefault = false;
         } else if (action === 'memory') {
           process.stderr.write(
-            'Distillation extracts memories; reflection reviews them; journal writes a daily summary.\nLearning during chat still uses the chat model. Already admitted jobs keep their model.\n',
+            'Sleep combines settled chat, tool failures and relevant notes into facts, topic merges, one lesson and the local-day journal. It runs at most once per local day after 30 idle minutes. Sleep starts off on every fresh identity; already admitted work keeps its model. Learning during chat still uses the chat model.\n',
           );
-          for (const kind of memoryJobs) {
-            const name = await choose(
-              kind === 'extraction' ? 'Distillation (extraction)' : kind,
-              [
-                { id: '--off', label: 'Off — do not run this job' },
-                { id: '--default', label: 'Follow the effective chat model' },
-                ...choices,
-              ],
-            );
-            const model =
-              name === '--default' ? identityModel(ws).ref : configured[name];
-            if (model) await consent(model);
-            await run('config', ['set', `background.${kind}`, name]);
-          }
+          const name = await choose('Sleep', [
+            { id: '--off', label: 'Off — do not run Sleep' },
+            { id: '--default', label: 'Follow the effective chat model' },
+            ...choices,
+          ]);
+          const model =
+            name === '--default' ? identityModel(ws).ref : configured[name];
+          if (model) await consent(model, 'sleep');
+          await run('config', ['set', 'background.sleep', name, '--yes']);
         } else {
           const models = createModels({
             credentials: new FileCredentialStore(ws),
@@ -396,10 +414,16 @@ export async function setup(
             );
           const modelId = await choose(
             'Choose a chat model',
-            available.map(({ id, name }) => ({
-              id,
-              label: name === id ? id : `${name} (${id})`,
-            })),
+            available
+              .sort(
+                (a, b) =>
+                  Number(isSupportedHostedModel(b.id)) -
+                  Number(isSupportedHostedModel(a.id)),
+              )
+              .map(({ id, name }) => ({
+                id,
+                label: `${name === id ? id : `${name} (${id})`}${isSupportedHostedModel(id) ? ' [supported]' : ''}`,
+              })),
           );
           selected = modelSpec({ provider, modelId });
           await consent(selected);
@@ -423,6 +447,15 @@ export async function setup(
       if (editSettings) {
         selected = identityModel(ws).ref;
         process.stderr.write((await run('status', [])).text + '\n');
+      }
+      if (!editSettings && process.stdin.isTTY && !ws.authorize().timezone) {
+        const suggested =
+          Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+        const zone = await ask(
+          'Time zone for reminders (for example Europe/Lisbon)',
+          suggested,
+        );
+        await run('config', ['set', 'timezone', zone]);
       }
       if (enableTelegram) {
         const config = gatewayConfig(ws, true);
@@ -501,8 +534,38 @@ export async function setup(
           nostrPubkey = provisionNostrKey(ws, config.nostr.pubkey);
         } else {
           let sender = await ask(
-            'Your Nostr public key (npub or hex, not nsec)',
+            'Your Nostr public key (npub or hex, never nsec; Enter to create a new account)',
           );
+          if (!sender) {
+            if (options.json || !process.stdin.isTTY || !process.stderr.isTTY)
+              refuse(
+                'Creating a Nostr account requires a private interactive terminal without --json.',
+              );
+            if (
+              (await ask(
+                'Only continue on a private, unrecorded screen. Show your new secret now? (yes/no)',
+                'no',
+              )) !== 'yes'
+            )
+              refuse('Nostr setup cancelled.');
+            const key = generateSecretKey();
+            try {
+              sender = getPublicKey(key);
+              process.stderr.write(
+                `Your public key: ${npubEncode(sender)}\nYour private key: ${nsecEncode(key)}\n` +
+                  'Back up the private key securely and import it into your NIP-17 client. Never send it in chat. HermitCrab cannot recover it. Clear terminal scrollback when done.\n',
+              );
+            } finally {
+              key.fill(0);
+            }
+            if (
+              (await ask('Have you saved your private key? (yes/no)', 'no')) !==
+              'yes'
+            )
+              refuse(
+                'Nostr setup cancelled. To resume with this account, enter its public key.',
+              );
+          }
           if (sender.startsWith('npub1')) {
             try {
               const decoded = decode(sender);
@@ -515,13 +578,16 @@ export async function setup(
             refuse(
               'enter your public key as npub or lowercase hex, not a secret key',
             );
-          const relay = relayURL(
-            await ask('Trusted NIP-17 inbox relay (wss://...)'),
+          const custom = await ask(
+            'Trusted NIP-17 inbox relay (wss://...; Enter for relay.damus.io, nos.lol, relay.primal.net and relay.nostr.com)',
           );
-          const defaults = await ask(
-            'Also use Faro public relay defaults (relay.damus.io, nos.lol, relay.primal.net, relay.nostr.com)? (yes/no)',
-            'yes',
-          );
+          const relay = custom ? relayURL(custom) : undefined;
+          const defaults = relay
+            ? await ask(
+                'Also use the default relays (relay.damus.io, nos.lol, relay.primal.net, relay.nostr.com)? (yes/no)',
+                'yes',
+              )
+            : 'yes';
           if (!['yes', 'no'].includes(defaults)) refuse('answer yes or no');
           const row = { identity: ws.identity, command: 'setup.nostr' };
           options.trail.record('owner.attempt', row);
@@ -532,7 +598,7 @@ export async function setup(
             pubkey: nostrPubkey,
             relays: [
               ...new Set([
-                relay,
+                ...(relay ? [relay] : []),
                 ...(defaults === 'yes' ? defaultNostrRelays.map(relayURL) : []),
               ]),
             ],
@@ -560,11 +626,14 @@ export async function setup(
   }
   const doctor = await run('doctor', []);
   const ready = object(doctor.json) && doctor.json.ok === true;
+  const timezone = ws.authorize().timezone;
   return {
     json: {
       identity: ws.identity,
       model: selected,
       doctor: doctor.json,
+      timezone: timezone ?? 'UTC',
+      timezoneConfigured: Boolean(timezone),
       ...(nostrPubkey ? { nostrPubkey } : {}),
       ...(telegramBotId ? { telegramBotId } : {}),
     },
@@ -572,6 +641,9 @@ export async function setup(
       selected
         ? `Workspace setup for ${ws.identity} uses ${selected.provider}/${selected.modelId}.`
         : 'No chat model configured. Choose one in settings.',
+      timezone
+        ? `Reminder time zone is ${timezone}.`
+        : 'Reminders use UTC until you choose a time zone in hc settings.',
       ...(!ready ? [doctor.text] : []),
       ...(nostrPubkey
         ? [
@@ -580,7 +652,7 @@ export async function setup(
         : []),
       ...(telegramBotId
         ? [
-            `Telegram bot ${telegramBotId} is configured. Open your bot in Telegram and send a private message from your bound account. The token is saved privately for gateway restarts.`,
+            `Telegram bot ${telegramBotId} is configured. Start the gateway, then send a private message from your bound Telegram account. A reply confirms the connection. The token is saved privately for gateway restarts.`,
           ]
         : []),
       ...(ready

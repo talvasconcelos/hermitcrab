@@ -30,6 +30,7 @@ CONSTITUTION.md
 current.md
 .agents/
 .claude/
+.pi/
 
 # Specs / planning notes (internal dev, never push)
 spec/

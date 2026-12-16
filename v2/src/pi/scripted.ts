@@ -34,11 +34,14 @@ export function scriptedProvider() {
       .slice(start + 1)
       .filter((m) => m.role === 'toolResult');
     let result = results.at(-1);
+    const sleep = context.messages.some(
+      (message) =>
+        message.role === 'system' &&
+        JSON.stringify(message).includes('Return only one compact JSON object'),
+    );
     let command: {
       id?: string;
       body?: string;
-      journal?: boolean;
-      task?: string;
       cutoff?: 'text' | 'thinking';
       rounds?: number;
       write?: { path: string; content: string };
@@ -68,7 +71,45 @@ export function scriptedProvider() {
     let content: FauxContentBlock[] = [
       { type: 'text', text: 'No fixture action requested.' },
     ];
-    if (typeof command.rounds === 'number' && command.rounds >= 0) {
+    if (sleep && input?.role === 'user') {
+      const raw =
+        typeof input.content === 'string'
+          ? input.content
+          : input.content
+              .filter((c) => c.type === 'text')
+              .map((c) => c.text)
+              .join('');
+      let evidence: { turns?: { turn: number; day: string }[] } = {};
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') evidence = parsed;
+      } catch {
+        /* Invalid evidence gets an empty envelope. */
+      }
+      const turns = Array.isArray(evidence.turns) ? evidence.turns : [];
+      const day = turns[0]?.day;
+      const labels = turns
+        .filter((turn) => turn.day === day)
+        .map((turn) => turn.turn);
+      content = [
+        {
+          type: 'text',
+          text: JSON.stringify({
+            facts: [],
+            merges: [],
+            lesson: null,
+            journal:
+              day && labels.length
+                ? {
+                    day,
+                    turns: labels,
+                    text: 'A quiet day of settled work.',
+                  }
+                : null,
+          }),
+        },
+      ];
+    } else if (typeof command.rounds === 'number' && command.rounds >= 0) {
       if (results.length < command.rounds)
         content = [call('whats_left', {}, `round${results.length}`)];
       else if (command.write && !results.some((m) => m.toolName === 'write'))
@@ -82,14 +123,7 @@ export function scriptedProvider() {
               : `Finished after ${results.length} tool rounds.`,
           },
         ];
-    } else if (!result && command.journal === true)
-      content = [{ type: 'text', text: 'A quiet day of settled work.' }];
-    else if (
-      !result &&
-      command.task?.startsWith('Classify these historical entries')
-    )
-      content = [{ type: 'text', text: '[]' }];
-    else if (!result && command.call)
+    } else if (!result && command.call)
       content = [call(command.call.name, command.call.arguments, 'direct')];
     else if (!result && typeof command.id === 'string')
       content = [call('memory_inspect', { id: command.id }, 'inspect')];

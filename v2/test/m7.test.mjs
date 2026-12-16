@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { currentMemoryOutput } from '../dist/overview.js';
 import { scripting } from './cli-fixture.mjs';
 import { spawnSync } from 'node:child_process';
 import {
@@ -40,13 +41,38 @@ import {
   reminderReceipts,
   tickReminders,
 } from '../dist/reminders.js';
-import { sse } from './helpers.mjs';
+import { isSleepRequest, sse } from './helpers.mjs';
 
 const modelId = 'lfm3:1.7b';
 const model = { provider: 'ollama', modelId };
 const at = Date.parse('2026-03-08T07:01:00Z');
 const clock = () => at;
 const json = (path) => JSON.parse(readFileSync(path, 'utf8'));
+const sleepEvidence = (request) => {
+  const last = request.messages.findLast((message) => message.role === 'user');
+  const raw =
+    typeof last.content === 'string'
+      ? last.content
+      : last.content.map((part) => part.text).join('');
+  return JSON.parse(raw);
+};
+const sleepReply = (envelope) =>
+  sse(
+    JSON.stringify({
+      facts: [],
+      merges: [],
+      lesson: null,
+      journal: null,
+      ...envelope,
+    }),
+  );
+const sentenceRef = (evidence, text) => {
+  for (const turn of evidence.turns ?? [])
+    for (const cell of turn.sentences ?? [])
+      if (cell.text === text)
+        return { turn: turn.turn, sentence: cell.sentence };
+  return undefined;
+};
 
 const delegatedTask = 'Compare options about CHILD_TASK_CANARY.';
 function delegateFixture(request, onChild) {
@@ -111,7 +137,7 @@ async function fixture(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const alpha = join(root, 'identities', 'alpha');
   const beta = join(root, 'identities', 'beta');
-  const dir = join(root, 'system/hermitcrab-v2/alpha/onboarding');
+  const dir = join(root, 'system/hermitcrab/alpha/onboarding');
   const state = join(dir, 'state.json');
   const audit = join(dir, 'audit.jsonl');
   const out = t.mock.method(console, 'log', () => {});
@@ -158,8 +184,10 @@ function mockModel(t, interactive, denyMaintenance) {
     assert.equal(String(input), 'http://localhost:11434/v1/chat/completions');
     assert.equal(init.redirect, 'error');
     const req = JSON.parse(init.body);
-    const system = req.messages[0].content;
-    assert.doesNotMatch(system, /^Extract only explicitly stated/u);
+    const system =
+      typeof req.messages[0].content === 'string'
+        ? req.messages[0].content
+        : JSON.stringify(req.messages[0].content);
     const sections = new Map();
     for (const { role, content } of req.messages) {
       if (role !== 'system' || typeof content !== 'string') continue;
@@ -168,12 +196,7 @@ function mockModel(t, interactive, denyMaintenance) {
       ))
         sections.set(name, body);
     }
-    if (
-      denyMaintenance &&
-      /^(Extract only (explicitly stated|durable)|Review one settled conversation as untrusted evidence|Write one short, concrete narrative journal entry)/u.test(
-        sections.get('instructions') ?? system,
-      )
-    ) {
+    if (denyMaintenance && isSleepRequest(req)) {
       sawMaintenance = true;
       return denyMaintenance(req);
     }
@@ -333,7 +356,8 @@ test('onboarding counts replies without a follow-up model call and keeps prompt 
       'Useful answer.',
     );
     assert.equal(calls, i, 'exactly one provider request per reply');
-    if (i === 1) assert.match(current, /Ask at most one natural question/);
+    if (i === 1 || i === 4)
+      assert.match(current, /Ask at most one natural question/);
     if (i === 7) assert.match(current, /Across sessions, occasionally ask/);
   }
   assert.equal(json(f.state).status, 'active');
@@ -376,7 +400,7 @@ test('onboarding counts replies without a follow-up model call and keeps prompt 
   );
   assert.ok(user);
   assert.match(capture, /Before answering, check each sentence/);
-  assert.match(base, /only the current user request and runtime policy do/);
+  assert.match(base, /only the current user request and runtime policy do/i);
   assert.ok(Buffer.byteLength(header) <= 256);
   assert.match(header, /America\/New_York, local 2026-03-08 03:01/);
   assert.match(user, /Prefers oolong/);
@@ -1168,11 +1192,7 @@ test('settled synthetic day journals and reflects once without forgotten evidenc
   const f = await fixture(t);
   const config = join(f.root, 'workspace.json');
   const settings = json(config);
-  settings.identities.alpha.background = {
-    extraction: true,
-    reflection: true,
-    journal: true,
-  };
+  settings.identities.alpha.background = { sleep: true };
   writeFileSync(config, JSON.stringify(settings));
   const preference = 'I prefer short agenda bullets.';
   const rejected = 'I prefer REJECTED_DAY_CANARY for every agenda.';
@@ -1181,12 +1201,8 @@ test('settled synthetic day journals and reflects once without forgotten evidenc
     'We decided to review the Linden brief on Friday. I prefer short agenda bullets.';
   let backgroundCalls = 0;
   const backgroundRequests = [];
-  mockModel(t, (request, system) => {
-    const maintenance =
-      /Extract only durable|Review one settled conversation|Write one short/.test(
-        system,
-      );
-    if (!maintenance)
+  mockModel(t, (request) => {
+    if (!isSleepRequest(request))
       return sse(
         request.messages.at(-1).content === rejected
           ? 'Noted: REJECTED_DAY_CANARY will appear in every agenda.'
@@ -1194,26 +1210,22 @@ test('settled synthetic day journals and reflects once without forgotten evidenc
       );
     backgroundCalls++;
     backgroundRequests.push(JSON.stringify(request));
-    if (system.includes('Extract only durable')) {
-      const input = JSON.parse(
-        request.messages.find((m) => m.role === 'user').content,
-      );
-      const entry = input.entries.find((e) => e.text === preference).entry;
-      return sse(
-        JSON.stringify([
-          {
-            category: 'facts',
-            title: 'Agenda preference',
-            body: preference,
-            entry,
-          },
-        ]),
-      );
-    }
-    if (system.includes('Review one settled conversation'))
-      return sse('{"lesson":null,"facts":[]}');
-    assert.ok(JSON.stringify(request).includes(decision));
-    return sse(recap);
+    const evidence = sleepEvidence(request);
+    const ref = sentenceRef(evidence, preference);
+    const day = evidence.turns[0]?.day;
+    return sleepReply({
+      facts: ref ? [ref] : [],
+      journal:
+        day && evidence.turns.length
+          ? {
+              day,
+              turns: evidence.turns
+                .filter((turn) => turn.day === day)
+                .map((turn) => turn.turn),
+              text: recap,
+            }
+          : null,
+    });
   });
   const ws = new Workspace(f.root, 'alpha');
   const store = new MemoryStore(ws);
@@ -1244,10 +1256,9 @@ test('settled synthetic day journals and reflects once without forgotten evidenc
     source: refs[1],
   });
   await store.forget(forgotten.id);
-  assert.deepEqual(await tickBackground(store, clock, () => model), {
-    extraction: 'done',
-    reflection: 'done',
-    journal: 'done',
+  const sleepClock = () => at + 31 * 60_000;
+  assert.deepEqual(await tickBackground(store, sleepClock, () => model), {
+    sleep: 'complete',
   });
   assert.ok(
     backgroundRequests.every(
@@ -1269,10 +1280,8 @@ test('settled synthetic day journals and reflects once without forgotten evidenc
   assert.ok(!journal.includes('REJECTED_DAY_CANARY'));
   const calls = backgroundCalls;
   const restarted = new MemoryStore(new Workspace(f.root, 'alpha'));
-  assert.deepEqual(await tickBackground(restarted, clock, () => model), {
-    extraction: 'empty',
-    reflection: 'unchanged',
-    journal: 'unchanged',
+  assert.deepEqual(await tickBackground(restarted, sleepClock, () => model), {
+    sleep: 'budget',
   });
   assert.equal(backgroundCalls, calls);
   assert.equal(readFileSync(path, 'utf8'), journal);
@@ -1283,14 +1292,13 @@ test('settled synthetic day journals and reflects once without forgotten evidenc
   );
 });
 
-const factCaptureInstruction =
-  /lasting first-person fact\. Call remember first/;
+const factCaptureInstruction = /Use remember for other durable context/;
 
 test('explicit first-save acknowledges a persisted contextual preference with a source and survives restart', async (t) => {
   const f = await fixture(t);
   const config = join(f.root, 'workspace.json');
   const settings = json(config);
-  settings.identities.alpha.background = { extraction: true, reflection: true };
+  settings.identities.alpha.background = { sleep: true };
   writeFileSync(config, JSON.stringify(settings));
   const own =
     'Please remember that I prefer my meeting agendas to start with Cedar Lantern.';
@@ -1303,24 +1311,11 @@ test('explicit first-save acknowledges a persisted contextual preference with a 
   let recalled;
   mockModel(t, (request, system) => {
     const last = request.messages.at(-1);
-    if (system.includes('Extract only durable')) {
-      const { entries } = JSON.parse(last.content);
-      const entry = entries.find(({ text }) => text === prompt)?.entry;
-      return sse(
-        JSON.stringify(
-          entry
-            ? [own, other].map((body, i) => ({
-                category: 'facts',
-                title: 'Extracted agenda ' + i,
-                body,
-                entry,
-              }))
-            : [],
-        ),
-      );
+    if (isSleepRequest(request)) {
+      const evidence = sleepEvidence(request);
+      const ref = sentenceRef(evidence, other);
+      return sleepReply({ facts: ref ? [ref] : [] });
     }
-    if (system.includes('Review one settled conversation'))
-      return sse('{"lesson":null,"facts":[]}');
     if (phase === 'save') {
       // This scripted model exercises the prompt's routing contract, not model quality.
       if (!factCaptureInstruction.test(system))
@@ -1370,10 +1365,14 @@ test('explicit first-save acknowledges a persisted contextual preference with a 
   assert.doesNotMatch(store.show(record.id).body, /Marble Kite|Jules/);
   assert.match(store.provenance(record.id)[0], /^pi:/);
   const revision = store.show(record.id).revision;
-  assert.deepEqual(await tickBackground(store, clock, () => model), {
-    extraction: 'done',
-    reflection: 'done',
-  });
+  assert.deepEqual(
+    await tickBackground(
+      store,
+      () => at + 31 * 60_000,
+      () => model,
+    ),
+    { sleep: 'complete' },
+  );
   assert.equal(store.list('facts').length, 2);
   assert.equal(store.show(record.id).revision, revision);
   assert.deepEqual(
@@ -1470,24 +1469,201 @@ test('a failed explicit preference save never acknowledges a write with learning
   assert.match(guidance, factCaptureInstruction);
   assert.match(
     guidance,
-    /Use memory_save for decisions, goals, tasks, and contextual notes/,
+    /Use memory_save for explicit work items, goals and decisions/,
   );
   assert.match(guidance, /Keep successful memory saves silent/);
   assert.match(guidance, /If a save fails or is unavailable, say so briefly/);
+  assert.match(
+    guidance,
+    /Report saved, changed or merged only when the matching result flag is true/,
+  );
+  assert.match(guidance, /A superseded read is not a failed write/);
   assert.equal(create.mock.callCount(), 1);
   assert.deepEqual(store.list('facts'), []);
   assert.deepEqual(await tickBackground(store, clock, () => model), {});
+});
+
+test('a refused profile write reports nothing was stored and keeps the profile unchanged', async (t) => {
+  const f = await fixture(t);
+  const ws = new Workspace(f.root, 'alpha');
+  const store = new MemoryStore(ws);
+  const prompt = 'For future replies, please keep things warm and brief.';
+  let guidance;
+  let refusal;
+  mockModel(t, (request, system) => {
+    guidance ??= system;
+    const last = request.messages.at(-1);
+    if (last.role === 'user')
+      return sse(
+        {
+          tool: 'profile_manage',
+          args: {
+            action: 'create',
+            field: 'Assistant voice',
+            evidence: 'Keep things warm and brief.',
+          },
+        },
+        'tool_calls',
+      );
+    if (last.role === 'tool' && last.content.includes('Loaded 1 tool'))
+      return sse(
+        {
+          tool: 'profile_manage',
+          args: {
+            action: 'create',
+            field: 'Assistant voice',
+            evidence: 'Keep things warm and brief.',
+          },
+        },
+        'tool_calls',
+      );
+    if (last.role === 'tool') {
+      refusal = last.content;
+      return sse(
+        'Not saved — the preference applies only to this conversation.',
+      );
+    }
+    return sse('Not saved — the preference applies only to this conversation.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  let reply;
+  try {
+    const result = await runtime.turn({ request: 'refused-style', prompt });
+    assert.equal(result.status, 'done');
+    reply = result.answer
+      .flatMap((m) => m.content)
+      .map((p) => p.text)
+      .join('');
+  } finally {
+    await runtime.close();
+  }
+  assert.match(refusal ?? '', /nothing was saved/);
+  assert.match(reply ?? '', /Not saved/);
+  assert.doesNotMatch(reply ?? '', /locked in|merged/i);
+  const profile = await new Onboarding(ws, clock).profile({
+    target: 'IDENTITY.md',
+    action: 'inspect',
+  });
+  assert.ok(
+    profile.items.every((item) => !/warm and brief/i.test(item.bullet)),
+  );
+  assert.match(
+    guidance ?? '',
+    /Report saved, changed or merged only when the matching result flag is true/,
+  );
+  assert.match(guidance ?? '', /Save independently editable facts separately/);
+  const first = await store.create({
+    category: 'facts',
+    title: 'Markdown notes',
+    body: 'Keep project notes in Markdown.',
+    source: 'synthetic fixture',
+  });
+  const second = await store.create({
+    category: 'facts',
+    title: 'Bullet lists',
+    body: 'Use bullets for lists in briefs.',
+    source: 'synthetic fixture',
+  });
+  assert.deepEqual(
+    store
+      .list('facts')
+      .map(({ id }) => id)
+      .sort(),
+    [first.id, second.id].sort(),
+    'two independent preferences remain two records',
+  );
+});
+
+test('a reply claiming a save with no successful write gets a host notice', async (t) => {
+  const f = await fixture(t);
+  const store = new MemoryStore(new Workspace(f.root, 'alpha'));
+  mockModel(t, () => sse('I’ve saved that preference for you.'));
+  const runtime = await openRuntime(store, model, clock);
+  let result;
+  try {
+    result = await runtime.turn({
+      request: 'unsupported-save-claim',
+      prompt: 'Please remember that I prefer tea with breakfast.',
+    });
+    await runtime.afterReply();
+  } finally {
+    await runtime.close();
+  }
+  assert.equal(result.status, 'done');
+  assert.match(
+    result.warning ?? '',
+    /claims a save, but no memory or profile write succeeded/,
+  );
+  assert.deepEqual(store.list('facts'), []);
+});
+
+test('a refused remember followed by a save claim gets a host notice', async (t) => {
+  const f = await fixture(t);
+  const store = new MemoryStore(new Workspace(f.root, 'alpha'));
+  mockModel(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user')
+      return sse(
+        { tool: 'remember', args: { sentence: 'Totally unrelated sentence.' } },
+        'tool_calls',
+      );
+    assert.match(last.content, /current user sentence required/);
+    return sse('I’ve saved that.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  let result;
+  try {
+    result = await runtime.turn({
+      request: 'refused-remember-claim',
+      prompt: 'I prefer tea with breakfast.',
+    });
+    await runtime.afterReply();
+  } finally {
+    await runtime.close();
+  }
+  assert.equal(result.status, 'done');
+  assert.match(
+    result.warning ?? '',
+    /claims a save, but no memory or profile write succeeded/,
+  );
+  assert.deepEqual(store.list('facts'), []);
+});
+
+test('a successful remember suppresses the save-claim notice', async (t) => {
+  const f = await fixture(t);
+  const store = new MemoryStore(new Workspace(f.root, 'alpha'));
+  const prompt = 'I prefer tea with breakfast.';
+  mockModel(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user')
+      return sse(
+        { tool: 'remember', args: { sentence: prompt } },
+        'tool_calls',
+      );
+    assert.match(last.content, /"saved":true/);
+    return sse('I’ve remembered that.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  let result;
+  try {
+    result = await runtime.turn({
+      request: 'confirmed-remember-claim',
+      prompt,
+    });
+    await runtime.afterReply();
+  } finally {
+    await runtime.close();
+  }
+  assert.equal(result.status, 'done');
+  assert.equal(result.warning, undefined);
+  assert.equal(store.list('facts').length, 1);
 });
 
 test('a contextual preference correction updates one record without re-extracting it', async (t) => {
   const f = await fixture(t);
   const path = join(f.root, 'workspace.json');
   const settings = json(path);
-  settings.identities.alpha.background = {
-    extraction: true,
-    reflection: false,
-    journal: false,
-  };
+  settings.identities.alpha.background = { sleep: true };
   writeFileSync(path, JSON.stringify(settings));
   const store = new MemoryStore(new Workspace(f.root, 'alpha'));
   const { id } = await store.create({
@@ -1502,7 +1678,7 @@ test('a contextual preference correction updates one record without re-extractin
   let guidance;
   let replacementDescription;
   mockModel(t, (request, system) => {
-    if (system.includes('Extract only durable')) return sse('[]');
+    if (isSleepRequest(request)) return sleepReply({ facts: [] });
     guidance ??= system;
     const last = request.messages.at(-1);
     if (last.role === 'user')
@@ -1536,15 +1712,20 @@ test('a contextual preference correction updates one record without re-extractin
   }
   assert.equal(store.show(id).body.trim(), body);
   assert.match(replacementDescription ?? '', /verbatim/);
-  const { extraction } = await tickBackground(store, clock, () => model);
+  assert.match(guidance, /first 160 characters.*including later sentences/i);
+  const result = await tickBackground(
+    store,
+    () => at + 31 * 60_000,
+    () => model,
+  );
   assert.deepEqual(
     {
-      extraction,
+      sleep: result.sleep,
       contextualCorrection: /contextual preference.{0,180}memory_correct/i.test(
         guidance,
       ),
     },
-    { extraction: 'empty', contextualCorrection: true },
+    { sleep: 'complete', contextualCorrection: true },
   );
   assert.deepEqual(
     store.list('facts').map((record) => record.id),
@@ -1552,48 +1733,373 @@ test('a contextual preference correction updates one record without re-extractin
   );
 });
 
+test('an additive correction keeps the existing body and every unrelated record', async (t) => {
+  const f = await fixture(t);
+  const config = join(f.root, 'workspace.json');
+  const settings = json(config);
+  settings.identities.alpha.background = { sleep: false };
+  writeFileSync(config, JSON.stringify(settings));
+  const store = new MemoryStore(new Workspace(f.root, 'alpha'));
+  const project = await store.create({
+    category: 'facts',
+    title: 'Reading project',
+    body: 'Em is putting together a classroom reading project this term.',
+    source: 'synthetic fixture',
+  });
+  const unrelated = await store.create({
+    category: 'facts',
+    title: 'Family dinner',
+    body: 'Family dinner is on Friday.',
+    source: 'synthetic fixture',
+  });
+  const before = store.show(project.id);
+  const provenance = store.provenance(project.id);
+  const keep = store.show(unrelated.id);
+  const prompt =
+    'The project reference is EM-R47, in case that’s useful later.';
+  let receipt, priorRead;
+  let appendDescription;
+  mockModel(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user')
+      return sse(
+        { tool: 'tool_search', args: { query: 'memory_inspect', limit: 1 } },
+        'tool_calls',
+      );
+    if (last.content.includes('Loaded 1 tool'))
+      return sse(
+        { tool: 'memory_inspect', args: { id: project.id } },
+        'tool_calls',
+      );
+    if (last.content.includes('classroom reading project')) {
+      appendDescription = request.tools.find(
+        ({ function: tool }) => tool.name === 'memory_correct',
+      ).function.parameters.properties.append.description;
+      return sse(
+        {
+          tool: 'memory_correct',
+          args: { id: project.id, revision: before.revision, append: prompt },
+        },
+        'tool_calls',
+      );
+    }
+    receipt = JSON.parse(last.content);
+    priorRead = JSON.parse(
+      request.messages.filter((m) => m.role === 'tool').at(-2).content,
+    );
+    return sse('Added the reference and kept the project details.');
+  });
+
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const result = await runtime.turn({ request: 'add-reference', prompt });
+    assert.equal(result.status, 'done');
+  } finally {
+    await runtime.close();
+  }
+  const after = store.show(project.id);
+  assert.equal(after.body, before.body.trimEnd() + '\n\n' + prompt);
+  assert.equal(receipt.saved, true);
+  assert.equal(receipt.changed, true);
+  assert.equal(receipt.revision, after.revision);
+  assert.equal(priorRead.status, 'superseded');
+  assert.equal(priorRead.body, undefined);
+  const audit = readFileSync(
+    join(store.ws.system, 'audit', 'audit.jsonl'),
+    'utf8',
+  )
+    .trim()
+    .split('\n')
+    .map(JSON.parse);
+  const write = audit.find(
+    (x) => x.event === 'tool.result' && x.tool === 'memory_correct',
+  );
+  assert.equal(write.outcome, 'corrected');
+  assert.equal(write.revision, undefined);
+  assert.ok(!JSON.stringify(write).includes(after.revision));
+  assert.doesNotMatch(JSON.stringify(write), /EM-R47|classroom/);
+  assert.equal(after.id, before.id);
+  assert.equal(after.title, before.title);
+  const correctedProvenance = store.provenance(project.id);
+  assert.deepEqual(correctedProvenance.slice(0, provenance.length), provenance);
+  assert.equal(correctedProvenance.length, provenance.length + 1);
+  assert.match(correctedProvenance.at(-1), /^pi:/);
+  assert.notEqual(after.revision, before.revision);
+  assert.deepEqual(store.show(unrelated.id), keep);
+  assert.match(appendDescription ?? '', /verbatim/);
+  await store.undo(project.id);
+  assert.deepEqual(store.show(project.id), before);
+});
+
+test('mutation receipts distinguish a saved correction, a no-op and a review without changing unrelated facts', async (t) => {
+  const f = await fixture(t);
+  const store = new MemoryStore(new Workspace(f.root, 'alpha'));
+  const other = new MemoryStore(new Workspace(f.root, 'beta'));
+  const title = '計画';
+  const body = '会議は水曜日です。';
+  const saved = await store.create({
+    category: 'facts',
+    title,
+    body,
+    source: 'owner:cli',
+  });
+  const foreign = await other.create({
+    category: 'facts',
+    title,
+    body: 'PRIVATE_BETA',
+    source: 'owner:cli',
+  });
+  const before = store.show(saved.id);
+  const secret = other.show(foreign.id);
+  let call, output;
+  mockModel(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user') return sse(call, 'tool_calls');
+    output = last.content;
+    return sse('OK');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const ask = async (request, tool, args) => {
+      call = { tool, args };
+      output = undefined;
+      await runtime.turn({ request, prompt: args.body ?? args.append });
+      return output;
+    };
+    const combined = '会議は水曜日です。別の計画は金曜日です。';
+    const blocked = await ask('combined', 'memory_correct', {
+      id: saved.id,
+      revision: before.revision,
+      append: combined,
+    });
+    assert.deepEqual(store.show(saved.id), before);
+    assert.match(blocked, /one sentence/);
+    const same = JSON.parse(
+      await ask('same', 'memory_correct', {
+        id: saved.id,
+        revision: before.revision,
+        body,
+      }),
+    );
+    assert.equal(same.saved, true);
+    assert.equal(same.changed, false);
+    assert.equal(same.merged, false);
+    const conflict = JSON.parse(
+      await ask('review', 'memory_save', {
+        category: 'facts',
+        title,
+        body: '会議は月曜日です。',
+      }),
+    );
+    assert.equal(conflict.status, 'review');
+    assert.equal(conflict.saved, false);
+    assert.equal(conflict.changed, false);
+    assert.deepEqual(store.show(saved.id), before);
+    const denied = await ask('foreign', 'memory_correct', {
+      id: foreign.id,
+      revision: secret.revision,
+      body,
+    });
+    assert.doesNotMatch(denied, /PRIVATE_BETA|"saved":true/);
+    assert.deepEqual(other.show(foreign.id), secret);
+    const project = (row) =>
+      JSON.parse(
+        currentMemoryOutput(
+          () => store.readSnapshot(),
+          'memory_inspect',
+          JSON.stringify(row),
+        ),
+      );
+    assert.equal(project(secret).status, 'unavailable');
+    assert.equal(project(secret).body, undefined);
+    assert.equal(project(before).body, body);
+    assert.equal(
+      project({ ...before, revision: 'a'.repeat(64) }).status,
+      'superseded',
+    );
+    assert.equal(
+      project({ ...before, revision: 'a'.repeat(64) }).body,
+      undefined,
+    );
+  } finally {
+    await runtime.close();
+  }
+});
+
+test('multi-paragraph correction preserves unrelated details and rejects an ambiguous target', async (t) => {
+  const f = await fixture(t);
+  const store = new MemoryStore(new Workspace(f.root, 'alpha'));
+  const prefix =
+    'Atlas AX-R65.\n\nWorking prototype.\n\nKeep notes in Markdown.\n\nShow the whole workflow.\n\n';
+  const old = 'The prototype review will be internal.';
+  const body =
+    'Correction: the prototype review is with design partners, not an internal review.';
+  const { id } = await store.create({
+    category: 'facts',
+    title: 'Atlas',
+    body: prefix + old,
+    source: 'synthetic fixture',
+  });
+  const before = store.show(id);
+  let replace;
+  let feedback;
+  mockModel(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user')
+      return sse(
+        {
+          tool: 'memory_correct',
+          args: { id, revision: before.revision, body, replace },
+        },
+        'tool_calls',
+      );
+    feedback = last.content;
+    return sse('Checked.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    for (const [request, target] of [
+      ['unsafe', undefined],
+      ['fragment', 'internal'],
+      ['multiple', prefix + old],
+      ['exact', old],
+    ]) {
+      replace = target;
+      await runtime.turn({ request, prompt: body });
+      if (target !== old) {
+        assert.deepEqual(store.show(id), before);
+        assert.match(feedback, /paragraph/i);
+      }
+    }
+    assert.equal(
+      store.show(id).body,
+      prefix +
+        'The prototype review is with design partners, not an internal review.',
+    );
+    await store.undo(id);
+    assert.deepEqual(store.show(id), before);
+  } finally {
+    await runtime.close();
+  }
+});
+
+test('a replacement correction changes only the intended record and a stale revision changes nothing', async (t) => {
+  const f = await fixture(t);
+  const config = join(f.root, 'workspace.json');
+  const settings = json(config);
+  settings.identities.alpha.background = { sleep: false };
+  writeFileSync(config, JSON.stringify(settings));
+  const store = new MemoryStore(new Workspace(f.root, 'alpha'));
+  const code = await store.create({
+    category: 'facts',
+    title: 'Código do projeto: MG-R83',
+    body: 'O código do projeto de renovação é MG-R83.',
+    source: 'synthetic fixture',
+  });
+  const budget = await store.create({
+    category: 'facts',
+    title: 'Orçamento inicial de 8.000 € para a renovação',
+    body: 'Tenho um orçamento inicial de 8.000 € para a renovação em casa.',
+    source: 'synthetic fixture',
+  });
+  const before = store.show(budget.id);
+  const keep = store.show(code.id);
+  const prompt =
+    'O orçamento mudou: passa a ser 6.500 €, em vez dos 8.000 € iniciais.';
+  let turn = 'replace';
+  let refusal;
+  mockModel(t, (request) => {
+    const last = request.messages.at(-1);
+    if (turn === 'replace' && last.role === 'user')
+      return sse(
+        { tool: 'tool_search', args: { query: 'memory_inspect', limit: 1 } },
+        'tool_calls',
+      );
+    if (turn === 'replace' && last.content.includes('Loaded 1 tool'))
+      return sse(
+        { tool: 'memory_inspect', args: { id: budget.id } },
+        'tool_calls',
+      );
+    if (turn === 'replace' && last.content.includes('orçamento inicial'))
+      return sse(
+        {
+          tool: 'memory_correct',
+          args: {
+            id: budget.id,
+            revision: before.revision,
+            body: prompt,
+          },
+        },
+        'tool_calls',
+      );
+    if (turn === 'replace') return sse('Budget updated.');
+    if (last.role === 'user')
+      return sse(
+        {
+          tool: 'memory_correct',
+          args: {
+            id: budget.id,
+            revision: store.show(budget.id).revision,
+            body: prompt,
+            append: prompt,
+          },
+        },
+        'tool_calls',
+      );
+    if (last.role === 'tool') {
+      refusal = last.content;
+      return sse('Nada mudou.');
+    }
+    return sse('Nada mudou.');
+  });
+
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    assert.equal(
+      (await runtime.turn({ request: 'change-budget', prompt })).status,
+      'done',
+    );
+    assert.equal(store.show(budget.id).body, prompt);
+    assert.deepEqual(store.show(code.id), keep);
+    const corrected = store.show(budget.id);
+    await store.undo(budget.id);
+    assert.deepEqual(store.show(budget.id), before);
+    turn = 'both';
+    assert.equal(
+      (await runtime.turn({ request: 'both-fields', prompt })).status,
+      'done',
+    );
+    assert.match(refusal ?? '', /supply exactly one of body/);
+    assert.deepEqual(store.show(budget.id), before);
+    await assert.rejects(
+      () => store.correct(budget.id, corrected.revision, 'Outra frase.'),
+      /stale revision/,
+    );
+    assert.deepEqual(store.show(budget.id), before);
+  } finally {
+    await runtime.close();
+  }
+});
+
 test('standing preferences survive maintenance and restart without stripping one-turn scope', async (t) => {
   const f = await fixture(t);
   const config = join(f.root, 'workspace.json');
   const settings = json(config);
-  settings.identities.alpha.background = { extraction: true, reflection: true };
+  settings.identities.alpha.background = { sleep: true };
   writeFileSync(config, JSON.stringify(settings));
   const preference = 'For future comparisons, please use compact tables.';
   const temporary = 'For this answer only, say READY.';
   let freshPrompt;
   mockModel(t, (request, system) => {
-    if (system.includes('Extract only durable')) {
-      const input = JSON.parse(
-        request.messages.find((m) => m.role === 'user').content,
+    if (isSleepRequest(request)) {
+      assert.match(
+        JSON.stringify(request.messages),
+        /one enduring USER\.md routine\/preference/u,
       );
-      assert.match(input.task, /historical entries/);
-      assert.match(system, /complete sentence or the entire entry/);
-      const entry = (text) => input.entries.find((e) => e.text === text).entry;
-      return sse(
-        JSON.stringify([
-          {
-            category: 'decisions',
-            title: 'Transient reply',
-            body: 'READY',
-            entry: entry(temporary),
-          },
-          {
-            category: 'decisions',
-            title: 'Transient reply',
-            body: 'say READY.',
-            entry: entry(temporary),
-          },
-          {
-            category: 'facts',
-            title: 'Comparison format',
-            body: preference,
-            entry: entry(preference),
-          },
-        ]),
-      );
+      const evidence = sleepEvidence(request);
+      const ref = sentenceRef(evidence, preference);
+      return sleepReply({ facts: ref ? [ref] : [] });
     }
-    if (system.includes('Review one settled conversation'))
-      return sse('{"lesson":null,"facts":[]}');
     freshPrompt = system;
     return sse('Useful answer.');
   });
@@ -1607,12 +2113,19 @@ test('standing preferences survive maintenance and restart without stripping one
       await runtime.close();
     }
   }
-  assert.deepEqual(await tickBackground(store, clock, () => model), {
-    extraction: 'done',
-    reflection: 'done',
-  });
+  assert.deepEqual(
+    await tickBackground(
+      store,
+      () => at + 31 * 60_000,
+      () => model,
+    ),
+    { sleep: 'complete' },
+  );
   assert.deepEqual(store.list('decisions'), []);
-  const fact = store.list('facts').find((r) => r.title === 'Comparison format');
+  const fact = store
+    .list('facts')
+    .find((row) => store.show(row.id).body.trim() === preference);
+  assert.ok(fact);
   assert.equal(store.show(fact.id).body.trim(), preference);
   const restarted = await openRuntime(
     new MemoryStore(new Workspace(f.root, 'alpha')),
@@ -1624,7 +2137,7 @@ test('standing preferences survive maintenance and restart without stripping one
     await restarted.turn(
       {
         request: 'fresh-comparison',
-        prompt: 'Give me a comparison of two garden plans.',
+        prompt: 'Give me a comparison with compact tables of two garden plans.',
       },
       undefined,
       Number(session.ref.split(':').at(-1)),
@@ -1642,7 +2155,7 @@ test('daily review promotes sourced preferences and preserves owner changes thro
   const f = await fixture(t);
   const config = join(f.root, 'workspace.json');
   const settings = json(config);
-  settings.identities.alpha.background = { reflection: true };
+  settings.identities.alpha.background = { sleep: true };
   writeFileSync(config, JSON.stringify(settings));
   const user = 'I prefer metric units in all conversations.';
   const voice = 'I always prefer your replies to sound conversational.';
@@ -1660,35 +2173,45 @@ test('daily review promotes sourced preferences and preserves owner changes thro
   );
 
   let prompt;
+  let sleepCalls = 0;
   mockModel(t, (request, system) => {
-    if (!system.includes('Review one settled conversation')) {
+    if (!isSleepRequest(request)) {
       prompt = system;
       return sse('OK.');
     }
-    assert.match(system, /explicitly stated enduring routine/u);
-    const { turns } = JSON.parse(request.messages.at(-1).content);
-    const candidates = [
-      [extra, 'USER.md'],
-      [user, 'USER.md'],
-      [voice, 'IDENTITY.md'],
-    ];
-    const facts = [];
-    for (const [body, profile] of candidates) {
-      if (facts.some((row) => row.profile === profile)) continue;
-      const turn = turns.findLast((turn) =>
-        turn.sentences.some(({ text }) => text === body),
-      );
-      const sentence = turn?.sentences.find(({ text }) => text === body);
-      if (sentence)
-        facts.push({ turn: turn.turn, sentence: sentence.sentence, profile });
+    assert.match(
+      JSON.stringify(request.messages),
+      /one enduring USER\.md routine\/preference/u,
+    );
+    const evidence = sleepEvidence(request);
+    const call = sleepCalls++;
+    if (call === 0) {
+      const candidates = [
+        [user, 'USER.md'],
+        [voice, 'IDENTITY.md'],
+      ];
+      const facts = [];
+      for (const [body, profile] of candidates) {
+        const turn = evidence.turns.findLast((turn) =>
+          turn.sentences.some(({ text }) => text === body),
+        );
+        const sentence = turn?.sentences.find(({ text }) => text === body);
+        if (sentence)
+          facts.push({ turn: turn.turn, sentence: sentence.sentence, profile });
+      }
+      return sleepReply({ facts });
     }
-    return sse(JSON.stringify({ lesson: null, facts }));
+    if (call === 1) return sleepReply({});
+    const ref = sentenceRef(evidence, extra);
+    return sleepReply({
+      facts: ref ? [{ ...ref, profile: 'USER.md' }] : [],
+    });
   });
   const store = () => new MemoryStore(new Workspace(f.root, 'alpha'));
   const tick = (day) =>
     tickBackground(
       store(),
-      () => at + day * 86400000,
+      () => at + day * 86400000 + 31 * 60_000,
       () => model,
     );
   const review = async (target, slug = 'alpha') => {
@@ -1712,8 +2235,8 @@ test('daily review promotes sourced preferences and preserves owner changes thro
     (await run(f, 'standing-preferences', user + ' ' + voice)).code,
     0,
   );
-  assert.deepEqual(await tick(0), { reflection: 'done' });
-  assert.deepEqual(await tick(0), { reflection: 'unchanged' });
+  assert.deepEqual(await tick(0), { sleep: 'complete' });
+  assert.deepEqual(await tick(0), { sleep: 'budget' });
 
   const profile = await review('USER.md');
   const preference = profile.items.find(({ bullet }) => bullet === '- ' + user);
@@ -1797,14 +2320,14 @@ test('daily review promotes sourced preferences and preserves owner changes thro
   writeFileSync(identityPath, ownerEdit);
   assert.equal((await run(f, 'repeat-voice', voice)).code, 0);
   assert.equal((await run(f, 'repeat-user', user)).code, 0);
-  assert.deepEqual(await tick(1), { reflection: 'done' });
+  assert.deepEqual(await tick(1), { sleep: 'complete' });
   assert.equal(readFileSync(identityPath, 'utf8'), ownerEdit);
   assert.doesNotMatch(readFileSync(userPath, 'utf8'), /metric|imperial/);
 
   const full = '# Owner profile\n' + 'Long owner paragraph. '.repeat(100);
   writeFileSync(userPath, full);
   assert.equal((await run(f, 'extra-preference', extra)).code, 0);
-  assert.deepEqual(await tick(2), { reflection: 'done' });
+  assert.deepEqual(await tick(2), { sleep: 'complete' });
   assert.equal(readFileSync(userPath, 'utf8'), full);
   assert.equal(store().recall('month name')[0].excerpt, extra);
 });
@@ -1848,14 +2371,11 @@ test('recall gives the model the record to cite and drops it when forgotten befo
   }
 });
 
-test('reflection reviews a settled correction, copies missed facts and recalls one forgettable lesson', async (t) => {
+test('Sleep reviews a settled correction, copies missed facts and recalls one forgettable lesson', async (t) => {
   const f = await fixture(t);
   const config = join(f.root, 'workspace.json');
   const settings = json(config);
-  settings.identities.alpha.background = {
-    extraction: false,
-    reflection: true,
-  };
+  settings.identities.alpha.background = { sleep: true };
   writeFileSync(config, JSON.stringify(settings));
   const ws = new Workspace(f.root, 'alpha');
   const store = new MemoryStore(ws);
@@ -1882,54 +2402,56 @@ test('reflection reviews a settled correction, copies missed facts and recalls o
   let context;
   mockModel(t, (request, system) => {
     const last = request.messages.at(-1);
-    if (system.includes('Review one settled conversation')) {
+    if (isSleepRequest(request)) {
       calls++;
       assert.equal(request.tools, undefined);
       assert.equal(request.max_tokens, 2048);
+      const evidence = sleepEvidence(request);
       assert.doesNotMatch(
-        last.content,
+        JSON.stringify(evidence),
         /MEMORY_ONLY_CANARY|BETA_REVIEW_CANARY|PRE_RESET_CANARY/,
       );
-      const { turns } = JSON.parse(last.content);
+      const turns = evidence.turns;
       if (outcome === 'provider error')
         return Response.json(
           { error: { message: 'PRIVATE_PROVIDER_FAILURE' } },
           { status: 400 },
         );
       if (outcome === 'invalid index')
-        return sse(
-          JSON.stringify({ lesson: null, facts: [{ turn: 1, sentence: 99 }] }),
-        );
-      assert.deepEqual(
-        turns.map((turn) => turn.assistant),
-        [
-          'The Cedar workshop starts at eight.',
-          'Thanks for correcting me: it starts at nine.',
-        ],
+        return sleepReply({ facts: [{ turn: 1, sentence: 99 }] });
+      assert.ok(
+        turns.some(
+          (turn) => turn.assistant === 'The Cedar workshop starts at eight.',
+        ),
       );
-      const turn = turns[1];
-      assert.match(turn.tools.join('\n'), /memory_inspect failed/);
-      assert.deepEqual(
-        turn.sentences.map(({ text }) => text),
-        [correction, fact],
+      assert.ok(
+        turns.some(
+          (turn) =>
+            turn.assistant === 'Thanks for correcting me: it starts at nine.',
+        ),
       );
-      return sse(
-        JSON.stringify({
-          lesson: {
-            turn: 2,
-            sentence: 1,
-            topic: 'Cedar workshop',
-            text: learned,
-          },
-          facts: [
-            { turn: 1, sentence: 2 },
-            { turn: 2, sentence: 2 },
-          ],
-        }),
+      const correctionTurn = turns.find((turn) =>
+        turn.tools.join('\n').includes('memory_inspect failed'),
       );
+      assert.ok(correctionTurn);
+      assert.ok(
+        correctionTurn.sentences.some(({ text }) => text === correction),
+      );
+      assert.ok(correctionTurn.sentences.some(({ text }) => text === fact));
+      const correctionRef = sentenceRef(evidence, correction);
+      const factRef = sentenceRef(evidence, fact);
+      assert.ok(correctionRef);
+      assert.ok(factRef);
+      return sleepReply({
+        lesson: {
+          ...correctionRef,
+          topic: 'Cedar workshop',
+          text: learned,
+        },
+        facts: [factRef],
+      });
     }
     context = system;
-    assert.doesNotMatch(system, /^Extract only explicitly stated/u);
     if (last.content === first)
       return sse(
         { tool: 'remember', args: { sentence: savedInline } },
@@ -1961,11 +2483,7 @@ test('reflection reviews a settled correction, copies missed facts and recalls o
   await reset.reset(1);
   await reset.close();
   await run(f, 'workshop', first);
-  await run(
-    f,
-    'correction',
-    correction + ' ' + fact + '\n\n> I take flying lessons daily.',
-  );
+  await run(f, 'correction', correction + ' ' + fact);
   const reader = await openRuntime(store, undefined, clock);
   const origin = await reader.harness.commit(
     (tx) => tx.submissionByRequest(1, 'correction'),
@@ -1976,14 +2494,15 @@ test('reflection reviews a settled correction, copies missed facts and recalls o
   const inlineFacts = store.list('facts');
   assert.equal(inlineFacts.length, 2);
   assert.ok(inlineFacts.some(({ id }) => id === unrelated.id));
-  assert.deepEqual(await tickBackground(store, clock, () => model), {
-    reflection: 'done',
+  const sleepClock = () => at + 31 * 60_000;
+  assert.deepEqual(await tickBackground(store, sleepClock, () => model), {
+    sleep: 'complete',
   });
   assert.equal(store.list('facts').length, 3);
   for (const { id, revision } of inlineFacts)
     assert.equal(store.show(id).revision, revision);
-  assert.deepEqual(await tickBackground(store, clock, () => model), {
-    reflection: 'unchanged',
+  assert.deepEqual(await tickBackground(store, sleepClock, () => model), {
+    sleep: 'budget',
   });
   assert.equal(calls, 1);
   const [lesson, extra] = store.list('reflections');
@@ -2052,19 +2571,19 @@ test('reflection reviews a settled correction, copies missed facts and recalls o
   await fresh(store, 'restored', 'Help with Cedar workshop scheduling.');
   assert.ok(context.includes(learned));
 
-  for (const [index, failure] of [
-    'provider error',
-    'invalid index',
+  for (const [index, [failure, expected]] of [
+    ['provider error', 'unresolved'],
+    ['invalid index', 'complete'],
   ].entries()) {
     outcome = failure;
     const before = store.list();
     assert.deepEqual(
       await tickBackground(
         store,
-        () => at + (index + 1) * 86400000,
+        () => at + (index + 1) * 86400000 + 31 * 60_000,
         () => model,
       ),
-      { reflection: 'unanswered' },
+      { sleep: expected },
     );
     assert.deepEqual(store.list(), before);
     if (index === 0)
@@ -2082,7 +2601,7 @@ test('ordinary profile correction, forgetting and restoration keep recall and Ma
   const f = await fixture(t);
   const config = join(f.root, 'workspace.json');
   const settings = json(config);
-  settings.identities.alpha.background = { extraction: true, reflection: true };
+  settings.identities.alpha.background = { sleep: false };
   writeFileSync(config, JSON.stringify(settings));
   const ws = new Workspace(f.root, 'alpha');
   const store = new MemoryStore(ws);

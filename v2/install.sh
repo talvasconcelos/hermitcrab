@@ -60,8 +60,26 @@ case "$1" in
     package=$(realpath "$1") ;;
 esac
 npm install --global --prefix "$prefix" --ignore-scripts --no-audit --no-fund -- "$package"
-[ -f "$prefix/lib/node_modules/hermitcrab-v2/dist/cli.js" ] || {
+[ -f "$prefix/lib/node_modules/hermitcrab/dist/cli.js" ] || {
   printf 'Installed package has no dist/cli.js; the archive was packed without a build.\n' >&2
   exit 1
 }
-printf '\nInstalled HermitCrab. Run:\n  %s/bin/hc setup\n  %s/bin/hc chat\n' "$prefix" "$prefix"
+hc=$prefix/bin/hc
+[ -x "$hc" ] || {
+  printf 'Installed package has no hc launcher; check the npm prefix and its permissions.\n' >&2
+  exit 1
+}
+# A piped install (`curl ... | sh`) leaves stdin on the pipe, so the wizard
+# needs the controlling terminal. Only open it when this command's output goes
+# to a terminal too, so captured or unattended installs never block.
+if [ -z "${HERMITCRAB_NO_WIZARD:-}" ] && [ -t 1 ] &&
+  (exec </dev/tty >/dev/tty 2>&1) 2>/dev/null; then
+  printf '\nInstalled HermitCrab. Opening hc; press Ctrl+C to cancel.\n' >/dev/tty
+  [ -z "${temp:-}" ] || rm -rf -- "$temp"
+  exec "$hc" </dev/tty >/dev/tty 2>&1
+fi
+printf '\nInstalled HermitCrab. Run:\n  %s setup\n  %s chat\n' "$hc" "$hc"
+case ":$PATH:" in
+  *":$prefix/bin:"*) ;;
+  *) printf '\nAdd %s/bin to PATH to run hc from any directory.\n' "$prefix" ;;
+esac

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { scripting } from './cli-fixture.mjs';
+import { isSleepRequest } from './helpers.mjs';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
@@ -89,7 +90,7 @@ function config(root, change) {
   change(value);
   writeFileSync(path, JSON.stringify(value));
 }
-const state = (root, ...path) => join(root, 'system', 'hermitcrab-v2', ...path);
+const state = (root, ...path) => join(root, 'system', 'hermitcrab', ...path);
 const receipts = (root, options) =>
   json(root, ['reminder', 'receipts'], options);
 const add = (root, kind, when, title = 'Release', options) =>
@@ -106,58 +107,41 @@ function mockProvider(path) {
     const request = JSON.parse(options.body);
     appendFileSync(path, JSON.stringify(request) + '\n');
     if (process.env.M4_KILL === 'model') process.kill(process.pid, 'SIGKILL');
-    const source = request.messages.findLast(({ role }) => role === 'user');
-    const { entries: inputs, turns } = JSON.parse(source.content);
-    const extracting = request.messages[0].content.includes('Extract only');
-    const claims = [];
-    if (extracting) {
-      const entry = inputs.find(({ text }) => text.includes(planned));
-      if (entry) {
-        claims.push(
-          {
-            category: 'decisions',
-            title: 'Release freeze',
-            body: planned,
-            entry: entry.entry,
-          },
-          {
-            category: 'facts',
-            title: 'Build log location',
-            body: second,
-            entry: entry.entry,
-          },
-          {
-            category: 'facts',
-            title: 'Denied fabrication',
-            body: 'A fabricated claim.',
-            entry: entry.entry,
-          },
-        );
+    const sleeping = isSleepRequest(request);
+    let content = 'Done.';
+    if (sleeping) {
+      const source = request.messages.findLast(({ role }) => role === 'user');
+      const evidence = JSON.parse(source.content);
+      const facts = [];
+      let lesson = null;
+      for (const turn of evidence.turns ?? []) {
+        for (const cell of turn.sentences ?? []) {
+          if (
+            (cell.text === planned || cell.text === second) &&
+            !facts.some((row) => row.text === cell.text)
+          ) {
+            facts.push({
+              turn: turn.turn,
+              sentence: cell.sentence,
+              ...(cell.text === planned ? { profile: 'USER.md' } : {}),
+            });
+            if (!lesson)
+              lesson = {
+                turn: turn.turn,
+                sentence: cell.sentence,
+                topic: 'Release freeze',
+                text: 'Keep the work routine explicit.',
+              };
+          }
+        }
       }
-      for (const [title, body] of [
-        ['Car preference', 'What did I say about the car?'],
-        ['Cancelled preference', "In fact, I'm sorry, cancel that."],
-        [
-          'Search advice preference',
-          'Explain how I should structure a web search!',
-        ],
-      ]) {
-        const junk = inputs.find(({ text }) => text === body);
-        if (junk)
-          claims.push({ category: 'facts', title, body, entry: junk.entry });
-      }
-    }
-    const review =
-      turns &&
-      JSON.stringify({
-        lesson: {
-          turn: 1,
-          sentence: 1,
-          topic: 'Release freeze',
-          text: 'Keep the work routine explicit.',
-        },
-        facts: [],
+      content = JSON.stringify({
+        facts,
+        merges: [],
+        lesson,
+        journal: null,
       });
+    }
     const chunk = {
       id: 'chatcmpl-m4',
       object: 'chat.completion.chunk',
@@ -166,10 +150,7 @@ function mockProvider(path) {
       choices: [
         {
           index: 0,
-          delta: {
-            role: 'assistant',
-            content: extracting ? JSON.stringify(claims) : (review ?? 'Done.'),
-          },
+          delta: { role: 'assistant', content },
           finish_reason: 'stop',
         },
       ],
@@ -694,7 +675,7 @@ if (process.argv[2] === '--m4-child') {
     );
   });
 
-  test('extraction and reflection are opt-in, scoped, and idempotent', (t) => {
+  test('Sleep is opt-in, scoped and idempotent with one shared response', (t) => {
     const root = fixture(t);
     const mock = join(root, 'model-requests.jsonl');
     const requests = () =>
@@ -744,9 +725,10 @@ if (process.argv[2] === '--m4-child') {
       ],
       { identity: 'beta' },
     );
-    assert.deepEqual(json(root, ['tick'], { mock }).background, {});
+    const idle = now + 31 * 60_000;
+    assert.deepEqual(json(root, ['tick'], { mock, time: idle }).background, {});
     assert.equal(existsSync(mock), false);
-    assert.equal(existsSync(state(root, 'alpha', 'extraction')), false);
+    assert.equal(existsSync(state(root, 'alpha', 'sleep')), false);
     const existing = new Set(json(root, ['list']).map(({ id }) => id));
     config(root, (value) => {
       value.models = {
@@ -755,27 +737,19 @@ if (process.argv[2] === '--m4-child') {
       };
       Object.assign(value.identities.alpha, {
         model: { provider: 'ollama', modelId: model },
-        background: { extraction: 'fast', reflection: 'deep' },
+        background: { sleep: 'fast', extraction: 'deep' },
       });
     });
-    const result = json(root, ['tick'], { mock });
-    assert.deepEqual(result.background, {
-      extraction: 'done',
-      reflection: 'done',
-    });
+    const result = json(root, ['tick'], { mock, time: idle });
+    assert.deepEqual(result.background, { sleep: 'complete' });
     const traffic = requests();
-    assert.equal(traffic.length, 2);
-    assert.deepEqual(
-      traffic.map(({ model }) => model),
-      ['fixture-fast', 'fixture-reflection'],
+    assert.equal(traffic.length, 1);
+    assert.equal(traffic[0].model, 'fixture-fast');
+    assert.equal(traffic[0].tools, undefined);
+    assert.doesNotMatch(
+      JSON.stringify(traffic[0].messages),
+      /FORGOTTEN_CANARY|BETA_PRIVATE/,
     );
-    for (const request of traffic) {
-      assert.equal(request.tools, undefined);
-      assert.doesNotMatch(
-        JSON.stringify(request.messages),
-        /FORGOTTEN_CANARY|BETA_PRIVATE/,
-      );
-    }
     assert.match(JSON.stringify(traffic[0]), /Okay, thanks for today/);
     const first = json(root, ['recall', 'release freeze'])[0];
     const other = json(root, ['recall', 'build log location'])[0];
@@ -784,7 +758,7 @@ if (process.argv[2] === '--m4-child') {
     assert.equal(history.length, 1);
     const before = json(root, ['list']);
     const versions = readdirSync(
-      join(root, 'system/hermitcrab-v2/alpha/memory/versions'),
+      join(root, 'system/hermitcrab/alpha/memory/versions'),
     );
     for (const record of [first, other]) {
       assert.match(
@@ -805,24 +779,21 @@ if (process.argv[2] === '--m4-child') {
         .sort(),
       [first.id, other.id].sort(),
     );
-    // The hourly background window has advanced; settled work must not re-run.
+    // Same local day: the single admitted attempt stays within budget.
     const hour = 3_600_000;
     assert.deepEqual(
       json(root, ['tick'], { mock, time: now + hour }).background,
-      {
-        extraction: 'empty',
-        reflection: 'unchanged',
-      },
+      { sleep: 'budget' },
     );
     assert.deepEqual(requests(), traffic);
     assert.deepEqual(json(root, ['list']), before);
     assert.deepEqual(
-      readdirSync(join(root, 'system/hermitcrab-v2/alpha/memory/versions')),
+      readdirSync(join(root, 'system/hermitcrab/alpha/memory/versions')),
       versions,
     );
   });
 
-  test('an interrupted memory job stays pinned, and a denied route consumes no work', (t) => {
+  test('an interrupted Sleep is not resent, and a denied route consumes no work', (t) => {
     const root = fixture(t);
     const mock = join(root, 'model-requests.jsonl');
     const traffic = () =>
@@ -836,21 +807,22 @@ if (process.argv[2] === '--m4-child') {
         first: { provider: 'ollama', modelId: 'fixture-first' },
         next: { provider: 'ollama', modelId: 'fixture-next' },
       };
-      value.identities.alpha.background = { extraction: 'denied' };
+      value.identities.alpha.background = { sleep: 'denied' };
     });
-    const denied = run(root, ['tick'], { mock });
+    const idle = now + 31 * 60_000;
+    const denied = run(root, ['tick'], { mock, time: idle });
     assert.equal(denied.status, 1);
-    assert.match(denied.stderr, /consent required/);
+    assert.match(denied.stderr, /consent|authorized/);
     assert.equal(existsSync(mock), false);
     const selected = run(root, ['model', 'remove', 'denied']);
     assert.equal(selected.status, 1);
     assert.match(selected.stderr, /model is selected by identity alpha/);
 
     config(root, (value) => {
-      value.identities.alpha.background.extraction = 'first';
+      value.identities.alpha.background.sleep = 'first';
     });
     assert.equal(
-      run(root, ['tick'], { mock, kill: 'model' }).signal,
+      run(root, ['tick'], { mock, time: idle, kill: 'model' }).signal,
       'SIGKILL',
     );
     assert.deepEqual(
@@ -858,31 +830,41 @@ if (process.argv[2] === '--m4-child') {
       ['fixture-first'],
     );
     config(root, (value) => {
-      value.identities.alpha.background.extraction = 'next';
+      value.identities.alpha.background.sleep = 'next';
+    });
+    const changed = run(root, ['tick'], { mock, time: idle });
+    assert.equal(changed.status, 1);
+    assert.match(changed.stderr, /route changed/);
+    assert.equal(traffic().length, 1);
+    config(root, (value) => {
+      value.identities.alpha.background.sleep = 'first';
     });
     assert.equal(
-      json(root, ['tick'], { mock, time: now + 120_000, advancing: true })
-        .background.extraction,
-      'done',
+      json(root, ['tick'], { mock, time: idle }).background.sleep,
+      'unresolved',
     );
-    const resumed = traffic();
-    assert.ok(resumed.length > 1);
-    assert.ok(resumed.every((request) => request.model === 'fixture-first'));
-
-    turn('later-source', 'Settled new work.');
+    assert.equal(traffic().length, 1);
     assert.equal(
-      json(root, ['tick'], { mock, time: now + 120_000 }).background.extraction,
-      'done',
+      json(root, ['tick'], { mock, time: idle }).background.sleep,
+      'budget',
+    );
+    assert.equal(traffic().length, 1);
+
+    const nextDay = now + 86_400_000 + 31 * 60_000;
+    config(root, (value) => {
+      value.identities.alpha.background.sleep = 'next';
+    });
+    assert.equal(
+      json(root, ['tick'], { mock, time: nextDay }).background.sleep,
+      'complete',
     );
     assert.deepEqual(
-      traffic()
-        .slice(resumed.length)
-        .map((request) => request.model),
-      ['fixture-next'],
+      traffic().map((request) => request.model),
+      ['fixture-first', 'fixture-next'],
     );
   });
 
-  test('forget after an interrupted extraction prevents resending its stored prompt', (t) => {
+  test('forget after an interrupted Sleep prevents resending its stored prompt', (t) => {
     const root = fixture(t);
     const mock = join(root, 'model-requests.jsonl');
     const saved = json(root, [
@@ -901,21 +883,20 @@ if (process.argv[2] === '--m4-child') {
     config(root, (value) =>
       Object.assign(value.identities.alpha, {
         model: { provider: 'ollama', modelId: model },
-        background: { extraction: true },
+        background: { sleep: true },
       }),
     );
+    const idle = now + 31 * 60_000;
     assert.equal(
-      run(root, ['tick'], { mock, kill: 'model' }).signal,
+      run(root, ['tick'], { mock, time: idle, kill: 'model' }).signal,
       'SIGKILL',
     );
     const traffic = readFileSync(mock, 'utf8');
     assert.match(traffic, /FORGOTTEN_CANARY/);
     json(root, ['forget', saved.id]);
-    assert.equal(
-      json(root, ['tick'], { mock }).background.extraction,
-      'discarded',
-    );
-    assert.equal(json(root, ['tick'], { mock }).background.extraction, 'empty');
+    const stale = run(root, ['tick'], { mock, time: idle });
+    assert.equal(stale.status, 1);
+    assert.match(stale.stderr, /suppression|suppressed/);
     assert.equal(readFileSync(mock, 'utf8'), traffic);
   });
 }

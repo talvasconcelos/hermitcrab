@@ -22,6 +22,7 @@ import {
   uuid,
   type Workspace,
 } from '../workspace.js';
+import { classifyProviderFailure } from '../providers.js';
 
 // Native input metadata keeps authorization with the file, including after restart.
 export const InboundFileEntry = defineEntry<{
@@ -29,7 +30,11 @@ export const InboundFileEntry = defineEntry<{
   provider: string;
   modelId: string;
   request?: string;
+  quoted?: true;
 }>('hermitcrab.inbound-file');
+export const QuotedChannelEntry = defineEntry<null>(
+  'hermitcrab.quoted-channel-input',
+);
 export async function inboundFileScope(
   scan: (cursor?: Cursor) => Promise<Page<EntryRecord, Cursor>>,
 ) {
@@ -249,7 +254,7 @@ export async function histories(
         refuse('session view exceeds raw entry scan limit');
       if (file && entry.id >= file.id) break;
       let kind: 'user' | 'assistant' | 'reset' | undefined;
-      if (UserEntry.is(entry)) kind = 'user';
+      if (UserEntry.is(entry) || QuotedChannelEntry.is(entry)) kind = 'user';
       else if (AssistantEntry.is(entry)) kind = 'assistant';
       else if (ResetEntry.is(entry)) kind = 'reset';
       if (!kind) continue;
@@ -315,9 +320,11 @@ export async function sessionView(
       ctx,
     );
     let model: string | undefined;
+    let errorText = '';
     for (const entry of page.items) {
       if (
-        (UserEntry.is(entry) && entry.id !== submission.entry) ||
+        ((UserEntry.is(entry) || QuotedChannelEntry.is(entry)) &&
+          entry.id !== submission.entry) ||
         ResetEntry.is(entry)
       )
         break;
@@ -330,8 +337,11 @@ export async function sessionView(
         const label = `${message.provider}/${message.model}`;
         if (label.length <= 256 && /^[a-zA-Z0-9._:/-]+$/.test(label))
           model = label;
+        if (typeof message.errorMessage === 'string')
+          errorText += ` ${message.errorMessage}`;
       }
     }
+    const failure = classifyProviderFailure(errorText.trim());
     ws.authorize();
     return {
       submission: scopeOf(ws) + submission.id,
@@ -342,8 +352,9 @@ export async function sessionView(
         ? submission.requestId
         : undefined,
       outcome: 'unanswered (model_error)',
+      failure,
       model,
-      message: `Model ${model ?? '(unavailable in the bounded view)'} failed; no answer was completed. Tool effects, if any, remain recorded. Check the model connection and provider sign-in before starting a new turn.`,
+      message: `Model ${model ?? '(unavailable in the bounded view)'} failed; no answer was completed. Tool effects, if any, remain recorded. Check the model connection and provider sign-in before starting a new turn. ${failure.message}`,
     };
   }
   if (action === 'search' && (!arg?.trim() || arg.length > maxSearchQuery))

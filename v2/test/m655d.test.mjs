@@ -108,8 +108,19 @@ if (process.argv[2] === '--m655d-child') {
     const task = tool('memory_save', {
       category: 'tasks',
       title: 'Ship the port',
-      body: 'Finish the v2 port.',
+      body: 'Finish the port.',
     });
+    const originalTask = tool('memory_inspect', { id: task.id });
+    const unchangedTask = tool('memory_correct', {
+      id: task.id,
+      revision: originalTask.revision,
+      body: originalTask.body,
+    });
+    assert.equal(unchangedTask.status, 'unchanged');
+    assert.equal(
+      tool('memory_inspect', { id: task.id }).revision,
+      originalTask.revision,
+    );
     const dropped = tool('memory_save', {
       category: 'tasks',
       title: 'Drop the old plan',
@@ -158,6 +169,15 @@ if (process.argv[2] === '--m655d-child') {
       'corrected',
     );
     assert.deepEqual(tool('whats_left').tasks, []);
+    assert.equal(
+      tool('memory_inspect', { id: task.id }).body,
+      originalTask.body,
+    );
+    json(root, ['undo', task.id]);
+    assert.equal(
+      tool('memory_inspect', { id: task.id }).revision,
+      originalTask.revision,
+    );
 
     const project = tool('store_save', {
       store: 'projects',
@@ -383,7 +403,7 @@ if (process.argv[2] === '--m655d-child') {
     });
     const killed = run(root, ['tick'], { time: now + 700_000, kill: 'queued' });
     assert.equal(killed.signal, 'SIGKILL', killed.stderr);
-    const dir = join(root, 'system', 'hermitcrab-v2', 'alpha', 'receipts');
+    const dir = join(root, 'system', 'hermitcrab', 'alpha', 'receipts');
     const file = readdirSync(dir)
       .map((name) => join(dir, name))
       .find((path) =>

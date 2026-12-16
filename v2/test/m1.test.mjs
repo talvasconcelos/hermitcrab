@@ -29,6 +29,7 @@ import {
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { openRuntime, prefixFor } from '../dist/pi/runtime.js';
 import { MemoryStore, fingerprint } from '../dist/memory/store.js';
+import { record } from '../dist/records.js';
 import { Workspace, publish, sha } from '../dist/workspace.js';
 
 const base = fileURLToPath(new URL('.', import.meta.url));
@@ -37,7 +38,7 @@ const id = '448cede0-ec61-42b1-83c0-95bd861533a4';
 const deskId = '448cede0-ec61-42b1-83c0-95bd861533b5';
 const body = 'ALPHA_PRIVATE prefers oolong tea. See [[fixture-note]].\n';
 const config = 'workspace.json';
-const system = 'system/hermitcrab-v2';
+const system = 'system/hermitcrab';
 const fixture = (t, source = join(base, 'fixture')) => {
   const root = mkdtempSync(join(tmpdir(), 'hc-m1-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -191,14 +192,11 @@ for (const change of [
     );
     assert.equal(readdirSync(versions(root)).length, 2);
     assert.deepEqual(readFileSync(snapshot), original);
-    assert.deepEqual(
-      readFileSync(fact(root)),
-      Buffer.from(
-        original
-          .toString()
-          .replace(/ALPHA_PRIVATE prefers black tea[^\n]*\n/, body),
-      ),
-    );
+    const updated = readFileSync(fact(root));
+    assert.equal(record(updated).body, body);
+    assert.match(updated.toString(), /source: fixture:synthetic-note/);
+    assert.match(updated.toString(), /source: pi:/);
+    assert.match(updated.toString(), /custom: keep-me/);
     assert.match(
       run(root, 'beta', ['save', 'facts', 'Concurrent', 'write']).stderr,
       /already has a writer/,
@@ -658,7 +656,6 @@ test('reused task arguments and divergent verified bytes fail closed', async (t)
 
 // The first request carries the everyday loop; everything else is discoverable.
 const core = [
-  'bash',
   'list_add',
   'memory_correct',
   'memory_recall',
@@ -988,4 +985,32 @@ test('correction updates a derived title, preserves a curated title, and undo re
     await store.undo(saved.id);
     assert.deepEqual(store.show(saved.id), before);
   }
+});
+
+test('a curated title stays historical while a reopened lookup exposes the current body', async (t) => {
+  const root = fixture(t);
+  const store = new MemoryStore(new Workspace(root, 'alpha'));
+  const title = 'Orçamento inicial de 8.000 € para a renovação';
+  const previous =
+    'Tenho um orçamento inicial de 8.000 € para a renovação em casa.';
+  const current = 'O orçamento passou a ser 6.500 €.';
+  const saved = await store.create({
+    category: 'facts',
+    title,
+    body: previous,
+    source: 'owner:cli',
+  });
+  const before = store.show(saved.id);
+  await store.correct(saved.id, before.revision, current);
+
+  const reopened = new MemoryStore(new Workspace(root, 'alpha'));
+  const [row] = reopened.recall('orçamento');
+  assert.equal(row.id, saved.id);
+  assert.equal(row.title, title);
+  assert.match(row.excerpt, /6\.500/);
+  assert.doesNotMatch(row.excerpt, /8\.000/);
+  assert.equal(reopened.show(saved.id).body, current);
+
+  await reopened.undo(saved.id);
+  assert.deepEqual(reopened.show(saved.id), before);
 });

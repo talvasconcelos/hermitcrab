@@ -9,11 +9,12 @@ import {
   openSync,
   readdirSync,
   readSync,
+  renameSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
-import { join, dirname } from 'node:path';
+import { basename, join, dirname } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import type { Message } from '@earendil-works/pi-ai';
@@ -35,10 +36,15 @@ import {
 } from '@earendil-works/pi-durable';
 import { Audit, debugEnabled } from './audit.js';
 import { approve } from './approvals.js';
-import { BackgroundUnavailable, tickBackground } from './background.js';
+import {
+  BackgroundUnavailable,
+  memoryReviewChat,
+  tickBackground,
+} from './background.js';
 import {
   numericId,
   inboundFile,
+  gatewayCommands,
   type InboundFile,
   pubkey,
   relayURL,
@@ -46,6 +52,7 @@ import {
   type NostrConfig,
 } from './channel-transport.js';
 import { changeSuppression, MemoryStore } from './memory/store.js';
+import { includesForgotten } from './pi/suppression.js';
 import { openRuntime } from './pi/runtime.js';
 import { Onboarding } from './onboarding.js';
 import { Reminders, tickReminders, type Clock } from './reminders.js';
@@ -69,6 +76,7 @@ export interface InboundEvent {
   chat: string;
   message: string;
   text: string;
+  quoted?: true;
   attachment?: boolean;
   file?: InboundFile;
 }
@@ -133,6 +141,7 @@ export interface Channel {
     chat: string,
     authorize: () => boolean,
     signal: AbortSignal,
+    message?: string,
   ): Promise<void>;
   close?(): void;
 }
@@ -165,6 +174,7 @@ interface ReplyRetry {
   sending: boolean;
   notice?: string;
   progress?: string;
+  suppression?: string;
 }
 
 const maxReplyBytes = 256 * 1024;
@@ -184,6 +194,12 @@ function json(path: string, limit = 64 * 1024): unknown {
     return refuse('invalid gateway state or configuration');
   }
 }
+// State that cannot be interpreted is quarantined, never fatal. One bad row
+// must not stop chat, reminders or the other surfaces.
+class UnreadableState extends Refusal {}
+const unreadable: (message: string) => never = (message) => {
+  throw new UnreadableState(message);
+};
 function checkpoint(path: string, value: unknown) {
   // A queued external send must be on disk before releasing any payload.
   publish(path, JSON.stringify(value) + '\n');
@@ -386,6 +402,17 @@ export async function runGateway(
   const receipts = folder(join(state, 'receipts'), true);
   const pendingPath = join(state, 'pending.json');
   const sessions = folder(join(state, 'chats'), true);
+  // A restart invalidates outstanding phone actions, including replayed input.
+  const reviewChat = memoryReviewChat(store, clock);
+  const memoryActions = new Map<
+    string,
+    {
+      id: string;
+      revision: string;
+      expires: number;
+      confirm?: string;
+    }
+  >();
   const audit = new Audit(join(ws.system, 'audit'));
   const debug = debugEnabled();
   const run = debug ? randomUUID() : undefined;
@@ -403,6 +430,26 @@ export async function runGateway(
       `${new Date(clock()).toISOString()} WARN gateway.warning ${JSON.stringify({ ...fields, message })}`,
     );
     audit.diagnostic('gateway.warning', fields);
+  };
+  // Move unreadable state out of the live path, keep the evidence and the
+  // reason in the audit ledger, then let the tick continue.
+  const quarantine = (path: string, reason: string) => {
+    const directory = folder(join(state, 'quarantine'), true);
+    const target = join(directory, `${basename(path)}.${clock()}.invalid`);
+    try {
+      renameSync(path, target);
+    } catch {
+      // The file is already gone; the audit row below still records the reason.
+    }
+    audit.record('gateway.quarantined', {
+      identity: ws.identity,
+      file: basename(path),
+      reason,
+    });
+    warn(
+      `Skipped an unreadable gateway state file (${reason}). Chat continues; moved to ${target}.`,
+      'gateway_quarantined',
+    );
   };
   const lookup = (name: Channel['name'], account: string) =>
     channels.find((ch) => ch.name === name && ch.account === account);
@@ -441,11 +488,18 @@ export async function runGateway(
       }
       return false;
     };
+    const permitsText = () =>
+      !includesForgotten(
+        text,
+        store.backgroundFilter({ allowPendingName: true }).allows,
+      );
+    const substitute = !file && !permitsText();
     const check = () => {
       if (stop.aborted) return denied('shutdown');
       if (!authorize(b, route)) return denied('binding');
       try {
         authorizeAction?.();
+        if (!file && !substitute && !permitsText()) return denied('binding');
         return true;
       } catch (error) {
         if (error instanceof Refusal) return denied('binding');
@@ -469,9 +523,19 @@ export async function runGateway(
       const status = file
         ? ((await ch.sendFile?.(b.chat, file, check, message, stop, report)) ??
           'failed')
-        : await ch.send(b.chat, text, check, message, stop, report);
+        : await ch.send(
+            b.chat,
+            !substitute
+              ? text
+              : 'An earlier reply included a saved detail that was removed. Ask again for the current information.',
+            check,
+            message,
+            stop,
+            report,
+          );
       if (status !== 'delivered' && !trace?.reason) report?.('transport');
-      return status;
+      // A transport receipt for the privacy notice cannot settle the reply.
+      return substitute ? 'failed' : status;
     } catch {
       report?.(stop.aborted ? 'aborted' : 'transport');
       return 'uncertain';
@@ -508,14 +572,19 @@ export async function runGateway(
       attempt: row.attempt + 1,
     });
   };
+  // One unreadable row is quarantined; a delivery refusal leaves the row in
+  // place for the next tick. Neither ends the gateway.
   const drainReplies = async () => {
     if (!stat(outbox)) return;
     let next: number | undefined;
-    for (const name of readdirSync(folder(outbox))) {
-      if (stop.aborted) break;
-      if (!/^[a-f0-9]{64}\.json$/u.test(name)) continue;
-      const path = join(outbox, name);
-      const value = json(path, 6 * maxReplyBytes + 4096);
+    let deferred: string | undefined;
+    const settle = async (path: string) => {
+      let value: unknown;
+      try {
+        value = json(path, 6 * maxReplyBytes + 4096);
+      } catch {
+        unreadable('invalid channel reply outbox');
+      }
       if (
         !object(value) ||
         !object(value.binding) ||
@@ -529,11 +598,14 @@ export async function runGateway(
         !Number.isSafeInteger(value.due) ||
         (value.attempt !== 1 && value.attempt !== 2 && value.attempt !== 3) ||
         typeof value.sending !== 'boolean' ||
+        (value.suppression !== undefined &&
+          (typeof value.suppression !== 'string' ||
+            !digest.test(value.suppression))) ||
         (value.progress !== undefined && typeof value.progress !== 'string') ||
         (value.notice !== undefined &&
           (typeof value.notice !== 'string' || !digest.test(value.notice)))
       )
-        refuse('invalid channel reply outbox');
+        unreadable('invalid channel reply outbox');
       const row = value as unknown as ReplyRetry;
       const { binding: b } = row;
       const ids = b.channel === 'telegram' ? numericId : pubkey;
@@ -545,17 +617,30 @@ export async function runGateway(
         row.event !== `${b.channel}:${b.account}:${b.chat}:${row.message}` ||
         path !== retryPath(row.event)
       )
-        refuse('invalid channel reply outbox binding');
+        unreadable('invalid channel reply outbox binding');
       const receiptPath = join(receipts, sha(row.event) + '.json');
-      const receipt = json(receiptPath);
+      const receipt = (() => {
+        try {
+          return json(receiptPath);
+        } catch {
+          return unreadable('invalid channel reply receipt');
+        }
+      })();
       if (
         !object(receipt) ||
         receipt.event !== row.event ||
         receipt.route !== row.route
       )
-        refuse('invalid channel reply outbox receipt');
-      const progress =
-        row.progress === undefined ? undefined : parseRef(row.progress);
+        unreadable('invalid channel reply receipt');
+      const progress = (() => {
+        try {
+          return row.progress === undefined
+            ? undefined
+            : parseRef(row.progress);
+        } catch {
+          return unreadable('invalid channel reply progress');
+        }
+      })();
       if (
         progress &&
         (progress.origin !== ws.binding.workspace ||
@@ -563,7 +648,7 @@ export async function runGateway(
           !progress.entry ||
           receipt.submission !== scopeOf(ws) + progress.entry)
       )
-        refuse('invalid channel reply progress');
+        unreadable('invalid channel reply progress');
       const finishDelivered = () => {
         clearNotice(row.route, row.notice);
         if (progress?.entry)
@@ -576,7 +661,7 @@ export async function runGateway(
       if (receipt.status === 'delivered') {
         finishDelivered();
         unlinkSync(path);
-        continue;
+        return;
       }
       const ch = lookup(b.channel, b.account);
       const trace: DeliveryTrace = { attempt: 0 };
@@ -588,7 +673,7 @@ export async function runGateway(
         trace.reason = 'unauthorized';
       } else if (row.due > clock()) {
         next = Math.min(next ?? row.due, row.due);
-        continue;
+        return;
       } else {
         checkpoint(path, { ...row, sending: true });
         status = await send(
@@ -598,7 +683,13 @@ export async function runGateway(
           row.text,
           row.message,
           () => {
-            if (!store.backgroundFilter().allows(row.text))
+            const filter = store.backgroundFilter();
+            // The outbox holds the answer alone. It cannot prove a paraphrase
+            // was independent of a newly forgotten source.
+            if (
+              (filter.active && row.suppression !== filter.revision) ||
+              includesForgotten(row.text, filter.allows)
+            )
               refuse('queued reply contains suppressed content');
           },
           undefined,
@@ -611,7 +702,7 @@ export async function runGateway(
         const due = clock() + delay;
         deferReply({ ...row, attempt, due, sending: false });
         next = Math.min(next ?? due, due);
-        continue;
+        return;
       }
       checkpoint(receiptPath, {
         ...receipt,
@@ -633,21 +724,56 @@ export async function runGateway(
           : {}),
       });
       unlinkSync(path);
+    };
+    for (const name of readdirSync(folder(outbox))) {
+      if (stop.aborted) break;
+      if (!/^[a-f0-9]{64}\.json$/u.test(name)) continue;
+      const path = join(outbox, name);
+      try {
+        await settle(path);
+      } catch (error) {
+        if (!(error instanceof Refusal)) throw error;
+        if (error instanceof UnreadableState) {
+          quarantine(path, error.message);
+          continue;
+        }
+        // A delivery or profile refusal is not corruption: the row stays in the
+        // outbox and the same reason is reported once instead of every tick.
+        if (deferred === error.message) continue;
+        deferred = error.message;
+        audit.record('channel.reply_deferred', {
+          identity: ws.identity,
+          reason: error.code,
+        });
+        warn(
+          `A queued reply could not be settled yet: ${error.message}`,
+          'reply_deferred',
+        );
+      }
     }
     return next;
   };
   const localClients = new Set<Socket>();
   const localOutbox = join(state, 'local-outbox.jsonl');
   const localCursor = join(state, 'local-outbox.cursor');
-  const savedCursor = json(localCursor);
-  if (
-    savedCursor !== undefined &&
-    (typeof savedCursor !== 'number' ||
-      !Number.isSafeInteger(savedCursor) ||
-      savedCursor < 0)
-  )
-    refuse('invalid local outbox cursor');
-  let acknowledged = (savedCursor as number | undefined) ?? 0;
+  const savedCursor = (() => {
+    try {
+      return json(localCursor);
+    } catch {
+      return 'invalid';
+    }
+  })();
+  const cursorValid =
+    savedCursor === undefined ||
+    (typeof savedCursor === 'number' &&
+      Number.isSafeInteger(savedCursor) &&
+      savedCursor >= 0);
+  // A corrupt cursor would otherwise stop the whole gateway at startup. The
+  // terminal may see earlier reminders again; nothing is re-sent off-box.
+  if (!cursorValid) quarantine(localCursor, 'invalid local outbox cursor');
+  let acknowledged = cursorValid
+    ? ((savedCursor as number | undefined) ?? 0)
+    : 0;
   const localSubscribers = new Map<
     Socket,
     { end: number; id: string } | undefined
@@ -736,6 +862,14 @@ export async function runGateway(
         }
         const ch = binding && lookup(binding.channel, binding.account);
         if (!local && (!ch || !binding)) return 'failed';
+        const filter = store.backgroundFilter();
+        if (
+          includesForgotten(
+            [title, body, `Reminder: ${title}\n${body}`],
+            filter.allows,
+          )
+        )
+          return 'failed';
         if (!action)
           return local
             ? queueLocal(title, body)
@@ -779,18 +913,9 @@ export async function runGateway(
               prompt: body,
             });
             if (turn.status !== 'done') return 'failed';
-            answer =
-              turn.answer
-                ?.flatMap((message) =>
-                  message.role === 'assistant'
-                    ? message.content.flatMap((part) =>
-                        part.type === 'text' ? [part.text] : [],
-                      )
-                    : [],
-                )
-                .join('\n')
-                .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu, '')
-                .trim() ?? '';
+            answer = replyText(turn.answer, turn.warning)
+              .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu, '')
+              .trim();
           } finally {
             await runtime.close();
           }
@@ -801,19 +926,34 @@ export async function runGateway(
           )
             return 'failed';
           const label = action.delegated ? title : `Scheduled action: ${title}`;
-          const output = `${label}\n${answer}`
-            .slice(0, 4000)
-            .replace(/[\uD800-\uDBFF]$/u, '');
+          const full = `${label}\n${answer}`;
+          const notice =
+            '\n\nThis scheduled report is incomplete. Only part of it fit in this message.';
+          const output =
+            full.length <= 4000
+              ? full
+              : full
+                  .slice(0, 4000 - notice.length)
+                  .replace(/[\uD800-\uDBFF]$/u, '') + notice;
+          if (!store.backgroundFilter().allows(output)) return 'failed';
+          const split = output.indexOf('\n');
           return local
             ? queueLocal(
-                output.slice(0, label.length),
-                output.slice(label.length + 1),
+                output.slice(0, split),
+                output.slice(split + 1).trimStart(),
               )
             : send(ch!, route, binding!, output, undefined, recheck);
         } catch (error) {
           if (error instanceof Refusal) return 'failed';
           throw error;
         }
+      },
+      (route) => {
+        if (stop.aborted) return false;
+        const binding = gatewayConfig(ws, true).bindings.find(
+          (b) => routeKey(ws, b) === route,
+        );
+        return Boolean(binding && authorize(binding, route));
       },
     );
   async function process(p: Pending) {
@@ -908,7 +1048,7 @@ export async function runGateway(
       return;
     }
     const sessionPath = join(sessions, p.route + '.json');
-    async function fail(reason: string, code = 'refused') {
+    async function fail(reason: string, code = 'refused', notify = false) {
       if (conversation !== undefined) {
         const runtime = await openRuntime(store, undefined, clock);
         try {
@@ -923,6 +1063,7 @@ export async function runGateway(
         ...evidence(),
         reason: debug ? code : reason,
       });
+      if (notify && authorize(b, p.route)) return true;
       record('failed');
       checkpoint(pendingPath, null);
     }
@@ -946,6 +1087,7 @@ export async function runGateway(
       if (!authorize(b, p.route)) refuse('channel binding revoked');
     };
     const text = p.text.trim();
+    const resetRequested = !p.quoted && !p.file && text === '/new';
     let turn: Awaited<ReturnType<typeof openRuntime>> | undefined;
     async function reply() {
       if (p.attachment && !p.file)
@@ -955,16 +1097,145 @@ export async function runGateway(
           ', but cannot inspect this file format or voice notes. Please send one PNG/JPEG picture (up to 5 MiB) or one UTF-8 text file — .txt or .md, up to 32 KiB. Albums, PDFs and other formats are not supported.'
         );
       if (!text && !p.file)
-        return 'Please send text; this gateway does not download attachments.';
-      if (!p.file && (text === '/start' || text === '/help'))
-        return 'Send a text message to chat. Use /new to start a fresh conversation without deleting previous history. Use /model for model-selection help.';
-      if (!p.file && /^\/model(?:\s|$)/u.test(text))
-        return 'Model selection is available in the local terminal: use hc model list, then /model MODEL_NAME in hc chat for a new terminal conversation. This gateway conversation has not changed models. To choose the gateway default, use hc settings locally, then /new here. Existing conversations keep their model.';
+        return 'Send a text message, a PNG or JPEG picture, or a .txt or .md document.';
+      if (!p.quoted && !p.file && (text === '/start' || text === '/help')) {
+        const help = gatewayCommands
+          .map(({ command, description }) => `/${command} — ${description}`)
+          .join('\n');
+        if (text === '/help') return help;
+        const path = join(state, 'welcome-' + p.route + '.json');
+        // Older markers recorded only a timestamp. New ones point at the
+        // actual route receipt, including the outcome of any deferred retry.
+        const connected =
+          'I’m here. Send a message or use /help to see the available commands.';
+        const welcome = json(path);
+        if (object(welcome)) {
+          const id = welcome.receipt;
+          if (id === undefined) return connected;
+          if (typeof id !== 'string' || !digest.test(id))
+            refuse('invalid welcome receipt');
+          const prior = json(join(receipts, id + '.json'));
+          if (object(prior) && prior.route === p.route) {
+            if (prior.status === 'delivered') return connected;
+            if (typeof prior.event === 'string' && stat(retryPath(prior.event)))
+              return 'The connection guide is queued. Use /help for commands.';
+          }
+        }
+        guard();
+        checkpoint(path, { receipt: sha(p.event) });
+        const zone = ws.authorize().timezone;
+        return [
+          'Send me a message or ask me what I remember. Your memories are stored in the local workspace. If you approved a hosted model, it can receive the conversation and relevant workspace context.',
+          'This reply confirms that the gateway can reach this chat. For a test, ask “Remind me in two minutes to check the connection.”',
+          zone
+            ? `Your reminder time zone is ${zone}.`
+            : 'The reminder time zone has not been configured. The gateway clock displays UTC.',
+          help,
+        ].join('\n\n');
+      }
+      const direct = !p.quoted && !p.file && !p.attachment;
+      if (direct) {
+        const result = await reviewChat(p.route, text, guard);
+        if (result !== undefined) {
+          memoryActions.delete(p.route);
+          return result;
+        }
+      }
+      if (resetRequested || (direct && text === '/cancel')) {
+        memoryActions.delete(p.route);
+        if (!resetRequested) return 'Memory action cancelled.';
+      }
+      const review = direct
+        ? /^\/(memory|forget)(?:\s+([\s\S]+))?$/u.exec(text)
+        : null;
+      if (review) {
+        const forget = review[1] === 'forget';
+        if (forget) memoryActions.delete(p.route);
+        const phrase = review[2]?.toLowerCase() ?? '';
+        if (forget && !phrase)
+          return 'Send /memory to review facts, then /forget followed by a distinctive phrase from one fact.';
+        const snapshot = store.readSnapshot();
+        const matches = snapshot
+          .list()
+          .filter((row) => row.category === 'facts')
+          .map((row) => snapshot.get(row.id)!)
+          .filter((row) =>
+            (row.title + '\n' + row.body).toLowerCase().includes(phrase),
+          );
+        if (!matches.length) return 'No matching saved facts.';
+        if (forget && matches.length === 1) {
+          const { id, revision, title, body } = matches[0];
+          const fact = title + '\n' + body.trim();
+          if (
+            fact.length > 3000 ||
+            /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u.test(fact)
+          )
+            return 'I can’t show this entire fact safely here. Review it in the local workspace.';
+          const confirm = '/confirm ' + randomUUID().slice(0, 8);
+          memoryActions.set(p.route, {
+            id,
+            revision,
+            confirm,
+            expires: clock() + 300000,
+          });
+          return `Forget this saved fact?\n\n${fact}\n\nThis hides it from recall and learning. Local history and a recoverable copy remain. Send ${confirm} within five minutes or /cancel.`;
+        }
+        const items = matches.slice(0, 5).map((row) => {
+          const refs = row.sources();
+          let source = 'workspace';
+          if (refs.some((ref) => ref.startsWith('pi:')))
+            source = 'conversation';
+          else if (refs.some((ref) => ref.startsWith('owner:')))
+            source = 'local entry';
+          return `${row.title.slice(0, 80)} — ${row.body.trim().slice(0, 400)} (source: ${source})`;
+        });
+        return [
+          forget
+            ? 'More than one fact matches. Use a more specific phrase.'
+            : 'Saved facts:',
+          ...items,
+          ...(matches.length > items.length
+            ? ['Use /memory followed by a phrase to narrow the results.']
+            : []),
+          'Send /forget followed by a unique phrase to review before confirming.',
+        ].join('\n\n');
+      }
       const runtime = await openRuntime(store, undefined, clock);
       let session: string | undefined;
       let key = p.route;
       let model;
       try {
+        if (direct && (text === '/undo' || /^\/confirm(?:\s|$)/u.test(text))) {
+          const action = memoryActions.get(p.route);
+          const pending = await runtime.harness?.inspect(ctx);
+          guard();
+          if (
+            !action ||
+            clock() >= action.expires ||
+            (action.confirm ? text !== action.confirm : text !== '/undo')
+          )
+            return 'No matching memory action. Use /memory to review saved facts.';
+          if (pending?.tasks.length || pending?.submissions.length)
+            return 'Finish the pending turn before changing memory.';
+          memoryActions.delete(p.route);
+          if (action.confirm) {
+            if (
+              store.readSnapshot().get(action.id)?.revision !== action.revision
+            )
+              return 'That fact changed. Review it again with /memory.';
+            await changeSuppression(store, audit, 'forget', action.id);
+            memoryActions.set(p.route, {
+              id: action.id,
+              revision: store.backgroundFilter().revision,
+              expires: clock() + 300000,
+            });
+            return 'Forgotten. Send /undo in this chat within five minutes to restore it.';
+          }
+          if (store.backgroundFilter().revision !== action.revision)
+            return 'Memory changed. Review it locally before restoring.';
+          await changeSuppression(store, audit, 'restore', action.id);
+          return 'Restored. The fact is available for recall again.';
+        }
         if (conversation !== undefined && typeof saved === 'string') {
           const conv = await runtime.harness?.conversation(conversation, ctx);
           if (conv) {
@@ -1046,10 +1317,79 @@ export async function runGateway(
             }
           : {}),
       };
-      const selected =
-        !p.file && text === '/new' ? modelDefault() : (model ?? modelDefault());
+      if (!p.quoted && !p.file && /^\/model(?:\s|$)/u.test(text)) {
+        guard();
+        if (b.identity !== ws.owner())
+          refuse('model selection requires the owner');
+        const configured = ws.config().models;
+        const names = Object.keys(configured).sort();
+        const current = model ?? modelDefault();
+        const active =
+          names.find((name) => {
+            const row = configured[name];
+            return (
+              row.provider === current.provider &&
+              row.modelId === current.modelId
+            );
+          }) ?? `${current.provider}/${current.modelId}`;
+        const wanted = text.slice(6).trim();
+        if (!wanted)
+          return (
+            (names.length
+              ? 'Models:\n' +
+                names
+                  .map((name) =>
+                    name === active ? `- ${name} (active)` : `- ${name}`,
+                  )
+                  .join('\n')
+              : 'No named models are configured. Add one locally with hc model add.') +
+            `\n\nThis chat uses ${active}. Use /model NAME to move this chat to a fresh conversation with another model. Earlier history stays saved.`
+          );
+        if (!names.includes(wanted))
+          return `Unknown model ${JSON.stringify(wanted)}. Available: ${names.length ? names.join(', ') : 'none'}.`;
+        let next;
+        try {
+          next = namedModel(ws, wanted);
+        } catch (error) {
+          if (!(error instanceof Refusal)) throw error;
+          return `That model is not valid here. Available: ${names.join(', ')}.`;
+        }
+        if (
+          next.provider === current.provider &&
+          next.modelId === current.modelId
+        )
+          return `This chat already uses ${wanted}.`;
+        try {
+          const activeRuntime = await openRuntime(
+            store,
+            next,
+            clock,
+            undefined,
+            access,
+          );
+          try {
+            const created = await activeRuntime.newSession(
+              sha(`model:${p.event}:${p.route}:${wanted}`),
+            );
+            guard();
+            checkpoint(sessionPath, created.ref);
+            session = created.ref;
+            conversation = liveRef(ws, session);
+            model = next;
+          } finally {
+            await activeRuntime.close();
+          }
+        } catch (error) {
+          if (!(error instanceof Refusal)) throw error;
+          return `I couldn’t switch to ${wanted}. This chat still uses ${active}. Check model approval and sign-in in hc settings.`;
+        }
+        return `Switched this chat to ${wanted} in a fresh conversation. Earlier history is still saved.`;
+      }
+      const selected = resetRequested
+        ? modelDefault()
+        : (model ?? modelDefault());
       if (debug) modelEvidence = selected;
-      if (!session || (!p.file && text === '/new')) {
+      if (!session || resetRequested) {
         const active = await openRuntime(
           store,
           selected,
@@ -1059,9 +1399,7 @@ export async function runGateway(
         );
         try {
           const created = await active.newSession(
-            !p.file && text === '/new'
-              ? sha('reset:' + p.event + ':' + p.route)
-              : key,
+            resetRequested ? sha('reset:' + p.event + ':' + p.route) : key,
           );
           checkpoint(sessionPath, created.ref);
           session = created.ref;
@@ -1070,7 +1408,7 @@ export async function runGateway(
           await active.close();
         }
       }
-      if (!p.file && text === '/new') return 'Started a new conversation.';
+      if (resetRequested) return 'Started a new conversation.';
       if (conversation === undefined) refuse('invalid gateway conversation');
       turn = await openRuntime(store, selected, clock, undefined, access);
       let result;
@@ -1079,6 +1417,7 @@ export async function runGateway(
           {
             request: p.event,
             prompt: text,
+            quoted: p.quoted,
             ...(p.file
               ? {
                   file: {
@@ -1114,10 +1453,25 @@ export async function runGateway(
         if (!p.file || submission || !(error instanceof Refusal)) throw error;
         return error.message;
       }
-      const answer =
-        replyText(result.answer, result.warning) ||
-        'I couldn’t produce a reply. Check the local session history before retrying.';
-      return [...guidanceWarnings, answer].join('\n\n');
+      const answer = replyText(result.answer);
+      let recovery =
+        'I couldn’t finish the reply. If it involved a reminder or saved item, ask me to check what happened before repeating the request.';
+      if (
+        !answer &&
+        result.savedReminder &&
+        new Reminders(ws, clock)
+          .items()
+          .some(
+            ({ record, meta }) =>
+              record.id === result.savedReminder &&
+              meta.delivery_route === p.route,
+          )
+      )
+        recovery =
+          'I saved the reminder but couldn’t finish the reply. You don’t need to set it again.';
+      return [...guidanceWarnings, result.warning, answer || recovery]
+        .filter(Boolean)
+        .join('\n\n');
     }
     const feedback = new AbortController();
     const typing = ch
@@ -1125,6 +1479,7 @@ export async function runGateway(
         b.chat,
         () => authorize(b, p.route),
         AbortSignal.any([stop, feedback.signal]),
+        p.message,
       )
       .catch(() => {
         // Activity is best-effort; a status failure must not fail the actual reply.
@@ -1137,20 +1492,60 @@ export async function runGateway(
         if (!(error instanceof Refusal)) throw error;
         await turn?.close();
         turn = undefined;
-        await fail(error.message, error.code);
+        const canReply = await fail(error.message, error.code, true);
         warn(
           'Gateway turn refused; inspect the local audit and gateway receipts',
         );
-        return;
+        if (!canReply) return;
+        answer = submission
+          ? 'I couldn’t finish this reply. Ask me to check the saved result before repeating any action.'
+          : 'I couldn’t start that request. Send me a new message when you’re ready.';
       }
       feedback.abort();
       await typing;
       const pendingNotice = notice(p.route);
+      // Reserve a reminder notice against the existing durable reply receipt.
+      // A confirmed failure can be reported again. An accepted or ambiguous send cannot.
+      const missed = authorize(b, p.route)
+        ? new Reminders(ws, clock)
+            .deliveryNotices(p.route)
+            .find(({ key, title }) => {
+              if (!store.backgroundFilter().allows(title)) return false;
+              const claim = json(
+                join(outbox, `reminder-${p.route}-${key}.notice`),
+                128,
+              );
+              if (claim === undefined) return true;
+              if (typeof claim !== 'string' || !digest.test(claim))
+                refuse('invalid reminder notice receipt binding');
+              if (stat(join(outbox, claim + '.json'))) return false;
+              const prior = json(join(receipts, claim + '.json'));
+              if (prior === undefined) return true;
+              if (!object(prior) || prior.route !== p.route)
+                refuse('invalid reminder notice receipt route');
+              return prior.status === 'failed';
+            })
+        : undefined;
+      const reminderNotice = missed
+        ? missed.status === 'failed'
+          ? `I couldn’t send the reminder “${missed.title}”. Would you like another one?\n\n`
+          : `I can’t confirm the reminder “${missed.title}” arrived. Would you like another one?\n\n`
+        : '';
       const outgoing = (
+        reminderNotice +
         (pendingNotice
           ? 'An earlier reply may not have reached you. You can ask me to repeat it.\n\n'
-          : '') + answer
+          : '') +
+        answer
       ).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu, '');
+      if (missed) {
+        guard();
+        folder(outbox, true);
+        checkpoint(
+          join(outbox, `reminder-${p.route}-${missed.key}.notice`),
+          sha(p.event),
+        );
+      }
       record('queued');
       boundary?.('queued');
       const trace: DeliveryTrace = { attempt: 0 };
@@ -1179,6 +1574,8 @@ export async function runGateway(
           sending: false,
           notice: pendingNotice,
           progress: turn?.replyProgress(),
+          suppression: store.backgroundFilter({ allowPendingName: true })
+            .revision,
         });
       } else if (status === 'delivered') clearNotice(p.route, pendingNotice);
       else if (trace.reason !== 'unauthorized')
@@ -1213,6 +1610,8 @@ export async function runGateway(
       typeof replay.sender !== 'string' ||
       typeof replay.route !== 'string' ||
       !digest.test(replay.route) ||
+      (replay.quoted !== undefined &&
+        (replay.quoted !== true || replay.binding.channel !== 'telegram')) ||
       (replay.file !== undefined && !inboundFile(replay.file))
     )
       refuse('invalid gateway inbox');
@@ -1247,6 +1646,7 @@ export async function runGateway(
   const localPid = join(state, 'local.pid');
   const sessionPath = join(state, 'local-session.json');
   const localAccess = {
+    surface: 'cli' as const,
     authorize: () => {
       if (stop.aborted) refuse('gateway stopping');
       if (ws.owner() !== ws.identity) refuse('gateway requires the owner');
@@ -1387,6 +1787,43 @@ export async function runGateway(
       reply({ type: 'status', value });
       return;
     }
+    if (
+      kind === 'memory' &&
+      values.length === 1 &&
+      ['archive', 'recover'].includes(values[0]!)
+    ) {
+      localAccess.authorize();
+      const reader = await openRuntime(store, undefined, clock);
+      try {
+        const pending = await reader.harness?.inspect(ctx);
+        if (pending?.tasks.length || pending?.submissions.length)
+          refuse('pending turn; resume before owner mutations');
+      } finally {
+        await reader.close();
+      }
+      if (values[0] === 'archive') {
+        const row = { identity: ws.identity, command: 'memory.archive' };
+        audit.record('owner.attempt', row);
+        const value = store.archiveStale();
+        audit.record('owner.result', {
+          ...row,
+          status: value.status,
+          archived: value.archived,
+        });
+        reply({ type: 'status', value });
+      } else {
+        const row = { identity: ws.identity, command: 'memory.recover' };
+        audit.record('owner.attempt', row);
+        const recovered = await store.recoverMerges();
+        const value = {
+          status: recovered ? 'recovered' : 'unchanged',
+          recovered,
+        };
+        audit.record('owner.result', { ...row, status: value.status });
+        reply({ type: 'status', value });
+      }
+      return;
+    }
     if (kind === 'approve-shell') {
       reply({
         type: 'status',
@@ -1501,13 +1938,14 @@ export async function runGateway(
         reply({ type: 'notice', text: 'No interrupted turn to resume.' });
         return;
       }
-      const turn = await openRuntime(
-        store,
-        selected,
-        clock,
-        undefined,
-        localAccess,
-      );
+      const turn = await openRuntime(store, selected, clock, undefined, {
+        ...localAccess,
+        // An operator may inspect or resume other submissions from the
+        // terminal. Only submissions admitted by the local socket get Bash.
+        surface: localRequestId.test(pending.requestId ?? '')
+          ? 'cli'
+          : undefined,
+      });
       let watch: ConversationWatch | undefined;
       try {
         const result = await turn
@@ -1664,6 +2102,16 @@ export async function runGateway(
           await reader.close();
         }
       }
+    }
+    const reviewed = await reviewChat(
+      'local:' + (conversation ?? 'new'),
+      request.text.trim(),
+      localAccess.authorize,
+    );
+    if (reviewed !== undefined) {
+      localAccess.authorize();
+      reply({ type: 'reply', text: reviewed, session: request.ref });
+      return;
     }
     let selected =
       existingModel ??
@@ -1982,6 +2430,8 @@ export async function runGateway(
               typeof event.text !== 'string' ||
               event.text.length > maxInboundText ||
               (event.attachment !== undefined && event.attachment !== true) ||
+              (event.quoted !== undefined &&
+                (event.quoted !== true || ch.name !== 'telegram')) ||
               (event.file !== undefined &&
                 (ch.name !== 'telegram' || !inboundFile(event.file)))
             ) {
@@ -2021,6 +2471,7 @@ export async function runGateway(
               chat: event.chat,
               message: event.message,
               text: event.text,
+              ...(event.quoted ? { quoted: true as const } : {}),
               ...(event.attachment ? { attachment: true } : {}),
               ...(event.file ? { file: event.file } : {}),
             };
@@ -2034,9 +2485,10 @@ export async function runGateway(
     );
   };
   const scheduler = async () => {
+    let reported = '';
     while (!stop.aborted) {
       let delay = 30_000;
-      await schedule(async () => {
+      const checkDue = async () => {
         const retryAt = await drainReplies();
         if (retryAt !== undefined)
           delay = Math.min(delay, Math.max(100, retryAt - clock()));
@@ -2046,18 +2498,48 @@ export async function runGateway(
             delay,
             Math.max(100, Date.parse(reminders.next_wake_at) - clock()),
           );
+      };
+      // A refusal from persisted state (reminder ledger, receipts, cursors) must
+      // never end the process: chat and every other surface keep working while
+      // the loop retries with the normal delay. Non-refusal errors stay fatal so
+      // real defects are not hidden.
+      const guardedDue = async () => {
         try {
-          await tickBackground(store, clock, modelDefault, stop);
+          await checkDue();
         } catch (error) {
-          // A refused background job leaves chat and reminders available.
-          if (!(error instanceof BackgroundUnavailable)) throw error;
-          audit.record('background.failed', {
+          if (!(error instanceof Refusal) || stop.aborted) throw error;
+          if (reported === error.message) return;
+          reported = error.message;
+          audit.record('gateway.tick_failed', {
             identity: ws.identity,
             ...(debug ? { run, reason: error.code } : {}),
           });
-          warn('Background work failed; chat and reminders remain available.');
+          warn(
+            `Due work is retrying after a problem: ${error.message}`,
+            'gateway_tick',
+          );
         }
-      });
+      };
+      await schedule(guardedDue);
+      // Sleep leaves admission points for queued interactive messages and due
+      // work between cycles. The runner serializes every model job.
+      if (!stop.aborted && ws.authorize().background?.sleep) {
+        await schedule(async () => {
+          await guardedDue();
+          try {
+            await tickBackground(store, clock, modelDefault, stop);
+          } catch (error) {
+            if (!(error instanceof BackgroundUnavailable)) throw error;
+            audit.record('background.failed', {
+              identity: ws.identity,
+              ...(debug ? { run, reason: error.code } : {}),
+            });
+            warn(
+              'Background work failed; chat and reminders remain available.',
+            );
+          }
+        });
+      }
       timer = new AbortController();
       await sleep(delay, undefined, {
         signal: AbortSignal.any([stop, timer.signal]),
@@ -2065,7 +2547,24 @@ export async function runGateway(
       timer = undefined;
     }
   };
-  const jobs = [scheduler(), ...channels.map(serve)].map((job) =>
+  // A refusal while starting a surface (unreadable cursor or binding state)
+  // stops that surface only; the gateway, chat and reminders stay up.
+  const serveChannel = (ch: Channel) =>
+    serve(ch).catch((error) => {
+      if (stop.aborted) return;
+      if (!(error instanceof Refusal)) throw error;
+      audit.record('gateway.channel_stopped', {
+        identity: ws.identity,
+        channel: ch.name,
+        ...(debug ? { run, reason: error.code } : {}),
+      });
+      warn(
+        `${ch.name} stopped for this run: ${error.message}. Chat and reminders continue.`,
+        'channel_stopped',
+        ch.name,
+      );
+    });
+  const jobs = [scheduler(), ...channels.map(serveChannel)].map((job) =>
     job.catch((error) => {
       fault ??= error;
       controller.abort();

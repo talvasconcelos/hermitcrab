@@ -8,6 +8,7 @@ const dataCommand = (args) =>
   [
     'list',
     'show',
+    'revisions',
     'recall',
     'whats-left',
     'journal',

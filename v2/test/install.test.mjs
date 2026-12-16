@@ -4,8 +4,11 @@ import { createHash } from 'node:crypto';
 import {
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -31,15 +34,18 @@ printf '%s' '${archive}' > "$2"
       { mode: 0o700 },
     );
     // The stub records the package and, unless asked otherwise, lays down the
-    // dist entry point the installer verifies after npm returns.
+    // dist entry point and the launcher the installer verifies after npm returns.
     writeFileSync(
       join(home, 'npm'),
       `#!/bin/sh
 for package do :; done
 cat "$package" > "$INSTALL_RECORD"
 [ -n "$INSTALL_NO_DIST" ] && exit 0
-mkdir -p "$HERMITCRAB_INSTALL_PREFIX/lib/node_modules/hermitcrab-v2/dist"
-: > "$HERMITCRAB_INSTALL_PREFIX/lib/node_modules/hermitcrab-v2/dist/cli.js"
+mkdir -p "$HERMITCRAB_INSTALL_PREFIX/lib/node_modules/hermitcrab/dist" "$HERMITCRAB_INSTALL_PREFIX/bin"
+: > "$HERMITCRAB_INSTALL_PREFIX/lib/node_modules/hermitcrab/dist/cli.js"
+[ -n "$INSTALL_NO_HC" ] && exit 0
+printf '#!/bin/sh\nexit 0\n' > "$HERMITCRAB_INSTALL_PREFIX/bin/hc"
+chmod 700 "$HERMITCRAB_INSTALL_PREFIX/bin/hc"
 `,
       { mode: 0o700 },
     );
@@ -80,9 +86,79 @@ mkdir -p "$HERMITCRAB_INSTALL_PREFIX/lib/node_modules/hermitcrab-v2/dist"
     const unpacked = run([digest], { INSTALL_NO_DIST: '1' });
     assert.equal(unpacked.status, 1);
     assert.match(unpacked.stderr, /has no dist\/cli\.js/);
+    const noLauncher = run([digest], { INSTALL_NO_HC: '1' });
+    assert.equal(noLauncher.status, 1);
+    assert.match(noLauncher.stderr, /has no hc launcher/);
     const valid = run([digest]);
     assert.equal(valid.status, 0, valid.stderr);
     assert.equal(readFileSync(record, 'utf8'), archive);
+    // Captured output is not a terminal, so the wizard stays closed.
+    assert.match(valid.stdout, /Installed HermitCrab\. Run:/);
+    assert.match(valid.stdout, /bin\/hc setup/);
+  },
+);
+
+test(
+  'installer opens the wizard through the controlling terminal, even when piped',
+  { skip: process.platform !== 'linux' },
+  (t) => {
+    const home = mkdtempSync(join(tmpdir(), 'hc-install-wizard-'));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const prefix = join(home, 'prefix');
+    const archive = join(home, 'fixture.tgz');
+    writeFileSync(archive, 'synthetic archive bytes');
+    // A launcher that reports the descriptors it was handed and a distinct
+    // status, so the test sees the exec'd wizard rather than the fallback text.
+    writeFileSync(
+      join(home, 'npm'),
+      `#!/bin/sh
+for package do :; done
+mkdir -p "$HERMITCRAB_INSTALL_PREFIX/lib/node_modules/hermitcrab/dist" "$HERMITCRAB_INSTALL_PREFIX/bin"
+: > "$HERMITCRAB_INSTALL_PREFIX/lib/node_modules/hermitcrab/dist/cli.js"
+printf '#!/bin/sh\n[ -t 0 ] && echo WIZARD_STDIN_TTY\n[ -t 1 ] && echo WIZARD_STDOUT_TTY\nexit 7\n' > "$HERMITCRAB_INSTALL_PREFIX/bin/hc"
+chmod 700 "$HERMITCRAB_INSTALL_PREFIX/bin/hc"
+`,
+      { mode: 0o700 },
+    );
+    const installer = fileURLToPath(new URL('../install.sh', import.meta.url));
+    // The documented one-liner pipes the installer into sh, so stdin is the
+    // script rather than the terminal.
+    const oneLine = join(home, 'one-line.sh');
+    writeFileSync(oneLine, '#!/bin/sh\ncat "$1" | sh -s -- "$2"\n', {
+      mode: 0o700,
+    });
+    const env = {
+      ...process.env,
+      PATH: `${home}:${process.env.PATH}`,
+      HERMITCRAB_INSTALL_PREFIX: prefix,
+    };
+    delete env.HERMITCRAB_NO_WIZARD;
+    const pty = fileURLToPath(new URL('./pty_driver.py', import.meta.url));
+    const wizard = spawnSync(
+      'python3',
+      [pty, '--exec', 'sh', oneLine, installer, archive],
+      { env, encoding: 'utf8', timeout: 60_000 },
+    );
+    assert.equal(wizard.status, 7, wizard.stderr);
+    assert.match(wizard.stdout, /WIZARD_STDIN_TTY/);
+    assert.match(wizard.stdout, /WIZARD_STDOUT_TTY/);
+    assert.doesNotMatch(wizard.stdout, /Installed HermitCrab\. Run:/);
+    const declined = spawnSync(
+      'python3',
+      [pty, '--exec', 'sh', oneLine, installer, archive],
+      { env: { ...env, HERMITCRAB_NO_WIZARD: '1' }, encoding: 'utf8' },
+    );
+    assert.equal(declined.status, 0, declined.stderr);
+    assert.match(declined.stdout, /Installed HermitCrab\. Run:/);
+    assert.doesNotMatch(declined.stdout, /WIZARD_/);
+    const captured = spawnSync('sh', [oneLine, installer, archive], {
+      env,
+      encoding: 'utf8',
+      timeout: 60_000,
+    });
+    assert.equal(captured.status, 0, captured.stderr);
+    assert.match(captured.stdout, /Installed HermitCrab\. Run:/);
+    assert.doesNotMatch(captured.stdout, /WIZARD_/);
   },
 );
 
@@ -202,7 +278,7 @@ test('standalone Linux package installs offline, completes setup and starts/stop
   assert.equal(absent.status, 1);
   assert.equal(existsSync(prefix), false);
   ok(run('install package', 'sh', [installer, join(home, archive)]));
-  const installed = join(prefix, 'lib', 'node_modules', 'hermitcrab-v2');
+  const installed = join(prefix, 'lib', 'node_modules', 'hermitcrab');
   assert.equal(existsSync(join(installed, 'src')), false);
   assert.equal(
     existsSync(join(installed, 'node_modules', 'typescript')),
@@ -245,4 +321,29 @@ test('standalone Linux package installs offline, completes setup and starts/stop
     ok(run('gateway status', hc, ['gateway', 'status', '--json'])).stdout,
   );
   assert.equal(stopped.running, false);
+  // A repeat installation must replace the program only. Compare the workspace
+  // byte for byte, including file modes, so keys and configuration prove intact.
+  const snapshot = (root) => {
+    const entries = {};
+    for (const relative of readdirSync(root, { recursive: true }).sort()) {
+      const path = join(root, relative);
+      const info = lstatSync(path);
+      entries[relative] = info.isSymbolicLink()
+        ? `link:${readlinkSync(path)}`
+        : info.isDirectory()
+          ? 'dir'
+          : `file:${info.mode.toString(8)}:${createHash('sha256').update(readFileSync(path)).digest('hex')}`;
+    }
+    return entries;
+  };
+  const workspace = join(home, '.hermitcrab');
+  const before = snapshot(workspace);
+  assert.ok(Object.keys(before).length > 0);
+  ok(
+    run('reinstall package', 'sh', [installer, join(home, archive)], {
+      timeout: 180_000,
+      env: { ...env, NODE_OPTIONS: '' },
+    }),
+  );
+  assert.deepEqual(snapshot(workspace), before);
 });

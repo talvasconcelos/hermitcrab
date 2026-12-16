@@ -55,7 +55,7 @@ const config = (root) =>
 
 test('audit includes rotated history in order and denies non-owner access', (t) => {
   const root = fixture(t);
-  const audit = join(root, 'system', 'hermitcrab-v2', 'audit');
+  const audit = join(root, 'system', 'hermitcrab', 'audit');
   mkdirSync(join(audit, 'archive'), { recursive: true });
   const archived = {
     ts: '2026-01-01T00:00:00Z',
@@ -577,7 +577,7 @@ test('invalid workspace updates never rewrite the document', (t) => {
 
 test('status counts receipt filenames without parsing bodies and distinguishes unavailable state', (t) => {
   const root = fixture(t);
-  const path = join(root, 'system/hermitcrab-v2/alpha/gateway/receipts');
+  const path = join(root, 'system/hermitcrab/alpha/gateway/receipts');
   assert.equal(json(root, ['channels', 'status']).receipts, 0);
   mkdirSync(path, { recursive: true });
   writeFileSync(join(path, 'a'.repeat(64) + '.json'), 'not valid JSON');

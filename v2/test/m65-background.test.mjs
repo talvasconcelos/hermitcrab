@@ -15,8 +15,18 @@ import { test } from 'node:test';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import { Harness, createRegistry, UserEntry } from '@earendil-works/pi-durable';
-import { BackgroundUnavailable, tickBackground } from '../dist/background.js';
+import {
+  AssistantEntry,
+  Harness,
+  createRegistry,
+  UserEntry,
+} from '@earendil-works/pi-durable';
+import {
+  BackgroundUnavailable,
+  prepareSleep,
+  sleepInstructions,
+  tickBackground,
+} from '../dist/background.js';
 import { FileCredentialStore } from '../dist/auth.js';
 import { runGateway } from '../dist/channel.js';
 import { Reminders, reminderReceipts } from '../dist/reminders.js';
@@ -28,13 +38,31 @@ import { Refusal, sha, Workspace } from '../dist/workspace.js';
 const now = Date.parse('2026-11-20T12:00:00Z');
 const clock = () => now;
 const model = () => scriptedRef;
+const EMPTY_SLEEP = JSON.stringify({
+  facts: [],
+  merges: [],
+  lesson: null,
+  journal: null,
+});
+async function seedAt(store, prompt) {
+  const runtime = await openRuntime(
+    store,
+    scriptedRef,
+    () => now - 3 * 3_600_000,
+  );
+  try {
+    await runtime.turn({ request: crypto.randomUUID(), prompt });
+  } finally {
+    await runtime.close();
+  }
+}
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hc-m65-bg-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   cpSync(new URL('./fixture', import.meta.url), root, { recursive: true });
   const file = join(root, 'workspace.json');
   const config = JSON.parse(readFileSync(file));
-  config.identities.alpha.background = { extraction: true };
+  config.identities.alpha.background = { sleep: true };
   writeFileSync(file, JSON.stringify(config));
   const ws = new Workspace(root, 'alpha');
   return new MemoryStore(ws);
@@ -109,10 +137,10 @@ test('one normalized claim from a source stays one record while distinct claims 
   assert.equal(store.list('facts').length, before + 2);
 });
 
-test('more than 8192 consumed submissions progress across bounded restartable scans', async (t) => {
+test('Sleep scans bounded pages and retains unseen turns across restart', async (t) => {
   const store = fixture(t);
   let runtime = await openRuntime(store, scriptedRef, clock);
-  await runtime.turn({ request: 'seed', prompt: 'Old chatter.' });
+  await runtime.turn({ request: 'page-seed', prompt: 'Seed page turn.' });
   await runtime.close();
   const storage = await openNodeSqliteStorage(store.ws.database, {
     prefix: prefixFor('alpha'),
@@ -123,144 +151,117 @@ test('more than 8192 consumed submissions progress across bounded restartable sc
     ctx,
   );
   const conv = await harness.conversation(1, ctx);
-  const refs = [];
-  const answer = (
-    await conv.entries({ order: 'descending' }, 1, undefined, ctx)
-  ).items[0].id;
-  // Public Pi fixture API creates settled history without 8193 model generations.
   await conv.commit(async (tx) => {
-    for (let i = 0; i < 8193; i++) {
+    for (let i = 0; i < 130; i++) {
       const entry = await tx.appendEntry(UserEntry, conv.id, {
-        model: [{ role: 'user', content: `Old input ${i}` }],
+        model: [
+          {
+            role: 'user',
+            content: `Paged preference ${String(i).padStart(3, '0')} always stays.`,
+            timestamp: now,
+          },
+        ],
+      });
+      const answer = await tx.appendEntry(AssistantEntry, conv.id, {
+        model: [
+          {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'Acknowledged.' }],
+            timestamp: now,
+          },
+        ],
       });
       await tx.createSubmission({
-        conversationId: conv.id,
         type: 'input',
+        conversationId: conv.id,
         status: 'done',
         entry: entry.id,
-        answer,
+        answer: answer.id,
       });
-      refs.push(
-        `pi:${store.ws.binding.workspace}:alpha:${conv.id}:${entry.id}`,
-      );
     }
   }, ctx);
   await harness.close(ctx);
-  const rows = [];
-  for (let i = 0; i < refs.length; i += 12)
-    rows.push(batch(store, refs.slice(i, i + 12), i));
-  ledger(store, rows);
-  runtime = await openRuntime(store, scriptedRef, clock);
-  const fresh = await runtime.turn({
-    request: 'fresh',
-    prompt: 'A new settled input.',
-  });
-  await runtime.close();
-  runtime = await openRuntime(store, undefined, clock);
-  const freshInput = await runtime.harness.commit(
-    (tx) => tx.submissionByRequest(conv.id, 'fresh'),
-    ctx,
-  );
-  await runtime.close();
-  let sawFresh = false;
-  for (let tick = 0; tick < 110; tick++) {
-    // Recreate the app objects so progress cannot depend on process-local caches.
-    const result = await tickBackground(
-      new MemoryStore(new Workspace(store.ws.root, 'alpha')),
-      clock,
-      model,
+  const reopen = () => new MemoryStore(new Workspace(store.ws.root, 'alpha'));
+  const seen = [];
+  let sawCursor = false;
+  for (let tick = 0; tick < 40; tick++) {
+    const plan = await prepareSleep(reopen());
+    const scan = JSON.parse(
+      readFileSync(join(store.ws.state, 'sleep', 'scan.json'), 'utf8'),
     );
-    assert.ok(
-      ['draining', 'empty', 'done'].includes(result.extraction),
-      JSON.stringify(result),
-    );
-    const scan = join(store.ws.state, 'extraction', 'scan.json');
-    if (tick === 0) assert.equal(result.extraction, 'draining');
-    if (tick > 8)
-      assert.ok(
-        existsSync(scan) && readFileSync(scan).length > 0,
-        `scan cursor not persisted by tick ${tick}`,
+    if (scan.cursor) sawCursor = true;
+    if (!plan.prompt) {
+      if (seen.length >= 130) break;
+      continue;
+    }
+    assert.ok(plan.turns.length <= 12);
+    assert.ok(plan.prompt.length <= 24000 - sleepInstructions.length);
+    const evidence = JSON.parse(plan.prompt);
+    for (const [index, turn] of plan.turns.entries()) {
+      const match = /Paged preference (\d{3})/u.exec(
+        evidence.turns[index].user,
       );
-    if (result.extraction === 'done' && tick > 8) {
-      sawFresh = true;
-      break;
+      if (match) seen.push(Number(match[1]));
+      plan.finish(turn.key, 'applied');
     }
   }
-  assert.ok(sawFresh, `did not reach submission ${fresh.submission}`);
-  const dir = join(store.ws.state, 'extraction');
-  const completed = readdirSync(dir)
-    .filter((name) => /^[a-f0-9]{64}\.json$/.test(name))
-    .map((name) => JSON.parse(readFileSync(join(dir, name))));
-  assert.ok(
-    completed.some(
-      (row) =>
-        row.state === 'done' &&
-        row.refs.includes(
-          `pi:${store.ws.binding.workspace}:alpha:1:${freshInput.entry}`,
-        ),
-    ),
+  assert.equal(seen.length, 130);
+  assert.deepEqual(
+    seen,
+    Array.from({ length: 130 }, (_, i) => i),
   );
+  assert.equal(sawCursor, true);
 });
 
-test('interrupted legacy migration converges and a full pre-upgrade copy restores replay evidence', async (t) => {
+test('legacy settings and pending batches stay inert, unchanged and unreplayed', async (t) => {
   const store = fixture(t);
-  const ref = `pi:${store.ws.binding.workspace}:alpha:1:99`;
-  const row = batch(store, [ref], 1);
-  const dir = ledger(store, [row]);
-  const backup = mkdtempSync(join(tmpdir(), 'hc-m65-backup-'));
-  t.after(() => rmSync(backup, { recursive: true, force: true }));
-  cpSync(store.ws.root, backup, { recursive: true });
-  // Crash state: marker and historical evidence published, old active batch still present.
-  mkdirSync(join(dir, 'consumed'));
-  mkdirSync(join(dir, 'history'));
-  const marker =
-    JSON.stringify({
-      workspace: store.ws.binding.workspace,
-      identity: 'alpha',
-      key: ref,
-    }) + '\n';
-  writeFileSync(join(dir, 'consumed', sha(ref) + '.json'), marker);
-  writeFileSync(
-    join(dir, 'history', sha(row.key) + '.json'),
-    JSON.stringify(row) + '\n',
-  );
-  assert.equal((await tickBackground(store, clock, model)).extraction, 'empty');
-  assert.equal(
-    readdirSync(dir).filter((name) => /^[a-f0-9]{64}\.json$/.test(name)).length,
-    0,
-  );
-  assert.equal(
-    readFileSync(join(dir, 'consumed', sha(ref) + '.json'), 'utf8'),
-    marker,
-  );
-  const restored = new MemoryStore(new Workspace(backup, 'alpha'));
-  assert.equal(
-    (await tickBackground(restored, clock, model)).extraction,
-    'empty',
-  );
-  assert.equal(
-    readFileSync(
-      join(restored.ws.state, 'extraction', 'consumed', sha(ref) + '.json'),
-      'utf8',
-    ),
-    marker,
-  );
-});
-
-test('a legacy ledger beyond 8192 batches drains instead of becoming a lifetime limit', async (t) => {
-  const store = fixture(t);
-  const rows = Array.from({ length: 8193 }, (_, i) =>
-    batch(store, [`pi:${store.ws.binding.workspace}:alpha:1:${i + 1}`], i),
-  );
-  const dir = ledger(store, rows);
-  assert.equal(
-    (await tickBackground(store, clock, model)).extraction,
-    'draining',
-  );
-  assert.equal(
-    readdirSync(dir).filter((name) => /^[a-f0-9]{64}\.json$/.test(name)).length,
-    8093,
-  );
+  const path = join(store.ws.root, 'workspace.json');
+  const config = JSON.parse(readFileSync(path, 'utf8'));
+  config.identities.alpha.background = {
+    extraction: true,
+    reflection: true,
+    journal: true,
+  };
+  writeFileSync(path, JSON.stringify(config));
+  const rows = [
+    {
+      ...batch(store, [`pi:${store.ws.binding.workspace}:alpha:1:1`], 1),
+      kind: 'extraction',
+    },
+    {
+      ...batch(store, [`pi:${store.ws.binding.workspace}:alpha:1:2`], 2),
+      kind: 'reflection',
+      state: 'unanswered',
+      replay: true,
+    },
+    {
+      ...batch(store, [`pi:${store.ws.binding.workspace}:alpha:1:3`], 3),
+      kind: 'journal',
+      state: 'pending',
+    },
+  ];
+  const before = new Map();
+  for (const kind of ['extraction', 'reflection', 'journal']) {
+    const row = rows.find((item) => item.kind === kind);
+    const dir = join(store.ws.state, kind);
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, sha(row.key) + '.json');
+    writeFileSync(file, JSON.stringify(row) + '\n');
+    before.set(file, readFileSync(file, 'utf8'));
+  }
+  assert.deepEqual(await tickBackground(store, clock, model), {});
+  for (const [file, content] of before) {
+    assert.equal(readFileSync(file, 'utf8'), content);
+  }
+  for (const kind of ['extraction', 'reflection', 'journal']) {
+    assert.equal(
+      readdirSync(join(store.ws.state, kind)).some((name) =>
+        /^[a-f0-9]{64}\.json$/u.test(name),
+      ),
+      true,
+    );
+  }
+  assert.equal(existsSync(join(store.ws.state, 'sleep')), false);
 });
 
 for (const failure of [
@@ -283,7 +284,7 @@ for (const failure of [
       join(ws.root, 'gateway.json'),
       JSON.stringify({ telegram: { botId: '900' }, bindings: [binding] }),
     );
-    const seed = await openRuntime(store, scriptedRef, clock);
+    const seed = await openRuntime(store, scriptedRef, () => now - 31 * 60_000);
     await seed.turn({
       request: 'maintenance-input',
       prompt: 'A settled input.',
@@ -360,9 +361,9 @@ for (const failure of [
   });
 }
 
-test('gateway stop aborts a background provider request without persisting or replaying it', async (t) => {
+test('gateway stop aborts a Sleep request without replaying it', async (t) => {
   const store = fixture(t);
-  const seed = await openRuntime(store, scriptedRef, clock);
+  const seed = await openRuntime(store, scriptedRef, () => now - 31 * 60_000);
   try {
     await seed.turn({
       request: 'slow-background-input',
@@ -400,13 +401,19 @@ test('gateway stop aborts a background provider request without persisting or re
   assert.equal(transportAborted, true);
   assert.equal(calls, 1);
   assert.deepEqual(store.list('facts'), before);
-  assert.equal((await tickBackground(store, clock, local)).extraction, 'empty');
+  assert.deepEqual(await tickBackground(store, clock, local), {
+    sleep: 'budget',
+  });
   assert.equal(calls, 1);
 });
 
-test('background authorization and corrupted replay state fail closed', async (t) => {
+test('background authorization and corrupted Sleep state fail closed', async (t) => {
   const store = fixture(t);
-  const runtime = await openRuntime(store, scriptedRef, clock);
+  const runtime = await openRuntime(
+    store,
+    scriptedRef,
+    () => now - 31 * 60_000,
+  );
   await runtime.turn({ request: 'auth-input', prompt: 'Settled input.' });
   await runtime.close();
   await assert.rejects(
@@ -415,11 +422,8 @@ test('background authorization and corrupted replay state fail closed', async (t
     }),
     /consent revoked/,
   );
-  const dir = ledger(store, []);
-  const configPath = join(store.ws.root, 'workspace.json');
-  const config = JSON.parse(readFileSync(configPath, 'utf8'));
-  config.identities.alpha.background.journal = true;
-  writeFileSync(configPath, JSON.stringify(config));
+  const dir = join(store.ws.state, 'sleep');
+  mkdirSync(dir, { recursive: true });
   writeFileSync(
     join(dir, 'scan.json'),
     JSON.stringify({ workspace: 'foreign', identity: 'alpha' }),
@@ -428,55 +432,28 @@ test('background authorization and corrupted replay state fail closed', async (t
     tickBackground(store, clock, model),
     /invalid background scan binding/,
   );
-  assert.match(
-    readFileSync(
-      join(store.ws.identityRoot, 'journal', '2026-11-20.md'),
-      'utf8',
-    ),
-    /A quiet day/,
-  );
-  assert.equal(
-    readdirSync(dir).filter((name) => /^[a-f0-9]{64}\.json$/.test(name)).length,
-    0,
-  );
+  assert.equal(existsSync(join(store.ws.identityRoot, 'journal')), false);
 });
 
-test('named memory jobs use their exact models after restart and never fall back from local to hosted', async (t) => {
+test('named Sleep uses its exact route after restart and never falls back from local to hosted', async (t) => {
   const store = fixture(t);
-  const seed = await openRuntime(store, scriptedRef, clock);
+  const seed = await openRuntime(store, scriptedRef, () => now - 31 * 60_000);
   await seed.turn({
     request: 'roles-input',
     prompt: 'I prefer concise synthetic agendas.',
   });
   await seed.close();
-  await store.create({
-    category: 'facts',
-    title: 'Agenda preference',
-    body: 'I prefer concise synthetic agendas.',
-    source: 'owner:fixture',
-  });
   const path = join(store.ws.root, 'workspace.json');
   const config = JSON.parse(readFileSync(path, 'utf8'));
+  const local = { provider: 'ollama', modelId: 'lfm3:1.7b' };
   const hosted = { provider: 'openrouter', modelId: 'openai/gpt-4.1-mini' };
-  config.models = {
-    extract: { provider: 'ollama', modelId: 'lfm3:1.7b' },
-    reflect: { provider: 'ollama', modelId: 'reflection-fixture' },
-    journal: hosted,
-  };
+  config.models = { local, hosted };
   config.identities.alpha.hosted = {
     enabled: true,
     models: ['openrouter/openai/gpt-4.1-mini'],
   };
-  config.identities.alpha.background = {
-    extraction: 'extract',
-    reflection: 'reflect',
-    journal: 'journal',
-  };
+  config.identities.alpha.background = { sleep: 'local' };
   writeFileSync(path, JSON.stringify(config));
-  const localPath = join(store.ws.root, 'models.json');
-  const local = JSON.parse(readFileSync(localPath, 'utf8'));
-  local.providers.ollama.models.push({ id: 'reflection-fixture' });
-  writeFileSync(localPath, JSON.stringify(local));
   await new FileCredentialStore(store.ws).modify('openrouter', async () => ({
     type: 'api_key',
     key: 'synthetic-only',
@@ -497,10 +474,17 @@ test('named memory jobs use their exact models after restart and never fall back
         { status: 400 },
       );
     if (body.model === 'lfm3:1.7b') {
-      // Changing settings after admission must not reroute this batch.
-      config.identities.alpha.background.extraction = 'reflect';
+      config.identities.alpha.background.sleep = 'hosted';
       writeFileSync(path, JSON.stringify(config));
     }
+    const source = body.messages.findLast((m) => m.role === 'user');
+    const raw =
+      typeof source.content === 'string'
+        ? source.content
+        : source.content.map((part) => part.text).join('');
+    const evidence = JSON.parse(raw);
+    const turn = evidence.turns[0];
+    const sentence = turn.sentences[0];
     const chunk = {
       id: 'roles',
       object: 'chat.completion.chunk',
@@ -510,12 +494,12 @@ test('named memory jobs use their exact models after restart and never fall back
           index: 0,
           delta: {
             role: 'assistant',
-            content:
-              body.model === 'reflection-fixture'
-                ? '{"lesson":null,"facts":[]}'
-                : body.model === 'lfm3:1.7b'
-                  ? '[]'
-                  : 'Synthetic summary.',
+            content: JSON.stringify({
+              facts: [{ turn: turn.turn, sentence: sentence.sentence }],
+              merges: [],
+              lesson: null,
+              journal: null,
+            }),
           },
           finish_reason: 'stop',
         },
@@ -527,50 +511,80 @@ test('named memory jobs use their exact models after restart and never fall back
   });
   const restarted = new MemoryStore(new Workspace(store.ws.root, 'alpha'));
   assert.deepEqual(await tickBackground(restarted, clock, () => hosted), {
-    extraction: 'done',
-    reflection: 'done',
-    journal: 'done',
+    sleep: 'complete',
   });
   assert.deepEqual(
     requests.map(({ model }) => model),
-    ['lfm3:1.7b', 'reflection-fixture', 'openai/gpt-4.1-mini'],
+    ['lfm3:1.7b'],
   );
-  assert.equal(requests[2].host, 'openrouter.ai');
-  assert.ok(requests.slice(0, 2).every(({ host }) => host === 'localhost'));
-  for (const [kind, model] of [
-    ['extraction', config.models.extract],
-    ['reflection', config.models.reflect],
-    ['journal', hosted],
-  ]) {
-    const dir = join(store.ws.state, kind);
-    const rows = readdirSync(dir).filter((name) =>
-      /^[a-f0-9]{64}\.json$/.test(name),
-    );
-    assert.ok(
-      rows.some(
-        (name) =>
-          JSON.stringify(
-            JSON.parse(readFileSync(join(dir, name), 'utf8')).model,
-          ) === JSON.stringify(model),
-      ),
-    );
-  }
-  const more = await openRuntime(restarted, scriptedRef, clock);
-  await more.turn({
-    request: 'failed-local-input',
-    prompt: 'A second synthetic memory input.',
+  assert.equal(requests[0].host, 'localhost');
+  assert.deepEqual(
+    await tickBackground(
+      new MemoryStore(new Workspace(store.ws.root, 'alpha')),
+      clock,
+      () => hosted,
+    ),
+    { sleep: 'budget' },
+  );
+  assert.equal(requests.length, 1);
+
+  const day1 = now + 86_400_000;
+  const second = await openRuntime(
+    new MemoryStore(new Workspace(store.ws.root, 'alpha')),
+    scriptedRef,
+    () => day1 - 31 * 60_000,
+  );
+  await second.turn({
+    request: 'roles-input-2',
+    prompt: 'I prefer concise weekly summaries.',
   });
-  await more.close();
-  config.identities.alpha.background = { extraction: 'extract' };
+  await second.close();
+  assert.deepEqual(
+    await tickBackground(
+      new MemoryStore(new Workspace(store.ws.root, 'alpha')),
+      () => day1,
+      () => hosted,
+    ),
+    { sleep: 'complete' },
+  );
+  assert.deepEqual(
+    requests.map(({ model, host }) => [model, host]),
+    [
+      ['lfm3:1.7b', 'localhost'],
+      ['openai/gpt-4.1-mini', 'openrouter.ai'],
+    ],
+  );
+  assert.equal(
+    JSON.parse(
+      readFileSync(
+        join(store.ws.state, 'sleep', 'admissions', '2026-11-21.json'),
+        'utf8',
+      ),
+    ).model.modelId,
+    'openai/gpt-4.1-mini',
+  );
+
+  config.identities.alpha.background.sleep = 'local';
   writeFileSync(path, JSON.stringify(config));
-  requests.length = 0;
+  const day2 = now + 2 * 86_400_000;
+  const third = await openRuntime(
+    new MemoryStore(new Workspace(store.ws.root, 'alpha')),
+    scriptedRef,
+    () => day2 - 31 * 60_000,
+  );
+  await third.turn({
+    request: 'roles-input-3',
+    prompt: 'I prefer compact local notes.',
+  });
+  await third.close();
   failLocal = true;
+  requests.length = 0;
   const failed = await tickBackground(
     new MemoryStore(new Workspace(store.ws.root, 'alpha')),
-    clock,
+    () => day2,
     () => hosted,
   );
-  assert.equal(failed.extraction, 'unanswered');
+  assert.equal(failed.sleep, 'unresolved');
   assert.ok(requests.length > 0);
   assert.ok(
     requests.every(
@@ -579,7 +593,7 @@ test('named memory jobs use their exact models after restart and never fall back
   );
 });
 
-test('background extraction retains complete English and CJK evidence without admitting fragments or quotes', async (t) => {
+test('Sleep retains complete English and CJK evidence without admitting fragments or quotes', async (t) => {
   for (const [source, evidence, accepted] of [
     [
       'It will rain tomorrow. I always prefer concise replies.',
@@ -604,32 +618,48 @@ test('background extraction retains complete English and CJK evidence without ad
   ])
     await t.test(source + ' => ' + evidence, async (t) => {
       const store = fixture(t);
-      const seed = await openRuntime(store, scriptedRef, clock);
+      const seed = await openRuntime(
+        store,
+        scriptedRef,
+        () => now - 31 * 60_000,
+      );
       await seed.turn({ request: 'sentence-source', prompt: source });
       await seed.close();
       const local = { provider: 'ollama', modelId: 'lfm3:1.7b' };
+      let calls = 0;
       t.mock.method(globalThis, 'fetch', async (_url, init) => {
+        calls++;
         const payload = JSON.parse(init.body);
-        const input = JSON.parse(
-          payload.messages.findLast((m) => m.role === 'user').content,
-        );
-        assert.match(input.task, /return lasting claims as JSON/u);
+        const source = payload.messages.findLast((m) => m.role === 'user');
+        const raw =
+          typeof source.content === 'string'
+            ? source.content
+            : source.content.map((part) => part.text).join('');
+        const input = JSON.parse(raw);
+        assert.ok(Array.isArray(input.turns));
         assert.equal(payload.tools, undefined);
-        const content = JSON.stringify([
-          {
-            category: 'facts',
-            title: 'Reply preference',
-            body: evidence,
-            entry: '1',
-          },
-        ]);
+        const turn = input.turns[0];
+        const sentence = turn.sentences.find((row) => row.text === evidence);
+        const content = JSON.stringify({
+          facts: sentence
+            ? [{ turn: turn.turn, sentence: sentence.sentence }]
+            : [],
+          merges: [],
+          lesson: null,
+          journal: null,
+        });
         return new Response(
           `data: ${JSON.stringify({ id: 'sentence-fixture', object: 'chat.completion.chunk', model: local.modelId, choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
           { headers: { 'content-type': 'text/event-stream' } },
         );
       });
       const result = await tickBackground(store, clock, () => local);
-      assert.equal(result.extraction, 'done');
+      if (!accepted && source.startsWith('>')) {
+        assert.equal(calls, 0);
+        assert.deepEqual(result, { sleep: 'unchanged' });
+      } else {
+        assert.equal(result.sleep, 'complete');
+      }
       const facts = store.recall(evidence, 'facts');
       const saved = facts.filter(
         ({ id }) => store.show(id).body.trim() === evidence,
@@ -639,4 +669,572 @@ test('background extraction retains complete English and CJK evidence without ad
       const text = existsSync(profile) ? readFileSync(profile, 'utf8') : '';
       assert.ok(!text.includes('- ' + evidence));
     });
+});
+
+test('Sleep waits for 30 idle minutes and uses one attempt per local day for nearby turns', async (t) => {
+  const store = fixture(t);
+  const localModel = { provider: 'ollama', modelId: 'lfm3:1.7b' };
+  let nowMs = now;
+  const time = () => nowMs;
+  let calls = 0;
+  let fetched = [];
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    const { messages } = JSON.parse(init.body);
+    const sleep = messages.some(
+      (message) =>
+        message.role === 'system' &&
+        JSON.stringify(message).includes('Return only one compact JSON object'),
+    );
+    let content = 'Understood.';
+    if (sleep) {
+      calls++;
+      const raw = messages.findLast(
+        (message) => message.role === 'user',
+      ).content;
+      const evidence = JSON.parse(
+        typeof raw === 'string' ? raw : raw.map((part) => part.text).join(''),
+      );
+      fetched = evidence.turns;
+      const facts = [];
+      for (const turn of evidence.turns)
+        for (const sentence of turn.sentences)
+          if (sentence.text.startsWith('I regularly visit library'))
+            facts.push({ turn: turn.turn, sentence: sentence.sentence });
+      content = JSON.stringify({
+        facts,
+        merges: [],
+        lesson: null,
+        journal: null,
+      });
+    }
+    const chunk = {
+      id: 'grouped-sleep-fixture',
+      object: 'chat.completion.chunk',
+      model: localModel.modelId,
+      choices: [
+        {
+          index: 0,
+          delta: { role: 'assistant', content },
+          finish_reason: 'stop',
+        },
+      ],
+    };
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  });
+  const before = store.list('facts').length;
+  for (let i = 0; i < 7; i++) {
+    const runtime = await openRuntime(store, localModel, time);
+    try {
+      assert.equal(
+        (
+          await runtime.turn({
+            request: `batch-${i}`,
+            prompt: `I regularly visit library number ${i}.`,
+          })
+        ).status,
+        'done',
+      );
+    } finally {
+      await runtime.close();
+    }
+    assert.deepEqual(await tickBackground(store, time, () => localModel), {
+      sleep: 'waiting',
+    });
+    nowMs += 1000;
+  }
+  assert.equal(calls, 0);
+  nowMs += 29 * 60_000;
+  assert.deepEqual(await tickBackground(store, time, () => localModel), {
+    sleep: 'waiting',
+  });
+  assert.equal(calls, 0);
+  nowMs += 60_000;
+  assert.deepEqual(await tickBackground(store, time, () => localModel), {
+    sleep: 'complete',
+  });
+  assert.equal(calls, 1);
+  assert.equal(fetched.length, 7);
+  assert.equal(store.list('facts').length - before, 7);
+  assert.deepEqual(await tickBackground(store, time, () => localModel), {
+    sleep: 'budget',
+  });
+  assert.equal(calls, 1);
+});
+
+test('an active or queued chat holds Sleep until it settles', async (t) => {
+  const store = fixture(t);
+  await seedAt(store, 'Old settled input before the active chat.');
+  const storage = await openNodeSqliteStorage(store.ws.database, {
+    prefix: prefixFor('alpha'),
+  });
+  const harness = await Harness.open(
+    storage,
+    { models: createModels(), registry: createRegistry(), now: clock },
+    ctx,
+  );
+  const conv = await harness.conversation(1, ctx);
+  const placed = await conv.commit(async (tx) => {
+    const entry = await tx.appendEntry(UserEntry, conv.id, {
+      model: [
+        {
+          role: 'user',
+          content: 'A chat that is still queued.',
+          timestamp: now - 2 * 3_600_000,
+        },
+      ],
+    });
+    return tx.createSubmission({
+      type: 'input',
+      conversationId: conv.id,
+      status: 'placed',
+      entry: entry.id,
+    });
+  }, ctx);
+  await harness.close(ctx);
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++;
+    const chunk = {
+      id: 'busy-sleep-fixture',
+      object: 'chat.completion.chunk',
+      model: 'lfm3:1.7b',
+      choices: [
+        {
+          index: 0,
+          delta: { role: 'assistant', content: EMPTY_SLEEP },
+          finish_reason: 'stop',
+        },
+      ],
+    };
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  });
+  const local = () => ({ provider: 'ollama', modelId: 'lfm3:1.7b' });
+  assert.deepEqual(await tickBackground(store, clock, local), {
+    sleep: 'waiting',
+  });
+  assert.equal(calls, 0);
+  const settle = await openNodeSqliteStorage(store.ws.database, {
+    prefix: prefixFor('alpha'),
+  });
+  const harness2 = await Harness.open(
+    settle,
+    { models: createModels(), registry: createRegistry(), now: clock },
+    ctx,
+  );
+  const current = await harness2.conversation(1, ctx);
+  await current.commit(
+    (tx) =>
+      tx.settleSubmission(placed.id, {
+        status: 'unanswered',
+        reason: 'aborted',
+      }),
+    ctx,
+  );
+  await harness2.close(ctx);
+  assert.deepEqual(await tickBackground(store, clock, local), {
+    sleep: 'complete',
+  });
+  assert.equal(calls, 1);
+});
+
+test('a due reminder and a queued chat stay responsive around one Sleep request', async (t) => {
+  const store = fixture(t);
+  const ws = store.ws;
+  writeFileSync(
+    join(ws.root, 'gateway.json'),
+    JSON.stringify({
+      telegram: { botId: '900' },
+      bindings: [
+        {
+          channel: 'telegram',
+          account: '900',
+          sender: '123',
+          chat: '123',
+          identity: 'alpha',
+        },
+      ],
+    }),
+  );
+  const seed = await openRuntime(store, scriptedRef, () => now - 31 * 60_000);
+  try {
+    assert.equal(
+      (
+        await seed.turn({
+          request: 'priority-background-seed',
+          prompt: 'I prefer checklists for shopping.',
+        })
+      ).status,
+      'done',
+    );
+  } finally {
+    await seed.close();
+  }
+  let nowMs = now;
+  const time = () => nowMs;
+  const due = now + 1000;
+  new Reminders(ws, time).create({
+    kind: 'at',
+    at: new Date(due).toISOString(),
+    title: 'Priority reminder',
+    body: 'Synthetic due message.',
+    destination: sha(`${ws.binding.workspace}:alpha:telegram:900:123:123`),
+  });
+  const replyModel = { provider: 'ollama', modelId: 'lfm3:1.7b' };
+  const order = [];
+  let started;
+  let release;
+  let reminded;
+  let slept = 0;
+  const sleeping = new Promise((resolve) => {
+    started = resolve;
+  });
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  const reminderSent = new Promise((resolve) => {
+    reminded = resolve;
+  });
+  const stop = new AbortController();
+  const deadline = setTimeout(() => {
+    release();
+    stop.abort();
+    started();
+    reminded();
+  }, 5000);
+  t.after(() => clearTimeout(deadline));
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    const { messages } = JSON.parse(init.body);
+    const sleep = messages.some(
+      (message) =>
+        message.role === 'system' &&
+        JSON.stringify(message).includes('Return only one compact JSON object'),
+    );
+    let answer = 'Chat answered.';
+    if (sleep) {
+      slept++;
+      order.push('sleep');
+      started();
+      await held;
+      answer = JSON.stringify({
+        facts: [],
+        merges: [],
+        lesson: null,
+        journal: null,
+      });
+    }
+    const chunk = {
+      id: 'foreground-priority-fixture',
+      object: 'chat.completion.chunk',
+      model: replyModel.modelId,
+      choices: [
+        {
+          index: 0,
+          delta: { role: 'assistant', content: answer },
+          finish_reason: 'stop',
+        },
+      ],
+    };
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  });
+  await runGateway(
+    store,
+    [
+      {
+        name: 'telegram',
+        account: '900',
+        async listen(io) {
+          await sleeping;
+          nowMs = due;
+          const chat = io.accept({
+            sender: '123',
+            chat: '123',
+            message: '100',
+            text: 'Hello',
+          });
+          release();
+          await chat;
+          await reminderSent;
+          stop.abort();
+        },
+        async send(_chat, text) {
+          order.push(text.startsWith('Reminder:') ? 'reminder' : 'chat');
+          if (text.startsWith('Reminder:')) reminded();
+          return 'delivered';
+        },
+      },
+    ],
+    time,
+    () => replyModel,
+    stop.signal,
+  );
+  assert.equal(slept, 1);
+  assert.deepEqual(order, ['sleep', 'chat', 'reminder']);
+  assert.deepEqual(await tickBackground(store, time, () => replyModel), {
+    sleep: 'budget',
+  });
+  assert.equal(slept, 1);
+});
+
+async function sleepPlan(store) {
+  const { prepareSleep } = await import('../dist/background.js');
+  return prepareSleep(store);
+}
+
+function sleepNote(store, n, title, text) {
+  const id = '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
+  const dir = join(store.ws.identityRoot, 'memory', 'facts');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, 'seed-' + n + '.md'),
+    [
+      '---',
+      'id: ' + id,
+      'title: ' + title,
+      'type: facts',
+      '---',
+      text,
+      '',
+    ].join('\n'),
+  );
+  return id;
+}
+
+test('Sleep evidence rotates local notes, remembers dismissals and notices edits but not reads', async (t) => {
+  const store = fixture(t);
+  const reopen = () => new MemoryStore(new Workspace(store.ws.root, 'alpha'));
+  assert.equal((await sleepPlan(store)).prompt, undefined);
+  for (let i = 1; i <= 6; i++) sleepNote(store, i, 'Topic' + i, 'Unique' + i);
+  sleepNote(store, 7, 'Oolong', 'I drink oolong at breakfast.');
+  sleepNote(store, 8, 'Oolong hours', 'My oolong is decaf after four.');
+  const first = await sleepPlan(store);
+  assert.equal(first.prompt, undefined);
+  const plan = await sleepPlan(reopen());
+  assert.equal(plan.pairs.length, 1);
+  assert.equal(JSON.parse(plan.prompt).notes.length, 2);
+  assert.doesNotMatch(plan.prompt, /00000000-|Unique|pi:/);
+  plan.finish(plan.pairs[0].key, 'dismissed');
+  store.recall('oolong');
+  for (let i = 0; i < 2; i++)
+    assert.equal((await sleepPlan(reopen())).prompt, undefined);
+  sleepNote(store, 8, 'Oolong hours', 'My oolong is decaf after six.');
+  assert.throws(
+    () => plan.finish(plan.pairs[0].key, 'unchanged'),
+    /note changed/,
+  );
+  // The number of existing fixture notes determines the rotation boundary.
+  let edited;
+  for (let i = 0; i < Math.ceil(store.list('facts').length / 4); i++) {
+    edited = await sleepPlan(reopen());
+    if (edited.prompt) break;
+  }
+  assert.match(edited.prompt, /after six/);
+  assert.notEqual(edited.pairs[0].key, plan.pairs[0].key);
+  edited.finish(edited.pairs[0].key, 'unchanged');
+  assert.equal((await sleepPlan(store)).prompt, undefined);
+});
+
+test('Sleep evidence withholds saved, foreign, forgotten, quoted and credential material', async (t) => {
+  const store = fixture(t);
+  const beta = new MemoryStore(new Workspace(store.ws.root, 'beta'));
+  const saved = 'I practice piano every Saturday.';
+  const forgotten = 'I always wear a lavender scarf.';
+  sleepNote(store, 1, 'Piano', saved);
+  const id = sleepNote(store, 2, 'Scarf', forgotten);
+  sleepNote(store, 3, 'Piano lessons', 'My password is NOTE_CANARY.');
+  sleepNote(beta, 1, 'Piano', 'BETA_NOTE_CANARY');
+  const other = await openRuntime(beta, scriptedRef, clock);
+  await other.turn({ request: 'other', prompt: 'BETA_CANARY' });
+  await other.close();
+  const { sse } = await import('./helpers.mjs');
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    const { messages } = JSON.parse(init.body);
+    const last = messages.at(-1);
+    if (last.role === 'tool') return sse('Thanks for correcting me.');
+    if (last.content.startsWith('No,'))
+      return sse(
+        { tool: 'memory_inspect', args: { id: 'not-a-uuid' } },
+        'tool_calls',
+      );
+    return sse('The workshop starts at eight.');
+  });
+  const runtime = await openRuntime(
+    store,
+    { provider: 'ollama', modelId: 'lfm3:1.7b' },
+    clock,
+  );
+  try {
+    for (const [i, prompt] of [
+      saved,
+      forgotten,
+      'API_KEY=SECRET_CANARY',
+      '> QUOTED_CANARY',
+      'When does the workshop start?',
+      'No, the workshop starts at nine.',
+    ].entries())
+      await runtime.turn({ request: 'input-' + i, prompt });
+  } finally {
+    await runtime.close();
+  }
+  await store.forget(id);
+  const plan = await sleepPlan(store);
+  assert.doesNotMatch(plan.prompt, /CANARY|lavender|Saturday|pi:/);
+  const { turns } = JSON.parse(plan.prompt);
+  assert.equal(turns.length, 2);
+  assert.match(turns[0].user, /workshop/);
+  assert.match(turns[0].assistant, /eight/);
+  assert.match(turns[1].user, /nine/);
+  assert.match(turns[1].tools.join(' '), /memory_inspect failed/);
+  assert.equal(plan.turns.length, 2);
+  await store.restore(id);
+  assert.throws(
+    () => plan.finish(plan.turns[0].key, 'applied'),
+    /suppression changed/,
+  );
+  assert.notEqual((await sleepPlan(store)).suppression, plan.suppression);
+});
+
+test('Sleep evidence bounds serialized input, retains unseen and late turns across local midnight and restart', async (t) => {
+  const store = fixture(t);
+  const path = join(store.ws.root, 'workspace.json');
+  const config = JSON.parse(readFileSync(path));
+  config.identities.alpha.timezone = 'America/New_York';
+  writeFileSync(path, JSON.stringify(config));
+  let time = Date.parse('2026-11-21T04:59:00Z');
+  const send = async (start, end) => {
+    const runtime = await openRuntime(store, scriptedRef, () => time);
+    try {
+      for (let i = start; i < end; i++)
+        await runtime.turn({
+          request: 'backlog-' + i,
+          prompt: 'Workshop ' + i + ' ' + 'a'.repeat(2400),
+        });
+    } finally {
+      await runtime.close();
+    }
+  };
+  await send(0, 14);
+  const initial = await sleepPlan(store);
+  assert.ok(initial.prompt.length <= 24000);
+  assert.ok(initial.turns.length > 0 && initial.turns.length < 14);
+  time += 120000;
+  await send(14, 15);
+  const seen = [];
+  for (let i = 0; i < 6; i++) {
+    const plan = await sleepPlan(
+      new MemoryStore(new Workspace(store.ws.root, 'alpha')),
+    );
+    if (!plan.prompt) break;
+    if (!i) assert.deepEqual(plan.turns, initial.turns);
+    assert.ok(plan.prompt.length <= 24000);
+    const { turns } = JSON.parse(plan.prompt);
+    assert.equal(turns.length, plan.turns.length);
+    for (const [index, turn] of turns.entries()) {
+      const n = Number(turn.user.split(' ')[1]);
+      assert.equal(turn.day, n === 14 ? '2026-11-21' : '2026-11-20');
+      assert.equal(turn.partial, true);
+      assert.equal(turn.turn, index + 1);
+      seen.push(n);
+      plan.finish(plan.turns[index].key, 'applied');
+    }
+  }
+  assert.deepEqual(
+    seen,
+    Array.from({ length: 15 }, (_, i) => i),
+  );
+  assert.equal((await sleepPlan(store)).prompt, undefined);
+});
+
+test('Sleep evidence keeps a placed input reachable when a later page has already settled', async (t) => {
+  const store = fixture(t);
+  const runtime = await openRuntime(store, scriptedRef, clock);
+  await runtime.turn({ request: 'seed', prompt: 'Seed conversation.' });
+  await runtime.close();
+  const storage = await openNodeSqliteStorage(store.ws.database, {
+    prefix: prefixFor('alpha'),
+  });
+  const harness = await Harness.open(
+    storage,
+    { models: createModels(), registry: createRegistry(), now: clock },
+    ctx,
+  );
+  const conv = await harness.conversation(1, ctx);
+  const { AssistantEntry } = await import('@earendil-works/pi-durable');
+  const append = async (tx, content, status) => {
+    const entry = await tx.appendEntry(UserEntry, conv.id, {
+      model: [{ role: 'user', content, timestamp: now }],
+    });
+    const answer = await tx.appendEntry(AssistantEntry, conv.id, {
+      model: [
+        {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Acknowledged.' }],
+          timestamp: now,
+        },
+      ],
+    });
+    const row = await tx.createSubmission({
+      type: 'input',
+      conversationId: conv.id,
+      status,
+      entry: entry.id,
+      ...(status === 'done' ? { answer: answer.id } : {}),
+    });
+    return { id: row.id, answer: answer.id };
+  };
+  const reopen = () =>
+    sleepPlan(new MemoryStore(new Workspace(store.ws.root, 'alpha')));
+  try {
+    const placed = await conv.commit(async (tx) => {
+      const pending = await append(tx, 'Placed earlier.', 'placed');
+      for (let i = 0; i < 98; i++)
+        await tx.createSubmission({
+          type: 'input',
+          conversationId: conv.id,
+          status: 'unanswered',
+          reason: 'aborted',
+        });
+      await append(tx, 'Settled on page two.', 'done');
+      return pending;
+    }, ctx);
+    const first = await reopen();
+    assert.equal(first.turns.length, 1);
+    first.finish(first.turns[0].key, 'unchanged');
+    assert.equal((await reopen()).prompt, undefined);
+    await conv.commit(
+      async (tx) =>
+        tx.settleSubmission(placed.id, {
+          status: 'done',
+          answer: placed.answer,
+        }),
+      ctx,
+    );
+    const late = await reopen();
+    assert.match(late.prompt, /Placed earlier/);
+    late.finish(late.turns[0].key, 'applied');
+  } finally {
+    await harness.close(ctx);
+  }
+  assert.equal((await reopen()).prompt, undefined);
+  const next = await reopen();
+  assert.match(next.prompt, /Settled on page two/);
+  assert.doesNotMatch(next.prompt, /Placed earlier|Seed conversation/);
+});
+
+test('Sleep evidence refuses an oversized escaped first turn without moving its cursor', async (t) => {
+  const store = fixture(t);
+  const runtime = await openRuntime(store, scriptedRef, clock);
+  try {
+    const prompt = ('A' + '\u0001'.repeat(480) + '. ').repeat(6);
+    await runtime.turn({ request: 'escaped', prompt });
+  } finally {
+    await runtime.close();
+  }
+  await assert.rejects(sleepPlan(store), /exceeds the evidence budget/);
+  assert.equal(existsSync(join(store.ws.state, 'sleep', 'scan.json')), false);
 });
