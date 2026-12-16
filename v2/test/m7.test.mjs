@@ -475,6 +475,136 @@ test('remember saves one exact user sentence inline with provenance and no dupli
   );
 });
 
+test('L4a model tool decisions carry foreground semantics while the host checks evidence and structure', async (t) => {
+  const f = await fixture(t);
+  initProfiles(f.alpha);
+  await f.cli(['onboarding', 'pause']);
+  const store = new MemoryStore(new Workspace(f.root, 'alpha'));
+  let planned;
+  mockModel(t, (req) => {
+    const last = req.messages.at(-1);
+    if (last.role === 'tool') return sse(last.content);
+    return planned ? sse(planned, 'tool_calls') : sse('No write.');
+  });
+  let sequence = 0;
+  const ask = async (prompt, tool) => {
+    planned = tool;
+    return answer(await run(f, `l4a-${++sequence}`, prompt));
+  };
+  const remember = (sentence) => ({
+    tool: 'remember',
+    args: { sentence },
+  });
+  const recalled = new Map();
+  // Identical prose follows the model tool choice: reminder-only and edit-like
+  // wording are stored when the model explicitly selects remember.
+  for (const sentence of [
+    'Please remind me to call the dentist tomorrow.',
+    'Por favor, lembre-me de ligar ao dentista amanhã.',
+    'Please correct my hallway paint note to Dune-48.',
+    '毎朝お茶を飲みます。',
+    'Yesterday I had a great matcha at a café.',
+    'My friend prefers coffee.',
+    'Actually, cancel that.',
+    'Use a table for this answer.',
+  ]) {
+    const result = JSON.parse(await ask(sentence, remember(sentence)));
+    assert.equal(result.status, 'created', sentence);
+    assert.equal(store.show(result.id).body.trim(), sentence);
+    recalled.set(sentence, result.id);
+  }
+  const beforeNoTool = store.list('facts').length;
+  assert.equal(
+    await ask('Please remind me to call the dentist tomorrow.', undefined),
+    'No write.',
+  );
+  assert.equal(store.list('facts').length, beforeNoTool);
+
+  // A schema-valid profile field is a model decision; the host no longer
+  // reclassifies activity wording as ineligible.
+  const activity =
+    'I’m putting together a classroom reading project this term.';
+  const occupation = JSON.parse(
+    await ask(activity, {
+      tool: 'profile_manage',
+      args: {
+        action: 'create',
+        field: 'Occupation',
+        value: 'classroom reading project',
+        evidence: activity,
+      },
+    }),
+  );
+  assert.equal(occupation.status, 'created');
+  assert.match(
+    readFileSync(join(f.alpha, 'USER.md'), 'utf8'),
+    /- Occupation: classroom reading project/,
+  );
+  // Missing, invalid and forged structured labels are refused structurally.
+  const quiet = 'I enjoy quiet mornings.';
+  const beforeMissing = store.list('facts').length;
+  assert.match(
+    await ask(quiet, {
+      tool: 'profile_manage',
+      args: { action: 'create', target: 'USER.md', evidence: quiet },
+    }),
+    /select a profile field/,
+  );
+  assert.equal(store.list('facts').length, beforeMissing);
+  assert.match(
+    await ask(quiet, {
+      tool: 'profile_manage',
+      args: {
+        action: 'create',
+        field: 'Not a profile field',
+        evidence: quiet,
+      },
+    }),
+    /Validation failed|invalid|one of/i,
+  );
+  assert.match(
+    await ask(quiet, {
+      tool: 'profile_manage',
+      args: {
+        action: 'create',
+        field: 'Name',
+        value: 'Different Name',
+        evidence: quiet,
+      },
+    }),
+    /copy the profile field value verbatim/,
+  );
+  assert.equal(store.list('facts').length, beforeMissing);
+
+  // Forgotten evidence stays suppressed until restored; restart keeps state.
+  const targetId = recalled.get(
+    'Please remind me to call the dentist tomorrow.',
+  );
+  await store.forget(targetId);
+  assert.match(
+    await ask(
+      'Please remind me to call the dentist tomorrow.',
+      remember('Please remind me to call the dentist tomorrow.'),
+    ),
+    /forgotten|suppressed|removed/i,
+  );
+  await store.restore(targetId);
+  assert.match(
+    JSON.parse(
+      await ask(
+        'Please remind me to call the dentist tomorrow.',
+        remember('Please remind me to call the dentist tomorrow.'),
+      ),
+    ).status,
+    /unchanged|attached|created/,
+  );
+  const reopened = new MemoryStore(new Workspace(f.root, 'alpha'));
+  assert.equal(
+    reopened.show(targetId).body.trim(),
+    'Please remind me to call the dentist tomorrow.',
+  );
+});
+
 test('S7.2: naming and profile changes require current explicit scope and exact revision', async (t) => {
   const f = await fixture(t);
   const userPath = join(f.alpha, 'USER.md');
@@ -682,20 +812,16 @@ test('only an explicitly linked task closes with its reminder', async (t) => {
     source: 'owner:cli',
   });
   const title = 'Call the vet';
-  let action = {
-    tool: 'memory_save',
-    args: { category: 'tasks', title, body: 'Call the vet.' },
-  };
+  let action = null;
   mockModel(t, (req) =>
     req.messages.at(-1).role === 'tool'
       ? sse(req.messages.at(-1).content)
-      : sse(action, 'tool_calls'),
+      : action
+        ? sse(action, 'tool_calls')
+        : sse('Answered.'),
   );
   const prompt = 'Remind me to call the vet tomorrow.';
-  assert.match(
-    answer(await run(f, 'reminder-only', prompt)),
-    /reminder-only request creates no memory record/,
-  );
+  assert.equal(answer(await run(f, 'reminder-only', prompt)), 'Answered.');
   assert.equal(store.list('tasks').length, 2);
 
   const row = {

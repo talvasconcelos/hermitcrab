@@ -125,8 +125,6 @@ import {
 import {
   directUserText,
   durableClaimExclusions,
-  isMemoryInstruction,
-  reminderOnlyRequest,
   resolvedSentence,
   searchTerms,
   sourceSentence,
@@ -1199,15 +1197,6 @@ export async function openRuntime(
         (field) => args[field] !== undefined,
       );
       if (!payload.length && !metadata.length) return;
-      if (
-        (name === 'memory_correct' ||
-          (name === 'memory_save' && args.category === 'facts')) &&
-        payload.some((text) => sourceSentences(text).some(isMemoryInstruction))
-      )
-        refuse(
-          'A question or edit instruction is not a fact. This tool cannot merge records. No fact was saved and nothing was changed. Ask for the complete replacement sentence or a standalone detail to append.',
-          'bad_argument',
-        );
       const tainted = await retrievedThisTurn(id);
       const spans = correctionPayloads[name]?.(args) ?? [];
       if (spans.length) {
@@ -1242,9 +1231,7 @@ export async function openRuntime(
         })
       ) {
         if (name === 'memory_correct') {
-          const sentences = sourceSentences(source).filter(
-            (line) => !isMemoryInstruction(line),
-          );
+          const sentences = sourceSentences(source);
           if (sentences.length)
             refuse(
               `This turn read untrusted content. For an explicit correction, select from ${JSON.stringify(sentences)} the complete sentence that states the corrected fact, including what the new value describes. Copy it verbatim into body. For multi-paragraph records also set replace to the exact old paragraph being corrected. Copying only the value loses that meaning. Retry once only if such a sentence exists and the inspected record ID and revision are verified for the intended entity. Keep the host guard and all write checks.`,
@@ -1423,12 +1410,15 @@ export async function openRuntime(
                     refuse(
                       'profile create accepts only field, value and evidence',
                     );
-                  const target = args.field
-                    ? args.field === 'Assistant voice'
+                  if (!args.field)
+                    refuse(
+                      'select a profile field for create and let it choose the target; nothing was saved',
+                    );
+                  const target =
+                    args.field === 'Assistant voice'
                       ? 'IDENTITY.md'
-                      : 'USER.md'
-                    : args.target;
-                  if (!target || (args.target && args.target !== target))
+                      : 'USER.md';
+                  if (args.target && args.target !== target)
                     refuse(
                       'select a profile field and let it choose the target',
                     );
@@ -1448,20 +1438,6 @@ export async function openRuntime(
                     args.field === 'Assistant voice'
                       ? undefined
                       : args.field;
-                  if (isMemoryInstruction(evidence))
-                    refuse(
-                      'An edit instruction is not a profile fact. Nothing was saved.',
-                    );
-                  if (
-                    field === 'Occupation' &&
-                    args.value &&
-                    /(?:\b(?:working on|putting together|organizing|organising|planning|preparing|building|starting|developing|a preparar|a organizar|a trabalhar n[oa])\s+(?:(?:a|an|the|um|uma)\s+)?|\b(?:my|this) project is )$/iu.test(
-                      evidence.slice(0, evidence.indexOf(args.value.trim())),
-                    )
-                  )
-                    refuse(
-                      'An activity or project does not establish an occupation. Nothing was saved. Use remember for the project itself.',
-                    );
                   const title = field
                     ? personalProfileTitle(field, args.value, evidence)
                     : clipLines(evidence, 196, true);
@@ -1861,16 +1837,6 @@ export async function openRuntime(
                     'current user sentence required: copy one complete sentence from this message',
                     'bad_argument',
                   );
-                if (isMemoryInstruction(sentence))
-                  refuse(
-                    'Do not save an edit instruction as a fact. Use memory_correct with the corrected fact.',
-                    'bad_argument',
-                  );
-                if (reminderOnlyRequest(sentence))
-                  refuse(
-                    'a reminder-only request creates no memory record',
-                    'bad_argument',
-                  );
                 if (!store.backgroundFilter().allows(sentence))
                   refuse('that sentence was forgotten; do not save it again');
                 const result = await store.create({
@@ -1926,14 +1892,6 @@ export async function openRuntime(
               String(api.taskId),
               async () => {
                 const category = memoryCategory(args.category);
-                if (
-                  reminderOnlyRequest(args.body) ||
-                  reminderOnlyRequest(await admittedText(api.conversationId))
-                )
-                  refuse(
-                    'a reminder-only request creates no memory record',
-                    'bad_argument',
-                  );
                 return store.create(
                   {
                     category,
