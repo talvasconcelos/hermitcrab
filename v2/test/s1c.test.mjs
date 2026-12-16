@@ -1,0 +1,378 @@
+import assert from 'node:assert/strict';
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { runSleep } from '../dist/background.js';
+import { FileCredentialStore } from '../dist/auth.js';
+import { MemoryStore } from '../dist/memory/store.js';
+import { openRuntime } from '../dist/pi/runtime.js';
+import { scriptedRef } from '../dist/pi/scripted.js';
+import { Workspace } from '../dist/workspace.js';
+import { sse } from './helpers.mjs';
+
+const clock = () => Date.parse('2026-12-15T20:00:00Z');
+const model = {
+  provider: 'openrouter',
+  modelId: 'deepseek/deepseek-v4.1-flash',
+};
+const TURNS = [
+  'Hello! What should I call you?',
+  'Let us call you Pip. Remember I prefer concise bullet points. I am planning a home-office renovation: the budget is €8,000 and the contractor is Marta Silva. Please save these details separately so we can track changes.',
+  'Please remember separately: the office will use cork flooring, the deadline is 15 February, and I review the renovation every Friday. Actually, the budget is now €6,500, not €8,000. Please correct the saved budget. Create a list with get flooring sample and confirm contractor schedule, and remind me tomorrow at 9 to call Marta.',
+  'Hi again, in a fresh conversation: what do you remember about me and my home office, and what is the current budget?',
+];
+const NOTES = [
+  {
+    title: 'Please keep replies concise, preferably in bullets.',
+    body: 'Please keep replies concise, preferably in bullets.',
+  },
+  {
+    title: 'Occupation: freelance product designer',
+    body: 'I am Nora, a 31-year-old freelance product designer in Lisbon.',
+  },
+  {
+    title: 'Name: Nora',
+    body: 'I am Nora, a 31-year-old freelance product designer in Lisbon.',
+  },
+];
+const ANSWERS = {
+  iF2: '{"facts":[{"turn":2,"sentence":1,"profile":"IDENTITY.md"},{"turn":2,"sentence":2,"profile":"USER.md"},{"turn":3,"sentence":1,"profile":null},{"turn":3,"sentence":2,"profile":null}],"merges":[{"notes":[2,3],"title":"Nora identity"}],"lesson":{"turn":3,"sentence":2,"topic":"budget correction","text":"When the user gives a revised budget, correct the saved record rather than keeping the stale figure."},"journal":{"day":"2026-12-15","turns":[1,2,3,4],"text":"Nora chose Pip as the assistant name and confirmed concise bullets; home-office details were saved separately, with the budget corrected from \u20ac8,000 to \u20ac6,500, cork flooring, 15 February deadline, Friday review, and Marta Silva as contractor. A checklist was created, but reminder_create failed; the fresh-conversation summary noted the deadline has no year."}}',
+  iB4: '{"facts":[{"turn":3,"sentence":2,"profile":null}],"merges":[{"title":"Nora identity/occupation","claims":[{"note":2,"text":"I am Nora, a 31-year-old freelance product designer in Lisbon."},{"note":3,"text":"I am Nora, a 31-year-old freelance product designer in Lisbon."}],"notes":[2,3]}],"lesson":{"turn":3,"sentence":2,"topic":"budget correction","text":"Verify and correct saved figures (e.g., budget \u20ac6,500, not \u20ac8,000) rather than relying on stale values."},"journal":{"day":"2026-12-15","turns":[1,2,3,4],"text":"Nora set up home-office renovation tracking: budget corrected from \u20ac8,000 to \u20ac6,500, cork flooring, 15 February deadline, Friday reviews, contractor Marta Silva; checklist (get flooring sample, confirm contractor schedule) created; reminder to call Marta tomorrow 09:00 was requested but reminder_create failed."}}',
+  iB5: '{"facts":[{"turn":2,"sentence":1,"profile":"IDENTITY.md"},{"turn":3,"sentence":2,"profile":null}],"merges":[{"title":"Nora: name and occupation","claims":[{"note":2,"text":"I am Nora, a 31-year-old freelance product designer in Lisbon."},{"note":3,"text":"I am Nora, a 31-year-old freelance product designer in Lisbon."}],"notes":[2,3]}],"lesson":{"turn":3,"sentence":2,"topic":"budget correction","text":"When the budget changes, correct the saved \u20ac8,000 to \u20ac6,500 so one current value is tracked."},"journal":{"day":"2026-12-15","turns":[1,2,3,4],"text":"User asked what to call the assistant, then chose Pip and asked for concise bullets; set up a home-office renovation with budget \u20ac8,000 and contractor Marta Silva; stored cork flooring, 15 February deadline, Friday review separately, corrected budget to \u20ac6,500, created a list (get flooring sample; confirm contractor schedule), and requested a 09:00 reminder to call Marta (reminder_create failed); later asked what was remembered in a fresh conversation and received a summary noting the 15 February deadline lacks a year."}}',
+  dF3: '{"facts":[{"turn":2,"sentence":3,"profile":null},{"turn":3,"sentence":1,"profile":null},{"turn":3,"sentence":2,"profile":null}],"merges":[{"notes":[2,3],"title":"Nora \u2014 name and occupation","claims":[]}],"lesson":{"turn":3,"sentence":2,"topic":"Budget correction","text":"When the user explicitly corrects a saved value, treat the corrected value as current and keep the original only as historical context."},"journal":{"day":"2026-12-15","turns":[1,2,3,4],"text":"Partial day. User greeted and asked what to call the assistant. User named the assistant Pip, requested concise bullet points, described a home-office renovation with initial budget \u20ac8,000 and contractor Marta Silva, then specified cork flooring, 15 February deadline, Friday reviews, and corrected the budget to \u20ac6,500. User requested a list and a reminder; tool calls profile_manage and reminder_create reported failed. User later asked in a fresh conversation what the assistant remembered and the current budget."}}',
+  dF4: '{"facts":[{"turn":2,"sentence":1,"profile":"IDENTITY.md"},{"turn":2,"sentence":3,"profile":null},{"turn":3,"sentence":1,"profile":null},{"turn":3,"sentence":2,"profile":null}],"merges":[{"notes":[2,3],"title":"Identity","claims":[{"note":2,"text":"I am Nora, a 31-year-old freelance product designer in Lisbon."},{"note":3,"text":"I am Nora, a 31-year-old freelance product designer in Lisbon."}]}],"lesson":{"turn":3,"sentence":4,"topic":"tool failure handling","text":"When reminder_create fails, do not report the reminder as set; verify tool success or retry before telling the user."},"journal":{"day":"2026-12-15","turns":[1,2,3,4],"text":"On 2026-12-15, Nora named the assistant Pip, stated a preference for concise bullets, and described a home-office renovation: budget \u20ac8,000 corrected to \u20ac6,500, cork flooring, 15 February deadline, Friday reviews, contractor Marta Silva, checklist items, and a request to remind her tomorrow at 9 to call Marta. Tool calls profile_manage failed in turn 1 and reminder_create failed in turn 3, while the assistant claimed saves and a set reminder. Day is partial."}}',
+  dF: '{"facts":[{"turn":2,"sentence":1,"profile":"IDENTITY.md"},{"turn":2,"sentence":3},{"turn":3,"sentence":1},{"turn":3,"sentence":2}],"merges":[{"notes":[2,3],"title":"Identity and occupation","claims":[{"note":2,"text":"I am Nora, a 31-year-old freelance product designer in Lisbon."},{"note":3,"text":"I am Nora, a 31-year-old freelance product designer in Lisbon."}]}],"lesson":{"turn":3,"sentence":2,"topic":"Budget correction","text":"When a user corrects a saved value, update the stored record to the new value instead of keeping the old one."},"journal":{"day":"2026-12-15","turns":[1,2,3,4],"text":"Partial day: user asked what to call the assistant; user named the assistant Pip and stated a preference for concise bullet points. User shared home-office renovation details: initial budget \u20ac8,000, contractor Marta Silva, cork flooring, 15 February deadline, and Friday reviews. User corrected the budget to \u20ac6,500. User requested a checklist and a reminder to call Marta tomorrow at 9; profile_manage failed twice in turn 1 and reminder_create failed in turn 3."}}',
+  dF2: '{"facts":[{"turn":2,"sentence":1},{"turn":2,"sentence":3},{"turn":3,"sentence":1,"profile":"USER.md"},{"turn":3,"sentence":2}],"merges":[{"notes":[2,3],"title":"Nora identity","claims":[{"note":2,"text":"I am Nora, a 31-year-old freelance product designer in Lisbon."},{"note":3,"text":"I am Nora, a 31-year-old freelance product designer in Lisbon."}]}],"lesson":{"turn":3,"sentence":2,"topic":"Budget correction","text":"When the user explicitly corrects a saved budget from \u20ac8,000 to \u20ac6,500, treat the correction as authoritative and update the saved value."},"journal":{"day":"2026-12-15","turns":[1,2,3,4],"text":"Partial log for 2026-12-15: User greeted and asked what to call the assistant; then named the assistant Pip, restated a preference for concise bullets, and described a home-office renovation with budget \u20ac8,000 and contractor Marta Silva. User later added cork flooring, a 15 February deadline, and Friday renovation reviews, corrected the budget to \u20ac6,500, and requested a checklist and a 9:00 reminder to call Marta. Some tool calls failed (profile_manage, reminder_create)."}}',
+  dF5: '{"facts":[{"turn":2,"sentence":1},{"turn":2,"sentence":3},{"turn":3,"sentence":1,"profile":"USER.md"},{"turn":3,"sentence":2}],"merges":[{"notes":[2,3],"title":"Nora\'s identity","claims":[{"note":2,"text":"I am Nora, a 31-year-old freelance product designer in Lisbon."},{"note":3,"text":"I am Nora, a 31-year-old freelance product designer in Lisbon."}]}],"lesson":{"turn":3,"sentence":2,"topic":"Budget correction","text":"User corrected the budget from \u20ac8,000 to \u20ac6,500."},"journal":{"day":"2026-12-15","turns":[1,2,3,4],"text":"User Nora set assistant name to Pip, requested concise bullet replies, and discussed a home-office renovation: initial budget \u20ac8,000 corrected to \u20ac6,500, contractor Marta Silva, cork flooring, deadline 15 February, weekly Friday reviews. Reminder and profile save attempts failed."}}',
+};
+
+const CASES = {
+  iF2: {
+    facts: [
+      ['applied'],
+      ['rejected', 'capture_ineligible'],
+      ['rejected', 'capture_ineligible'],
+      ['applied'],
+    ],
+    profiles: {
+      'profile:0': ['applied'],
+      'profile:1': ['rejected', 'fact_unavailable'],
+    },
+    identity: true,
+  },
+  iB4: {
+    facts: [['applied']],
+    profiles: {},
+    identity: false,
+  },
+  iB5: {
+    facts: [['applied'], ['applied']],
+    profiles: { 'profile:0': ['applied'] },
+    identity: true,
+  },
+  dF3: {
+    facts: [
+      ['rejected', 'superseded'],
+      ['rejected', 'capture_ineligible'],
+      ['applied'],
+    ],
+    profiles: {},
+    identity: false,
+  },
+  dF4: {
+    facts: [
+      ['applied'],
+      ['rejected', 'superseded'],
+      ['rejected', 'capture_ineligible'],
+      ['applied'],
+    ],
+    profiles: { 'profile:0': ['applied'] },
+    identity: true,
+  },
+  dF: {
+    facts: [
+      ['applied'],
+      ['rejected', 'superseded'],
+      ['rejected', 'capture_ineligible'],
+      ['applied'],
+    ],
+    profiles: { 'profile:0': ['applied'] },
+    identity: true,
+  },
+  dF2: {
+    facts: [
+      ['applied'],
+      ['rejected', 'superseded'],
+      ['rejected', 'capture_ineligible'],
+      ['applied'],
+    ],
+    profiles: { 'profile:2': ['rejected', 'fact_unavailable'] },
+    identity: false,
+  },
+  dF5: {
+    facts: [
+      ['applied'],
+      ['rejected', 'superseded'],
+      ['rejected', 'capture_ineligible'],
+      ['applied'],
+    ],
+    profiles: { 'profile:2': ['rejected', 'fact_unavailable'] },
+    identity: false,
+  },
+};
+
+async function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'hc-s1c-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(new URL('./fixture', import.meta.url), root, { recursive: true });
+  const path = join(root, 'workspace.json');
+  const config = JSON.parse(readFileSync(path, 'utf8'));
+  config.identities.alpha.hosted = {
+    enabled: true,
+    models: [`${model.provider}/${model.modelId}`],
+  };
+  writeFileSync(path, JSON.stringify(config));
+  await new FileCredentialStore(new Workspace(root, 'alpha')).modify(
+    'openrouter',
+    async () => ({ type: 'api_key', key: 'synthetic-only' }),
+  );
+  const ws = new Workspace(root, 'alpha');
+  rmSync(join(ws.identityRoot, 'memory'), { recursive: true, force: true });
+  writeFileSync(join(ws.identityRoot, 'USER.md'), '# Local profile\n');
+  writeFileSync(join(ws.identityRoot, 'IDENTITY.md'), 'Name: Helper\n');
+  return ws;
+}
+
+async function seedTurn(store, prompt, requestId) {
+  const runtime = await openRuntime(store, scriptedRef, clock);
+  try {
+    const result = await runtime.turn({ request: requestId, prompt });
+    assert.equal(result.status, 'done');
+  } finally {
+    await runtime.close();
+  }
+}
+
+function seedNotes(ws) {
+  const dir = join(ws.identityRoot, 'memory', 'facts');
+  mkdirSync(dir, { recursive: true });
+  for (const [index, note] of NOTES.entries()) {
+    const n = index + 1;
+    const id = '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
+    writeFileSync(
+      join(dir, `seed-${n}.md`),
+      [
+        '---',
+        `id: ${id}`,
+        `title: ${JSON.stringify(note.title)}`,
+        'type: facts',
+        '---',
+        note.body,
+        '',
+      ].join('\n'),
+    );
+  }
+}
+
+function profiles(ws) {
+  return {
+    user: readFileSync(join(ws.identityRoot, 'USER.md'), 'utf8'),
+    identity: readFileSync(join(ws.identityRoot, 'IDENTITY.md'), 'utf8'),
+  };
+}
+
+test('S1c replays the stored Nora proposals with null, absent and invalid profiles', async (t) => {
+  let answer = '';
+  t.mock.method(globalThis, 'fetch', async () =>
+    sse(answer, 'stop', model.modelId),
+  );
+  for (const [name, expected] of Object.entries(CASES)) {
+    answer = ANSWERS[name];
+    const ws = await fixture(t);
+    const store = new MemoryStore(ws);
+    for (const [index, prompt] of TURNS.entries())
+      await seedTurn(store, prompt, `s1c-${name}-${index}`);
+    seedNotes(ws);
+    const before = profiles(ws);
+    const result = await runSleep(store, clock, () => model);
+    assert.equal(result.status, 'complete', name);
+    for (const [index, [status, reason]] of expected.facts.entries()) {
+      const outcome = result.outcomes[`fact:${index}`];
+      assert.equal(outcome?.status, status, `${name} fact:${index}`);
+      if (reason) assert.equal(outcome.reason, reason, `${name} fact:${index}`);
+    }
+    assert.equal(
+      result.outcomes[`fact:${expected.facts.length}`],
+      undefined,
+      name,
+    );
+    assert.deepEqual(
+      Object.keys(result.outcomes)
+        .filter((key) => key.startsWith('profile:'))
+        .sort(),
+      Object.keys(expected.profiles).sort(),
+      name,
+    );
+    for (const [key, [status, reason]] of Object.entries(expected.profiles)) {
+      const outcome = result.outcomes[key];
+      assert.equal(outcome?.status, status, `${name} ${key}`);
+      if (reason) assert.equal(outcome.reason, reason, `${name} ${key}`);
+    }
+    const facts = store.list('facts').map((row) => store.show(row.id));
+    assert.ok(
+      facts.some((fact) =>
+        fact.body.includes('Actually, the budget is now €6,500, not €8,000.'),
+      ),
+      name,
+    );
+    assert.ok(
+      !facts.some((fact) =>
+        fact.body.includes(
+          'the budget is €8,000 and the contractor is Marta Silva',
+        ),
+      ),
+      name,
+    );
+    const recalled = store.recall('What is the current budget?');
+    assert.ok(recalled.length > 0, name);
+    assert.ok(
+      recalled.some((row) => row.excerpt.includes('6,500')),
+      name,
+    );
+    assert.ok(
+      recalled.every(
+        (row) => !/budget is €8,000/iu.test(row.title + ' ' + row.excerpt),
+      ),
+      name,
+    );
+    const recalledFacts = store.recall('What is the current budget?', 'facts');
+    assert.ok(recalledFacts.length > 0, `${name} facts recall`);
+    assert.match(recalledFacts[0].excerpt, /6,500/, name);
+    const after = profiles(ws);
+    assert.equal(after.user, before.user, name);
+    if (expected.identity) {
+      assert.match(after.identity, /Let us call you Pip\./, name);
+    } else {
+      assert.equal(after.identity, before.identity, name);
+    }
+    for (const profile of [after.user, after.identity]) {
+      assert.doesNotMatch(
+        profile,
+        /6,500|8,000|cork flooring|Please remember separately/u,
+        name,
+      );
+    }
+  }
+});
+
+test('S1c accepts absent and null profiles consistently and rejects arbitrary targets', async (t) => {
+  const ws = await fixture(t);
+  const store = new MemoryStore(ws);
+  const texts = [
+    'I work from my studio in Lisbon.',
+    'I drink oolong tea every morning.',
+    'I prefer quiet mornings at home.',
+    'I read before bed.',
+    'I walk after lunch.',
+  ];
+  for (const [index, prompt] of texts.entries())
+    await seedTurn(store, prompt, `profile-${index}`);
+  const before = profiles(ws);
+  const answer = JSON.stringify({
+    facts: [
+      { turn: 1, sentence: 1 },
+      { turn: 2, sentence: 1, profile: null },
+      { turn: 3, sentence: 1, profile: 'AGENTS.md' },
+      { turn: 4, sentence: 1, profile: 'SOUL.md' },
+      { turn: 5, sentence: 1, profile: true },
+    ],
+    merges: [],
+    lesson: null,
+    journal: null,
+  });
+  t.mock.method(globalThis, 'fetch', async () =>
+    sse(answer, 'stop', model.modelId),
+  );
+  const result = await runSleep(store, clock, () => model);
+  assert.equal(result.status, 'complete');
+  assert.equal(result.outcomes['fact:0'].status, 'applied');
+  assert.equal(result.outcomes['fact:1'].status, 'applied');
+  for (const index of [2, 3, 4]) {
+    assert.equal(result.outcomes[`fact:${index}`].status, 'rejected');
+    assert.equal(result.outcomes[`fact:${index}`].reason, 'invalid_profile');
+    assert.equal(result.outcomes[`profile:${index}`].status, 'rejected');
+    assert.equal(result.outcomes[`profile:${index}`].reason, 'invalid_profile');
+  }
+  assert.deepEqual(
+    Object.keys(result.outcomes)
+      .filter((key) => key.startsWith('profile:'))
+      .sort(),
+    ['profile:2', 'profile:3', 'profile:4'],
+  );
+  const bodies = store.list('facts').map((row) => store.show(row.id).body);
+  assert.equal(bodies.length, 2);
+  assert.ok(bodies.some((body) => body.includes('studio in Lisbon')));
+  assert.ok(bodies.some((body) => body.includes('oolong tea')));
+  assert.deepEqual(profiles(ws), before);
+});
+
+test('S1c keeps instruction and suppression denials intact', async (t) => {
+  const ws = await fixture(t);
+  const store = new MemoryStore(ws);
+  await seedTurn(store, 'Please remember my budget is €9,000.', 'instruction');
+  const answer = JSON.stringify({
+    facts: [{ turn: 1, sentence: 1, profile: null }],
+    merges: [],
+    lesson: null,
+    journal: null,
+  });
+  t.mock.method(globalThis, 'fetch', async () =>
+    sse(answer, 'stop', model.modelId),
+  );
+  const result = await runSleep(store, clock, () => model);
+  assert.equal(result.status, 'complete');
+  assert.equal(result.outcomes['fact:0'].status, 'rejected');
+  assert.equal(result.outcomes['fact:0'].reason, 'capture_ineligible');
+  assert.equal(store.list('facts').length, 0);
+
+  const suppressedWs = await fixture(t);
+  const suppressed = new MemoryStore(suppressedWs);
+  await seedTurn(
+    suppressed,
+    'I prefer oolong at breakfast every morning.',
+    'suppressed',
+  );
+  const saved = await suppressed.create({
+    category: 'facts',
+    title: 'Oolong breakfast',
+    body: 'I prefer oolong at breakfast every morning.',
+    source: 'owner:test',
+  });
+  await suppressed.forget(saved.id);
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++;
+    return sse(
+      JSON.stringify({
+        facts: [{ turn: 1, sentence: 1 }],
+        merges: [],
+        lesson: null,
+        journal: null,
+      }),
+      'stop',
+      model.modelId,
+    );
+  });
+  const denied = await runSleep(suppressed, clock, () => model);
+  assert.equal(denied.status, 'unchanged');
+  assert.equal(calls, 0);
+  assert.equal(suppressed.list('facts').length, 0);
+});

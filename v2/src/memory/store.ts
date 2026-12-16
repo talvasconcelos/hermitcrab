@@ -1,12 +1,16 @@
 import { randomUUID } from 'node:crypto';
-import { readdirSync, rmSync, unlinkSync } from 'node:fs';
-import { basename, join, relative } from 'node:path';
+import { readdirSync, renameSync, rmSync, unlinkSync } from 'node:fs';
+import { basename, dirname, join, relative } from 'node:path';
 import {
   categories,
+  claimsOf,
+  cleanCorrectionBody,
   compose,
   correctedRecord,
+  derivedTitle,
   fingerprint,
   key,
+  metaOf,
   record,
   scan,
   scheduleFields,
@@ -14,16 +18,25 @@ import {
   slug,
   sources,
   statusOf,
+  titleFollowsBody,
   vaultLink,
+  withClaims,
+  withProvenance,
+  withRelatedLinks,
   withSource,
   withStatus,
+  withTitle,
   type Category,
+  type Claim,
+  type Unreadable,
 } from '../records.js';
 import {
+  boundedBytes,
   bytes,
   digest,
   filename,
   folder,
+  localDay,
   object,
   publish,
   refuse,
@@ -37,8 +50,32 @@ import {
 import { Audit } from '../audit.js';
 import { allow } from '../policy.js';
 import { Journal } from '../stores.js';
+import { automaticIneligibility } from '../pi/provenance.js';
+import {
+  analyzeClaim,
+  canonicalTerm,
+  informativeTerms,
+  normalizeRecallText,
+  claimIdOf,
+  claimRelation,
+  claimsMatchBody,
+  composeClaimsBody,
+  containsTokens,
+  residualText,
+  dedupeClaims,
+  expandRecallTerms,
+  fold,
+  rankRelated,
+  sameClaimText,
+  splitSentences,
+  terms as termList,
+  type RelatedCandidate,
+} from './notes.js';
+import { enqueueReview } from './review.js';
 
 export { fingerprint };
+
+export const assistantNameTransition = 'assistant-name';
 
 export const memoryCategory = (value: string): Category => {
   if (!(categories as readonly string[]).includes(value))
@@ -48,6 +85,8 @@ export const memoryCategory = (value: string): Category => {
 
 export const sessionReviewTitle = /^Session review (\d{4}-\d{2}-\d{2}): /u;
 const recordLimit = 5_000;
+const recordLimitMessage = (count: number) =>
+  `identity memory has ${count} records (limit ${recordLimit}); archive finished tasks, achieved goals or superseded decisions with "hc memory archive" or purge records before saving`;
 const ledgerHeader = '# Forgotten facts\n\n```json\n';
 const ledgerFooter = '\n```\n';
 const indexHeader =
@@ -58,12 +97,55 @@ type Fact = ReturnType<typeof record> & {
   name: string;
   category: Category;
 };
+type RecallContext = { previous?: string; reviews?: 'only' | 'omit' };
+const memorySummary = (fact: Fact) => ({
+  id: fact.id,
+  category: fact.category,
+  title: fact.title,
+  revision: fact.revision,
+  status: statusOf(fact, fact.category),
+  ...scheduleOf(fact),
+});
+const excerptWords = new Intl.Segmenter('und', { granularity: 'word' });
+function matchedExcerpt(body: string, terms: string[], wholeWords: boolean) {
+  const clean = body.replace(/\s+/gu, ' ').trim();
+  if (clean.length <= 160) return clean;
+  // Match normalized words while retaining offsets into the original display.
+  let start = 0;
+  let end = 0;
+  const boundaries: number[] = [];
+  for (const part of excerptWords.segment(clean)) {
+    const word = part.isWordLike ? canonicalTerm(fold(part.segment)) : '';
+    if (
+      word &&
+      terms.some((term) => (wholeWords ? word === term : word.includes(term)))
+    ) {
+      start = boundaries.find((index) => index >= part.index - 65) ?? 0;
+      end = part.index + part.segment.length;
+      break;
+    }
+    boundaries.push(part.index);
+  }
+  const cap = Math.max(start + 160, end);
+  let stop = Math.min(cap, clean.length);
+  if (stop < clean.length && stop > end) {
+    const space = clean.lastIndexOf(' ', stop);
+    if (space >= Math.max(end, start + 80)) stop = space;
+  }
+  const text = clean
+    .slice(start, stop)
+    .trim()
+    .replace(/[\ud800-\udbff]$/u, '');
+  return `${start ? '…' : ''}${text}${stop < clean.length ? '…' : ''}`;
+}
+
 type Tombstone = {
   id: string;
   category: Category;
   name: string;
   revision: string;
   fingerprint: string;
+  withheldBy?: string;
 };
 type Intent = {
   binding: Workspace['binding'];
@@ -91,7 +173,14 @@ export type Boundary = (
     | 'rename'
     | 'forget-ledger'
     | 'restore-copy'
-    | 'archive-staged',
+    | 'archive-staged'
+    | 'merge-snapshot'
+    | 'merge-intent'
+    | 'merge-write'
+    | 'merge-archive'
+    | 'merge-remove'
+    | 'merge-verify'
+    | 'merge-undo',
 ) => Promise<void>;
 
 export async function changeSuppression(
@@ -109,7 +198,56 @@ export async function changeSuppression(
   return result;
 }
 
+type MergeAbsorbed = {
+  id: string;
+  category: Category;
+  name: string;
+  path: string;
+  archive: string;
+  raw: string;
+  archiveRaw: string;
+  order: number;
+};
+type MergeHistory = {
+  version: 1;
+  kind: 'merge';
+  id: string;
+  binding: Workspace['binding'];
+  createdAt: string;
+  survivor: {
+    id: string;
+    category: Category;
+    name: string;
+    path: string;
+    before: string;
+    after: string;
+    order: number;
+    beforeRevision: string;
+    afterRevision: string;
+  };
+  absorbed: MergeAbsorbed[];
+  intended: string;
+  status: 'pending' | 'verified' | 'unresolved' | 'undone';
+  claims: number;
+};
+type UnmergeManifest = {
+  version: 1;
+  kind: 'unmerge';
+  id: string;
+  binding: Workspace['binding'];
+  createdAt: string;
+  mergeId: string;
+  survivor: MergeHistory['survivor'];
+  absorbed: MergeAbsorbed[];
+  status: 'pending' | 'verified' | 'unresolved';
+};
+
 export class MemoryStore {
+  // Files skipped by the last scan because their frontmatter or encoding could
+  // not be read. Reads continue without them; writes refuse until they are fixed.
+  private unreadable: { path: string; message: string }[] = [];
+  private archiveInvalid: Unreadable[] = [];
+
   constructor(
     readonly ws: Workspace,
     private readonly boundary?: Boundary,
@@ -135,19 +273,40 @@ export class MemoryStore {
     const path = join(folder(root, create), id);
     return !create && !stat(path) ? undefined : folder(path, create);
   }
-  private ledger(): Tombstone[] {
+  private ledger(allowPendingName: boolean = false): Tombstone[] {
     for (const target of ['USER.md', 'IDENTITY.md']) {
       const pending = bytes(
         join(this.ws.state, 'onboarding', `${target}.unresolved`),
       );
+      if (!pending) continue;
       if (
-        pending &&
-        (this.profileOperation?.target !== target ||
-          this.profileOperation.checksum !== sha(pending))
+        this.profileOperation?.target === target &&
+        this.profileOperation.checksum === sha(pending)
       )
-        refuse(
-          'pending profile transition; inspect the profile to recover or resolve the conflict',
-        );
+        continue;
+      // Naming edits only change labels, so they cannot affect suppression.
+      if (allowPendingName && target === 'IDENTITY.md') {
+        let marker: unknown;
+        try {
+          marker = JSON.parse(pending.toString());
+        } catch {
+          // A malformed marker still blocks egress.
+        }
+        if (
+          object(marker) &&
+          marker.kind === assistantNameTransition &&
+          (marker.before === null ||
+            (typeof marker.before === 'string' &&
+              digest.test(marker.before))) &&
+          typeof marker.after === 'string' &&
+          digest.test(marker.after) &&
+          Object.keys(marker).length === 3
+        )
+          continue;
+      }
+      refuse(
+        'pending profile transition; inspect the profile to recover or resolve the conflict',
+      );
     }
     return decodeLedger(bytes(join(this.ws.state, 'memory', 'forgotten.md')));
   }
@@ -156,8 +315,9 @@ export class MemoryStore {
     if (!uuid.test(id)) refuse('invalid fact ID');
     const row = this.ledger().find((item) => item.id === id);
     const active = this.scan().get(id);
+    const archived = active ? undefined : this.archivedScan().get(id);
     const saved = bytes(join(this.ws.state, 'memory', 'forgotten', `${id}.md`));
-    const raw = active?.raw ?? saved;
+    const raw = active?.raw ?? archived?.raw ?? saved;
     if (
       !raw ||
       record(raw).id !== id ||
@@ -183,6 +343,8 @@ export class MemoryStore {
   }
   archiveReady() {
     this.ledger();
+    if (this.pendingMerges().length)
+      refuse('unresolved memory merge requires recovery');
     const dir = join(this.ws.state, 'corrections');
     if (stat(dir))
       for (const name of readdirSync(folder(dir))) {
@@ -209,8 +371,8 @@ export class MemoryStore {
   }
   // Background prompts use the same tombstones, plus known source refs and
   // normalized forgotten text to reject entries that include a forgotten quote.
-  backgroundFilter() {
-    const rows = this.ledger();
+  backgroundFilter({ allowPendingName = false } = {}) {
+    const rows = this.ledger(allowPendingName);
     const forgotten = rows.map((row) => {
       const dir = folder(join(this.ws.state, 'memory', 'forgotten'));
       const raw = bytes(join(dir, `${row.id}.md`));
@@ -219,39 +381,315 @@ export class MemoryStore {
       const item = record(raw);
       if (item.id !== row.id || fingerprint(item.body) !== row.fingerprint)
         refuse('unresolved suppression state; finish forget or restore first');
+      const body = key(item.body);
       return {
-        body: key(item.body),
+        // A standalone Latin word can occur inside unrelated words. Keep
+        // substring denial for phrases, opaque values and unsegmented scripts.
+        body,
+        word: /^\p{Script=Latin}[\p{Script=Latin}\p{M}]*$/u.test(body)
+          ? new RegExp(`(?<![\\p{L}\\p{M}])${body}(?![\\p{L}\\p{M}])`, 'u')
+          : undefined,
         refs: new Set(sources(raw)),
         fingerprint: row.fingerprint,
       };
     });
     return {
       revision: sha(JSON.stringify(rows)),
+      active: forgotten.length > 0,
+      hasSources: forgotten.some((row) =>
+        [...row.refs].some((ref) => ref.startsWith('pi:')),
+      ),
       allows: (text: string, ref?: string) => {
         const normalized = key(text);
         return !forgotten.some(
           (row) =>
             (ref && row.refs.has(ref)) ||
-            (row.body && normalized.includes(row.body)) ||
+            (row.word
+              ? row.word.test(normalized)
+              : row.body && normalized.includes(row.body)) ||
             fingerprint(text) === row.fingerprint,
         );
       },
     };
   }
+  private mergePaths() {
+    const root = join(this.ws.state, 'memory', 'merges');
+    return {
+      root,
+      pending: join(root, 'pending'),
+      history: join(root, 'history'),
+    };
+  }
+  private encode(raw: Buffer) {
+    return raw.toString('base64');
+  }
+  private decode(value: unknown) {
+    if (typeof value !== 'string' || !value)
+      refuse('invalid memory merge state');
+    const raw = Buffer.from(value, 'base64');
+    if (raw.length === 0 || raw.toString('base64') !== value)
+      refuse('invalid memory merge state');
+    return raw;
+  }
+  private safeRelative(path: string) {
+    const prefix = `${this.ws.binding.root}/`;
+    if (!path.startsWith(prefix)) return false;
+    const local = path.slice(prefix.length);
+    return (
+      /^memory\/(?:archive\/[0-9]{4}\/)?(?:facts|decisions|goals|tasks|reflections)\/[^/]+\.md$/u.test(
+        local,
+      ) && filename(local.split('/').at(-1)!)
+    );
+  }
+  private ensureFolder(path: string) {
+    const missing: string[] = [];
+    let current = path;
+    while (current.length > this.ws.root.length && !stat(current)) {
+      missing.push(current);
+      current = dirname(current);
+    }
+    for (const item of missing.reverse()) folder(item, true);
+  }
+  private loadMerge(
+    path: string,
+    name: string,
+  ): MergeHistory | UnmergeManifest {
+    const raw = boundedBytes(path, 4_000_000);
+    if (!raw) refuse('invalid memory merge state');
+    let value: unknown;
+    try {
+      value = JSON.parse(raw.toString());
+    } catch {
+      refuse('invalid memory merge state');
+    }
+    if (
+      !object(value) ||
+      value.version !== 1 ||
+      (value.kind !== 'merge' && value.kind !== 'unmerge') ||
+      typeof value.id !== 'string' ||
+      sha(value.id) + '.json' !== name ||
+      JSON.stringify(value.binding) !== JSON.stringify(this.ws.binding) ||
+      typeof value.createdAt !== 'string' ||
+      !object(value.survivor) ||
+      typeof value.survivor.id !== 'string' ||
+      !uuid.test(value.survivor.id) ||
+      typeof value.survivor.category !== 'string' ||
+      !(categories as readonly string[]).includes(value.survivor.category) ||
+      typeof value.survivor.name !== 'string' ||
+      !filename(value.survivor.name) ||
+      typeof value.survivor.path !== 'string' ||
+      !this.safeRelative(value.survivor.path) ||
+      typeof value.survivor.before !== 'string' ||
+      typeof value.survivor.after !== 'string' ||
+      typeof value.survivor.beforeRevision !== 'string' ||
+      !digest.test(value.survivor.beforeRevision) ||
+      typeof value.survivor.afterRevision !== 'string' ||
+      !digest.test(value.survivor.afterRevision) ||
+      !Number.isSafeInteger(value.survivor.order) ||
+      (value.survivor.order as number) < 1 ||
+      !Array.isArray(value.absorbed) ||
+      value.absorbed.length < 1 ||
+      value.absorbed.length > 12
+    )
+      refuse('invalid memory merge state');
+    const before = this.decode(value.survivor.before);
+    const after = this.decode(value.survivor.after);
+    if (
+      record(before).id !== value.survivor.id ||
+      record(after).id !== value.survivor.id ||
+      sha(before) !== value.survivor.beforeRevision ||
+      sha(after) !== value.survivor.afterRevision
+    )
+      refuse('invalid memory merge state');
+    const survivorId = (value.survivor as { id: string }).id;
+    const absorbed = value.absorbed.map((row) => {
+      if (
+        !object(row) ||
+        typeof row.id !== 'string' ||
+        !uuid.test(row.id) ||
+        typeof row.category !== 'string' ||
+        !(categories as readonly string[]).includes(row.category) ||
+        typeof row.name !== 'string' ||
+        !filename(row.name) ||
+        typeof row.path !== 'string' ||
+        !this.safeRelative(row.path) ||
+        typeof row.archive !== 'string' ||
+        !this.safeRelative(row.archive) ||
+        !row.archive.startsWith(`${this.ws.binding.root}/memory/archive/`) ||
+        typeof row.raw !== 'string' ||
+        typeof row.archiveRaw !== 'string' ||
+        !Number.isSafeInteger(row.order) ||
+        (row.order as number) < 1
+      )
+        refuse('invalid memory merge state');
+      const original = this.decode(row.raw);
+      const archived = this.decode(row.archiveRaw);
+      if (record(original).id !== row.id || record(archived).id !== row.id)
+        refuse('invalid memory merge state');
+      return row as MergeAbsorbed;
+    });
+    if (new Set(absorbed.map((row) => row.id)).size !== absorbed.length)
+      refuse('invalid memory merge state');
+    if (absorbed.some((row) => row.id === survivorId))
+      refuse('invalid memory merge state');
+    if (value.kind === 'merge') {
+      if (
+        typeof value.intended !== 'string' ||
+        !['pending', 'verified', 'unresolved', 'undone'].includes(
+          String(value.status),
+        ) ||
+        typeof value.claims !== 'number'
+      )
+        refuse('invalid memory merge state');
+      const intended = this.decode(value.intended);
+      if (sha(intended) !== value.survivor.afterRevision)
+        refuse('invalid memory merge state');
+      return {
+        ...(value as MergeHistory),
+        absorbed,
+      };
+    }
+    if (
+      typeof value.mergeId !== 'string' ||
+      !digest.test(value.mergeId) ||
+      !['pending', 'verified', 'unresolved'].includes(String(value.status))
+    )
+      refuse('invalid memory merge state');
+    return { ...(value as UnmergeManifest), absorbed };
+  }
+  private pendingMerges(): (MergeHistory | UnmergeManifest)[] {
+    const { pending } = this.mergePaths();
+    if (!stat(pending)) return [];
+    return readdirSync(folder(pending))
+      .filter((name) => /^[a-f0-9]{64}\.json$/u.test(name))
+      .sort()
+      .map((name) => this.loadMerge(join(pending, name), name));
+  }
+  private histories() {
+    const { history } = this.mergePaths();
+    if (!stat(history)) return [];
+    return readdirSync(folder(history))
+      .filter((name) => /^[a-f0-9]{64}\.json$/u.test(name))
+      .sort()
+      .map((name) => this.loadMerge(join(history, name), name));
+  }
+  private ensureMergeDir(path: string) {
+    folder(this.ws.state);
+    folder(join(this.ws.state, 'memory'), true);
+    folder(this.mergePaths().root, true);
+    folder(path, true);
+  }
+  private writePending(manifest: MergeHistory | UnmergeManifest) {
+    const { pending } = this.mergePaths();
+    this.ensureMergeDir(pending);
+    publish(
+      join(pending, sha(manifest.id) + '.json'),
+      JSON.stringify(manifest) + '\n',
+      true,
+    );
+  }
+  private finishPending(
+    manifest: MergeHistory | UnmergeManifest,
+    status: MergeHistory['status'] | UnmergeManifest['status'],
+  ) {
+    const { pending, history } = this.mergePaths();
+    const next = { ...manifest, status };
+    this.ensureMergeDir(history);
+    publish(
+      join(history, sha(manifest.id) + '.json'),
+      JSON.stringify(next) + '\n',
+    );
+    const path = join(pending, sha(manifest.id) + '.json');
+    if (stat(path)) unlinkSync(path);
+    return next;
+  }
+  private archivedScan() {
+    const byId = new Map<string, Fact>();
+    const root = join(this.memory(), 'archive');
+    const invalid: Unreadable[] = [];
+    this.archiveInvalid = invalid;
+    for (const { record: item, path, name } of scan(root, 2, invalid)) {
+      const parts = name.split('/');
+      if (parts.length !== 3) continue;
+      const category = parts[1] as Category;
+      if (!categories.includes(category)) continue;
+      if (byId.has(item.id))
+        refuse('ambiguous fact ID; inspect the identity files');
+      byId.set(item.id, {
+        ...item,
+        path,
+        name: parts[2],
+        category,
+      });
+    }
+    return byId;
+  }
   private scan() {
     const byId = new Map<string, Fact>();
+    const unreadable: { path: string; message: string }[] = [];
     for (const category of categories) {
+      const invalid: Unreadable[] = [];
       for (const { record: item, path, name } of scan(
         join(this.memory(), category),
+        0,
+        invalid,
       )) {
         if (byId.has(item.id))
           refuse('ambiguous fact ID; inspect the identity files');
-        if (byId.size >= recordLimit)
-          refuse('identity memory exceeds the record limit');
         byId.set(item.id, { ...item, path, name, category });
+      }
+      for (const { file, message } of invalid)
+        unreadable.push({
+          path: join('memory', category, file),
+          message,
+        });
+    }
+    this.unreadable = unreadable;
+    // Pending group merges project one consistent view: before the replacement
+    // write readers see every original; after it they see only the survivor.
+    // For undo the merged view stays until the survivor is reverted.
+    for (const manifest of this.pendingMerges()) {
+      const survivor = byId.get(manifest.survivor.id);
+      if (!survivor) refuse('unresolved memory merge: survivor is missing');
+      const revision = survivor.revision;
+      if (
+        revision !== manifest.survivor.beforeRevision &&
+        revision !== manifest.survivor.afterRevision
+      )
+        refuse('unresolved memory merge: survivor changed');
+      if (revision === manifest.survivor.afterRevision) {
+        for (const row of manifest.absorbed) byId.delete(row.id);
       }
     }
     return byId;
+  }
+  private problems() {
+    return [
+      ...this.unreadable,
+      ...this.archiveInvalid.map(({ file, message }) => ({
+        path: join('memory', 'archive', file),
+        message,
+      })),
+    ].map(({ path, message }) => `${path}: ${message}`);
+  }
+  // A write planned without an unreadable file could duplicate its ID or title.
+  // Reads stay available so chat and reminders survive a hand edit.
+  private requireReadable() {
+    const facts = this.scan();
+    this.archivedScan();
+    if (!this.unreadable.length && !this.archiveInvalid.length) return facts;
+    const problems = this.problems();
+    const shown = problems.slice(0, 5).join('; ');
+    const rest = problems.length > 5 ? ` and ${problems.length - 5} more` : '';
+    refuse(
+      `unreadable memory files: ${shown}${rest}. Fix the frontmatter in those files before saving.`,
+      'memory_unreadable',
+    );
+  }
+  // Owner CLI reads stay strict: a malformed file is named instead of silently
+  // missing from the answer. Chat reads degrade and disclose in the prompt.
+  assertReadable() {
+    this.requireReadable();
   }
   private fact(id: string) {
     if (!uuid.test(id)) refuse('invalid fact ID');
@@ -270,14 +708,34 @@ export class MemoryStore {
   }
 
   list(category?: Category) {
-    return this.visible(category).map((fact) => ({
-      id: fact.id,
-      title: fact.title,
-      revision: fact.revision,
-      category: fact.category,
-      status: statusOf(fact, fact.category),
-      ...scheduleOf(fact),
-    }));
+    return this.visible(category).map(memorySummary);
+  }
+
+  // This view is used only while assembling one prompt or one provider request.
+  // Never reuse it across an await, a mutation, or a request boundary.
+  readSnapshot() {
+    const facts = this.visible();
+    this.archivedScan();
+    const byId = new Map(facts.map((fact) => [fact.id, fact]));
+    return {
+      list: () => facts.map(memorySummary),
+      invalid: this.problems(),
+      get: (id: string) => {
+        const fact = byId.get(id);
+        if (!fact) return;
+        return {
+          ...memorySummary(fact),
+          body: fact.body,
+          sources: () => sources(fact.raw),
+        };
+      },
+      recall: (
+        query: string,
+        category?: Category,
+        limit?: number,
+        context?: RecallContext,
+      ) => this.rankRecall(query, category, limit, context, facts),
+    };
   }
   private link(fact: Fact) {
     return vaultLink(`memory/${fact.category}/${fact.name}`);
@@ -316,6 +774,7 @@ export class MemoryStore {
   show(id: string) {
     const fact = this.fact(id);
     const { title, revision, frontmatter, body, category } = fact;
+    const claims = claimsOf(fact);
     return {
       id,
       category,
@@ -324,7 +783,124 @@ export class MemoryStore {
       frontmatter,
       body,
       status: statusOf(fact, category),
+      ...(claims.length ? { claims } : {}),
       ...scheduleOf(fact),
+    };
+  }
+
+  // Inspect the current record with its ordered pre-images. Snapshots stay in
+  // identity-local private state and survive forget/restore and backups.
+  revisions(id: string) {
+    if (!uuid.test(id)) refuse('invalid fact ID');
+    this.assertReadable();
+    const fact = this.fact(id);
+    return {
+      id,
+      category: fact.category,
+      title: fact.title,
+      revision: fact.revision,
+      revisions: this.orders(id).map((order) => {
+        const path = this.snapshot(id, order)!;
+        const raw = bytes(path);
+        if (!raw || record(raw).id !== id) refuse('invalid snapshot binding');
+        const previous = record(raw);
+        const info = stat(path);
+        return {
+          version: order,
+          revision: previous.revision,
+          sources: sources(raw),
+          createdAt: (info?.mtime ?? new Date(0)).toISOString(),
+          body: previous.body,
+        };
+      }),
+    };
+  }
+
+  // Active or archived source lookup for profile projections. Suppressed
+  // sources stay undisclosed, and normal list/recall never includes archives.
+  showSource(id: string) {
+    if (!uuid.test(id)) refuse('invalid fact ID');
+    const active = this.scan().get(id);
+    const archived = active ? undefined : this.archivedScan().get(id);
+    const fact = active ?? archived;
+    if (!fact || this.suppressed(id, fact.body)) refuse('fact not found');
+    return {
+      id,
+      category: fact.category,
+      title: fact.title,
+      revision: fact.revision,
+      frontmatter: fact.frontmatter,
+      body: fact.body,
+      status: statusOf(fact, fact.category),
+      ...scheduleOf(fact),
+    };
+  }
+
+  // Resolve optional claim metadata to original record revisions without
+  // resolving private routes into Markdown. Archived originals and snapshots
+  // stay traceable while a forgotten source discloses no content.
+  claimEvidence(id: string) {
+    const fact = this.fact(id);
+    const claims = claimsOf(fact);
+    const { ids, fingerprints } = this.suppression();
+    const activeScan = this.scan();
+    const archivedScan = this.archivedScan();
+    const versionsByRecord = new Map<string, Set<string>>();
+    const versionForRevision = (recordId: string, revision: string) => {
+      let versions = versionsByRecord.get(recordId);
+      if (!versions) {
+        versions = new Set<string>();
+        const dir = this.versions(recordId);
+        if (dir)
+          for (const name of readdirSync(folder(dir))) {
+            if (!/^[0-9]{12}\.md$/u.test(name)) continue;
+            const raw = bytes(join(dir, name));
+            if (raw && record(raw).id === recordId) versions.add(sha(raw));
+          }
+        versionsByRecord.set(recordId, versions);
+      }
+      return versions.has(revision) ? revision : undefined;
+    };
+    return {
+      record: id,
+      revision: fact.revision,
+      consistent: !claims.length || claimsMatchBody(fact.body, claims),
+      claims: claims.map((claim) => {
+        const suppressed =
+          ids.has(claim.record) || fingerprints.has(fingerprint(claim.text));
+        const active = activeScan.get(claim.record);
+        const archived = active ? undefined : archivedScan.get(claim.record);
+        const exact =
+          active?.revision === claim.revision
+            ? 'active'
+            : archived?.revision === claim.revision
+              ? 'archived'
+              : undefined;
+        const versioned =
+          !suppressed && !exact
+            ? versionForRevision(claim.record, claim.revision)
+            : undefined;
+        return {
+          ...claim,
+          sourceState: suppressed
+            ? 'forgotten'
+            : (exact ??
+              (versioned
+                ? 'version'
+                : active
+                  ? 'active'
+                  : archived
+                    ? 'archived'
+                    : 'missing')),
+          sourceRevision:
+            exact === 'active'
+              ? active!.revision
+              : exact === 'archived'
+                ? archived!.revision
+                : (versioned ?? (active ?? archived)?.revision),
+          sourceMatches: Boolean(exact || versioned),
+        };
+      }),
     };
   }
 
@@ -347,33 +923,102 @@ export class MemoryStore {
     )?.id;
   }
 
-  // Query-based recall: a bounded deterministic scan of the identity's own records.
-  // No index exists to rebuild, and forgotten content is filtered by the same rules
-  // as every other read.
+  // Query-based recall from the identity's live, unsuppressed Markdown.
   recall(
     query: string,
     category?: Category,
+    limit?: number,
+    context?: RecallContext,
+  ) {
+    return this.rankRecall(query, category, limit, context);
+  }
+
+  // Bounded local related-note selection for offline consolidation fixtures.
+  // Scores are advisory; similarity alone never authorizes a merge.
+  relatedCandidates(
+    input: { id?: string; title?: string; body?: string; category?: Category },
+    options?: { limit?: number },
+  ): {
+    candidates: RelatedCandidate[];
+    considered: number;
+    informativeTerms: string[];
+  } {
+    const facts = this.visible(
+      input.category && categories.includes(input.category)
+        ? input.category
+        : undefined,
+    );
+    const snapshot = input.id
+      ? this.visible().find((fact) => fact.id === input.id)
+      : undefined;
+    if (input.id && !snapshot) refuse('fact not found');
+    const title = input.title ?? snapshot?.title;
+    const body = input.body ?? snapshot?.body;
+    if (title === undefined || body === undefined)
+      refuse('related candidates require a title or body');
+    const byLink = new Map(facts.map((fact) => [this.link(fact), fact.id]));
+    for (const fact of this.visible()) byLink.set(this.link(fact), fact.id);
+    const linked = (fact: Fact) => {
+      const meta = metaOf(fact.frontmatter);
+      const values = Array.isArray(meta.related) ? meta.related : [];
+      return values
+        .filter((value): value is string => typeof value === 'string')
+        .map((value) => byLink.get(value))
+        .filter((id): id is string => id !== undefined);
+    };
+    return rankRelated(
+      {
+        ...(input.id ? { id: input.id } : {}),
+        title,
+        body,
+        ...(snapshot ? { links: linked(snapshot) } : {}),
+      },
+      facts
+        .filter(
+          (fact) =>
+            fact.id !== input.id &&
+            (!input.category || fact.category === input.category),
+        )
+        .map((fact) => ({
+          id: fact.id,
+          category: fact.category,
+          title: fact.title,
+          body: fact.body,
+          revision: fact.revision,
+          links: linked(fact),
+        })),
+      options,
+    );
+  }
+
+  private rankRecall(
+    query: string,
+    category?: Category,
     limit = 10,
-    context?: { previous?: string; reviews?: 'only' | 'omit' },
+    context?: RecallContext,
+    facts?: readonly Fact[],
   ) {
     if (!query.trim() || query.length > 500) refuse('invalid recall query');
     if (category && !categories.includes(category))
       refuse('invalid memory category');
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)
       refuse('invalid recall limit');
-    const words = (text: string) =>
-      key(text).match(context ? /[\p{L}\p{M}\p{N}]+/gu : /[\p{L}\p{N}]+/gu) ??
-      [];
-    const terms = [...new Set(words(query))];
+    const words = (text: string) => termList(normalizeRecallText(text));
+    const expand = (values: string[]) => expandRecallTerms(values);
+    // In a question, substring matches on "I", "in" or "on" can outrank
+    // the actual topic, especially when an extracted sentence is also its title.
+    const topic = query.trimEnd().endsWith('?')
+      ? informativeTerms(normalizeRecallText(query))
+      : [];
+    const terms = expand(topic.length ? topic : [...new Set(words(query))]);
+    const personal =
+      context && topic.length && analyzeClaim(query).subject === 'first';
     if (!terms.length) refuse('invalid recall query');
-    const previous = [...new Set(words(context?.previous ?? ''))];
-    const { ids, fingerprints } = this.suppression();
+    const previous = expand([...new Set(words(context?.previous ?? ''))]);
     const scored: { score: number; fact: Fact; reviewDay?: string }[] = [];
     const fallback: typeof scored = [];
-    for (const fact of this.scan().values()) {
+    for (const fact of facts ?? this.visible(category)) {
       if (category && fact.category !== category) continue;
-      if (ids.has(fact.id) || fingerprints.has(fingerprint(fact.body)))
-        continue;
       const review =
         context?.reviews && fact.category === 'reflections'
           ? fact.title.match(sessionReviewTitle)
@@ -383,14 +1028,22 @@ export class MemoryStore {
         (context?.reviews === 'omit' && review)
       )
         continue;
-      const title = key(
+      const title = normalizeRecallText(
         review ? fact.title.slice(review[0].length) : fact.title,
       );
-      const body = (review ? fact.body.split('\n')[0] : fact.body)
-        .normalize('NFKC')
-        .toLowerCase();
+      const body = normalizeRecallText(
+        review ? fact.body.split('\n')[0] : fact.body,
+      );
       const titleWords = context ? new Set(words(title)) : undefined;
       const bodyWords = context ? new Set(words(body)) : undefined;
+      // A shared title word alone doesn't make a friend's preference the user's.
+      if (
+        personal &&
+        fact.category === 'facts' &&
+        !terms.some((term) => bodyWords?.has(term)) &&
+        analyzeClaim(body).subject === 'other'
+      )
+        continue;
       const rank = (queryTerms: string[]) => {
         let score = 0;
         for (const term of queryTerms) {
@@ -408,6 +1061,7 @@ export class MemoryStore {
         if (prior) fallback.push({ score: prior, fact, reviewDay });
       }
     }
+    const matchedTerms = scored.length ? terms : previous;
     return (scored.length ? scored : fallback)
       .sort(
         (a, b) =>
@@ -419,13 +1073,8 @@ export class MemoryStore {
       )
       .slice(0, limit)
       .map(({ fact }) => ({
-        id: fact.id,
-        category: fact.category,
-        title: fact.title,
-        revision: fact.revision,
-        status: statusOf(fact, fact.category),
-        ...scheduleOf(fact),
-        excerpt: fact.body.replace(/\s+/gu, ' ').trim().slice(0, 160),
+        ...memorySummary(fact),
+        excerpt: matchedExcerpt(fact.body, matchedTerms, context !== undefined),
       }));
   }
 
@@ -492,28 +1141,33 @@ export class MemoryStore {
     )
       refuse('invalid fact provenance');
     const category = input.category;
+    const automatic =
+      typeof taskId === 'string' && taskId.startsWith('background:');
+    if (automatic && category !== 'reflections') {
+      const reason = automaticIneligibility(body);
+      if (reason)
+        refuse(`automatic capture refused: ${reason}`, 'capture_ineligible');
+    }
     const { due, priority } = scheduleFields(input.due, input.priority);
     if (
       (due !== undefined || priority !== undefined) &&
       !['tasks', 'goals'].includes(category)
     )
       refuse('due dates and priority apply to tasks and goals');
+    const active = this.requireReadable();
     const dir = this.dir(category, true);
     if (this.ledger().some((row) => row.fingerprint === fingerprint(body)))
       refuse(
         'content was forgotten; restore the forgotten record before saving it again',
       );
     const name = key(title);
-    const matches = [...this.scan().values()]
+    let matches = [...active.values()]
       .filter((fact) => key(fact.title) === name)
       .sort((a, b) => a.id.localeCompare(b.id));
     const exact = matches.filter(
       (fact) => fingerprint(fact.body) === fingerprint(body),
     );
-    if (exact.length > 1)
-      refuse('ambiguous record ID; inspect the identity files');
-    const found = exact[0];
-    if (found) {
+    const attach = async (found: Fact) => {
       if (found.category !== category)
         refuse('a matching record exists in another memory category');
       if (sources(found.raw).includes(input.source))
@@ -539,6 +1193,42 @@ export class MemoryStore {
         version: outcome.version,
         ...scheduleOf(found),
       };
+    };
+    if (category === 'tasks') {
+      // Two distinct commitments may use identical text. Only a replay from the
+      // same source is the same task; another source allocates another task.
+      const sameSource = exact.find((fact) =>
+        sources(fact.raw).includes(input.source),
+      );
+      if (sameSource)
+        return {
+          status: 'unchanged',
+          id: sameSource.id,
+          category: sameSource.category,
+          revision: sameSource.revision,
+          ...scheduleOf(sameSource),
+        };
+      matches = matches.filter((fact) => !exact.includes(fact));
+    } else {
+      if (exact.length > 1)
+        refuse('ambiguous record ID; inspect the identity files');
+      const found = exact[0];
+      if (found) return attach(found);
+      // Repeated evidence under a different model-chosen title attaches to the
+      // one matching normalized claim instead of duplicating it. Profile field
+      // entries deliberately keep separate titled facts for the same sentence.
+      const profileFieldTitle = /^(?:Name|Occupation|Language|Goals): /u;
+      const sameClaim = profileFieldTitle.test(title)
+        ? []
+        : [...active.values()].filter(
+            (fact) =>
+              fact.category === category &&
+              !profileFieldTitle.test(fact.title) &&
+              fingerprint(fact.body) === fingerprint(body),
+          );
+      if (sameClaim.length > 1)
+        refuse('ambiguous record ID; inspect the identity files');
+      if (sameClaim[0]) return attach(sameClaim[0]);
     }
     if (matches.length)
       return {
@@ -566,6 +1256,8 @@ export class MemoryStore {
         refuse('related goal must be a goal record');
       relatedGoal = this.link(goal);
     }
+    if (active.size >= recordLimit)
+      refuse(recordLimitMessage(active.size), 'memory_limit');
     const id = randomUUID();
     const path = join(dir, `${slug(title)}-${id}.md`);
     const { day } = new Journal(this.ws, this.now).ensure();
@@ -750,6 +1442,9 @@ export class MemoryStore {
   ): Promise<Outcome> {
     if (!uuid.test(id) || !digest.test(revision))
       refuse('invalid fact ID or revision');
+    // A correction reconciles against the whole vault; refuse while any file is
+    // unreadable instead of rewriting from a partial view.
+    this.requireReadable();
     const key = sha(operation);
     const path = join(this.intents(), `${key}.json`);
     if (bytes(path)) {
@@ -794,13 +1489,640 @@ export class MemoryStore {
     await this.boundary?.('intent');
     return this.reconcile(path, data, true);
   }
+
+  private historyById(id: string) {
+    return this.histories().find((manifest) => manifest.id === id);
+  }
+  private involved(manifest: MergeHistory | UnmergeManifest, ids: string[]) {
+    return (
+      ids.includes(manifest.survivor.id) ||
+      manifest.absorbed.some((row) => ids.includes(row.id))
+    );
+  }
+  private async ensureSnapshot(id: string, order: number, raw: Buffer) {
+    const path = this.snapshot(id, order, true)!;
+    const existing = bytes(path);
+    if (existing) {
+      if (!existing.equals(raw)) refuse('invalid merge snapshot');
+      return path;
+    }
+    publish(path, raw, true);
+    await this.boundary?.('merge-snapshot');
+    return path;
+  }
+  private async applyMerge(manifest: MergeHistory) {
+    const survivorPath = join(this.ws.root, manifest.survivor.path);
+    const before = Buffer.from(manifest.survivor.before, 'base64');
+    const after = Buffer.from(manifest.intended, 'base64');
+    await this.ensureSnapshot(
+      manifest.survivor.id,
+      manifest.survivor.order,
+      before,
+    );
+    for (const row of manifest.absorbed)
+      await this.ensureSnapshot(
+        row.id,
+        row.order,
+        Buffer.from(row.raw, 'base64'),
+      );
+    const current = bytes(survivorPath);
+    if (!current) refuse('unresolved memory merge: survivor file missing');
+    const currentRevision = sha(current);
+    if (currentRevision === manifest.survivor.beforeRevision) {
+      publish(survivorPath, after);
+      await this.boundary?.('merge-write');
+    } else if (currentRevision !== manifest.survivor.afterRevision) {
+      refuse('unresolved memory merge: survivor changed');
+    }
+    const written = bytes(survivorPath);
+    if (!written || sha(written) !== manifest.survivor.afterRevision)
+      refuse('unresolved memory merge: replacement not confirmed');
+    for (const row of manifest.absorbed) {
+      const activePath = join(this.ws.root, row.path);
+      const archivePath = join(this.ws.root, row.archive);
+      const original = Buffer.from(row.raw, 'base64');
+      const archived = Buffer.from(row.archiveRaw, 'base64');
+      const active = bytes(activePath);
+      const saved = bytes(archivePath);
+      if (saved && !saved.equals(archived) && !saved.equals(original))
+        refuse('unresolved memory merge: archive changed');
+      if (active) {
+        if (sha(active) !== sha(original))
+          refuse('unresolved memory merge: absorbed record changed');
+        if (!saved) {
+          this.ensureFolder(dirname(archivePath));
+          publish(archivePath, archived, true);
+        }
+        await this.boundary?.('merge-archive');
+        const still = bytes(activePath);
+        if (!still || sha(still) !== sha(original))
+          refuse('unresolved memory merge: absorbed record changed');
+        unlinkSync(activePath);
+        await this.boundary?.('merge-remove');
+      } else if (!saved) {
+        refuse('unresolved memory merge: absorbed source missing');
+      }
+    }
+    await this.boundary?.('merge-verify');
+    return this.finishPending(manifest, 'verified') as MergeHistory;
+  }
+  private async applyUnmerge(manifest: UnmergeManifest) {
+    const { ids, fingerprints } = this.suppression();
+    const survivorPath = join(this.ws.root, manifest.survivor.path);
+    const before = Buffer.from(manifest.survivor.before, 'base64');
+    const suppressedRow = (row: MergeAbsorbed) => {
+      const original = Buffer.from(row.raw, 'base64');
+      return (
+        ids.has(row.id) || fingerprints.has(fingerprint(record(original).body))
+      );
+    };
+    const restoreAbsorbed = async () => {
+      for (const row of manifest.absorbed) {
+        if (suppressedRow(row)) continue;
+        const activePath = join(this.ws.root, row.path);
+        const archivePath = join(this.ws.root, row.archive);
+        const original = Buffer.from(row.raw, 'base64');
+        const restored = this.sanitizeBefore(original, row.id);
+        const archived = Buffer.from(row.archiveRaw, 'base64');
+        const saved = bytes(archivePath);
+        if (saved) {
+          if (!saved.equals(archived) && !saved.equals(original))
+            refuse('unresolved merge undo: archived original changed');
+          unlinkSync(archivePath);
+        }
+        const current = bytes(activePath);
+        if (current) {
+          if (!current.equals(restored))
+            refuse('unresolved merge undo: active path conflict');
+        } else {
+          publish(activePath, restored, true);
+          await this.boundary?.('merge-undo');
+        }
+      }
+    };
+    let current = bytes(survivorPath);
+    if (!current) refuse('unresolved merge undo: survivor file missing');
+    let revision = sha(current);
+    if (revision === manifest.survivor.afterRevision) {
+      await restoreAbsorbed();
+      const still = bytes(survivorPath);
+      if (!still || sha(still) !== manifest.survivor.afterRevision)
+        refuse('unresolved merge undo: survivor changed');
+      publish(survivorPath, before);
+      await this.boundary?.('merge-undo');
+      const reverted = bytes(survivorPath);
+      if (!reverted || sha(reverted) !== manifest.survivor.beforeRevision)
+        refuse('unresolved merge undo: revert not confirmed');
+    } else if (revision !== manifest.survivor.beforeRevision) {
+      refuse('unresolved merge undo: survivor changed');
+    } else {
+      await restoreAbsorbed();
+    }
+    const done = this.finishPending(manifest, 'verified') as UnmergeManifest;
+    this.updateHistoryStatus(manifest.mergeId, 'undone');
+    return done;
+  }
+  private updateHistoryStatus(id: string, status: MergeHistory['status']) {
+    const history = this.historyById(id);
+    if (!history || history.kind !== 'merge')
+      refuse('invalid memory merge history');
+    const { history: dir } = this.mergePaths();
+    this.ensureMergeDir(dir);
+    publish(
+      join(dir, sha(id) + '.json'),
+      JSON.stringify({ ...history, status }) + '\n',
+    );
+  }
+  async recoverMerges() {
+    allow(this.ws, 'admin');
+    const pending = this.pendingMerges();
+    for (const manifest of pending) {
+      if (manifest.kind === 'merge') await this.applyMerge(manifest);
+      else await this.applyUnmerge(manifest);
+    }
+    return pending.length;
+  }
+
+  // Evidence-bound topic consolidation. The host composes the replacement from
+  // original claim units; unsupported paraphrases or conflicts never write.
+  async consolidate(input: {
+    participants: { id: string; revision: string }[];
+    survivor?: string;
+    title?: string;
+    claims?: { record: string; revision: string; text: string }[];
+    key?: string;
+    sleepKeys?: string[];
+  }) {
+    if (
+      !Array.isArray(input.participants) ||
+      input.participants.length < 2 ||
+      input.participants.length > 12 ||
+      input.participants.some(
+        (row) =>
+          !object(row) ||
+          typeof row.id !== 'string' ||
+          !uuid.test(row.id) ||
+          typeof row.revision !== 'string' ||
+          !digest.test(row.revision),
+      ) ||
+      new Set(input.participants.map((row) => row.id)).size !==
+        input.participants.length
+    )
+      refuse('consolidation requires 2–12 distinct record revisions');
+    if (
+      input.title !== undefined &&
+      (typeof input.title !== 'string' ||
+        !input.title.trim() ||
+        input.title.length > 200 ||
+        /[\u0000\r\n]/u.test(input.title))
+    )
+      refuse('invalid record title');
+    const survivorId =
+      input.survivor ?? [...input.participants.map((row) => row.id)].sort()[0];
+    if (!input.participants.some((row) => row.id === survivorId))
+      refuse('consolidation survivor must be a participant');
+    if (
+      input.claims !== undefined &&
+      (!Array.isArray(input.claims) ||
+        input.claims.length > 200 ||
+        input.claims.some(
+          (row) =>
+            !object(row) ||
+            typeof row.record !== 'string' ||
+            !uuid.test(row.record) ||
+            typeof row.revision !== 'string' ||
+            !digest.test(row.revision) ||
+            typeof row.text !== 'string' ||
+            !row.text.trim() ||
+            row.text.length > 32_768 ||
+            /[\u0000\r\n]/u.test(row.text),
+        ))
+    )
+      refuse('invalid consolidation claim evidence');
+    const key =
+      input.key ??
+      sha(
+        JSON.stringify([
+          'merge-v1',
+          this.ws.binding,
+          survivorId,
+          input.participants.map((row) => [row.id, row.revision]),
+          input.title ?? null,
+          input.claims?.map((row) => [row.record, row.revision, row.text]) ??
+            null,
+        ]),
+      );
+    if (!/^[a-f0-9]{64}$/u.test(key)) refuse('invalid consolidation key');
+    if (
+      input.sleepKeys !== undefined &&
+      (!Array.isArray(input.sleepKeys) ||
+        input.sleepKeys.length < 1 ||
+        input.sleepKeys.length > 12 ||
+        input.sleepKeys.some(
+          (item) =>
+            typeof item !== 'string' ||
+            !item ||
+            item.length > 160 ||
+            /[\u0000\r\n]/u.test(item),
+        ))
+    )
+      refuse('invalid consolidation review binding');
+    const participants = input.participants.map((row) => ({ ...row }));
+    for (const manifest of this.pendingMerges()) {
+      if (manifest.id === key) {
+        if (manifest.kind !== 'merge') refuse('connection conflict');
+        const result = await this.applyMerge(manifest);
+        return {
+          status: 'corrected',
+          id: result.survivor.id,
+          revision: result.survivor.afterRevision,
+          merge: result.id,
+          claims: result.claims,
+          archived: result.absorbed.map((row) => row.id),
+        };
+      }
+      if (
+        this.involved(
+          manifest,
+          participants.map((row) => row.id),
+        )
+      )
+        refuse('unresolved memory merge requires recovery');
+    }
+    const prior = this.historyById(key);
+    if (prior && prior.kind === 'merge' && prior.status === 'verified') {
+      const current = this.scan().get(prior.survivor.id);
+      if (current?.revision === prior.survivor.afterRevision)
+        return {
+          status: 'unchanged',
+          id: prior.survivor.id,
+          revision: prior.survivor.afterRevision,
+          merge: prior.id,
+          claims: prior.claims,
+          archived: prior.absorbed.map((row) => row.id),
+        };
+    }
+    const active = this.requireReadable();
+    const facts = participants.map((row) => {
+      const fact = active.get(row.id);
+      if (!fact) refuse('fact not found');
+      if (fact.revision !== row.revision) refuse('stale revision');
+      return fact;
+    });
+    const category = facts[0].category;
+    if (
+      !['facts', 'decisions', 'goals'].includes(category) ||
+      facts.some((fact) => fact.category !== category)
+    )
+      refuse('consolidation requires one durable note category');
+    for (const fact of facts) this.clearToWrite(fact.id);
+    const survivor = facts.find((fact) => fact.id === survivorId)!;
+    const ordered = [
+      survivor,
+      ...facts.filter((fact) => fact.id !== survivor.id),
+    ];
+    const unitsByRecord = new Map<string, Claim[]>();
+    for (const fact of ordered) {
+      const stored = claimsOf(fact);
+      let units: Claim[];
+      if (stored.length) {
+        if (!claimsMatchBody(fact.body, stored))
+          refuse(
+            `ambiguous hand edit in ${fact.name}; no consolidation written`,
+          );
+        units = stored.map((claim) => ({
+          ...claim,
+          sources: [...claim.sources],
+        }));
+      } else {
+        const chunks = fact.body
+          .split(/\n{2,}/u)
+          .flatMap((part) => splitSentences(part))
+          .filter(Boolean);
+        units = chunks.map((text, index) => ({
+          id: claimIdOf(fact.id, fact.revision, index, text),
+          text,
+          record: fact.id,
+          revision: fact.revision,
+          sources: sources(fact.raw),
+        }));
+      }
+      if (!units.length) refuse(`empty claim in ${fact.name}`);
+      unitsByRecord.set(fact.id, units);
+    }
+    let selectedUnits: Claim[];
+    if (input.claims) {
+      for (const citation of input.claims) {
+        const fact = facts.find((row) => row.id === citation.record);
+        if (!fact || fact.revision !== citation.revision)
+          refuse('citation revision does not match an inspected participant');
+        const units = unitsByRecord.get(citation.record) ?? [];
+        if (!units.some((unit) => sameClaimText(unit.text, citation.text)))
+          refuse('cited text does not match the source claim verbatim');
+      }
+      selectedUnits = [];
+      for (const fact of ordered) {
+        const units = unitsByRecord.get(fact.id) ?? [];
+        for (const unit of units) {
+          const cited = input.claims.some(
+            (citation) =>
+              citation.record === fact.id &&
+              citation.revision === fact.revision &&
+              sameClaimText(citation.text, unit.text),
+          );
+          if (!cited) refuse('consolidation must preserve every source claim');
+          selectedUnits.push(unit);
+        }
+      }
+    } else {
+      selectedUnits = ordered.flatMap(
+        (fact) => unitsByRecord.get(fact.id) ?? [],
+      );
+    }
+    const combined = dedupeClaims(selectedUnits);
+    for (let i = 0; i < combined.length; i++) {
+      for (let j = i + 1; j < combined.length; j++) {
+        if (sameClaimText(combined[i].text, combined[j].text)) continue;
+        const relation = claimRelation(combined[i].text, combined[j].text);
+        if (relation === 'different-subject')
+          refuse('cannot consolidate claims about different subjects');
+        if (relation !== 'contradiction' && relation !== 'ambiguous') continue;
+        const candidateUnit = combined[i];
+        const incoming = combined[j];
+        const archived = this.archivedScan();
+        const candidate =
+          facts.find((fact) => fact.id === candidateUnit.record) ??
+          archived.get(candidateUnit.record) ??
+          facts.find((fact) => fact.id === incoming.record) ??
+          archived.get(incoming.record);
+        if (!candidate) continue;
+        enqueueReview(this.ws, {
+          workspace: this.ws.binding.workspace,
+          identity: this.ws.identity,
+          kind: 'extraction',
+          batch: sha(`consolidate:${key}`),
+          draft: sha(JSON.stringify([candidateUnit.text, incoming.text])),
+          category,
+          title: incoming.text.trim().slice(0, 160),
+          body: incoming.text,
+          source:
+            incoming.sources[0] ??
+            candidateUnit.sources[0] ??
+            `owner:consolidation:${incoming.record}`,
+          candidates: [
+            {
+              id: candidate.id,
+              revision: candidate.revision,
+            },
+          ],
+          ...(input.sleepKeys ? { sleep: input.sleepKeys } : {}),
+        });
+        return {
+          status: 'review',
+          candidates: [
+            {
+              id: candidate.id,
+              category: candidate.category,
+              title: candidate.title,
+              revision: candidate.revision,
+            },
+          ],
+        };
+      }
+    }
+    const body = composeClaimsBody(combined);
+    if (!body.trim() || body.length > 32_768)
+      refuse('consolidated note exceeds body limit');
+    const guard = this.backgroundFilter();
+    if (!guard.allows(body))
+      refuse('consolidation would retain suppressed content');
+    const year = localDay(
+      this.now(),
+      this.ws.authorize().timezone ?? 'UTC',
+    ).slice(0, 4);
+    const absorbedFacts = ordered.slice(1);
+    const absorbed: MergeAbsorbed[] = absorbedFacts.map((fact) => {
+      const archivePath = join(
+        this.memory(true),
+        'archive',
+        year,
+        fact.category,
+        fact.name,
+      );
+      const archive = relative(this.ws.root, archivePath);
+      if (stat(archivePath))
+        refuse(
+          `archive target already exists: ${relative(this.ws.root, archivePath)}`,
+        );
+      const order = (this.orders(fact.id).at(-1) ?? 0) + 1;
+      const survivorLink = vaultLink(
+        `memory/${survivor.category}/${survivor.name}`,
+      );
+      const archiveRaw = withRelatedLinks(record(fact.raw), [survivorLink]);
+      return {
+        id: fact.id,
+        category: fact.category,
+        name: fact.name,
+        path: relative(this.ws.root, fact.path),
+        archive,
+        raw: this.encode(fact.raw),
+        archiveRaw: this.encode(archiveRaw),
+        order,
+      };
+    });
+    const allSources = [
+      ...new Set([
+        ...ordered.flatMap((fact) => sources(fact.raw)),
+        ...combined.flatMap((claim) => claim.sources),
+      ]),
+    ];
+    const extraLinks = [
+      ...absorbed.map((row) => vaultLink(row.archive)),
+      ...absorbedFacts.flatMap((fact) => {
+        const meta = metaOf(fact.frontmatter);
+        return Array.isArray(meta.related)
+          ? meta.related.filter(
+              (value): value is string => typeof value === 'string',
+            )
+          : [];
+      }),
+    ];
+    let nextRaw: Buffer = Buffer.from(survivor.header + body);
+    if (input.title === undefined && titleFollowsBody(survivor))
+      nextRaw = withTitle(record(nextRaw), derivedTitle(body));
+    nextRaw = withClaims(record(nextRaw), combined);
+    nextRaw = withProvenance(record(nextRaw), allSources);
+    nextRaw = withRelatedLinks(record(nextRaw), extraLinks);
+    if (input.title !== undefined)
+      nextRaw = withTitle(record(nextRaw), input.title.trim());
+    if (record(nextRaw).id !== survivor.id)
+      refuse('consolidated note changed record identity');
+    if (nextRaw.equals(survivor.raw))
+      return {
+        status: 'unchanged',
+        id: survivor.id,
+        revision: survivor.revision,
+        claims: combined.length,
+      };
+    const survivorOrder = (this.orders(survivor.id).at(-1) ?? 0) + 1;
+    const manifest: MergeHistory = {
+      version: 1,
+      kind: 'merge',
+      id: key,
+      binding: this.ws.binding,
+      createdAt: new Date(this.now()).toISOString(),
+      survivor: {
+        id: survivor.id,
+        category: survivor.category,
+        name: survivor.name,
+        path: relative(this.ws.root, survivor.path),
+        before: this.encode(survivor.raw),
+        after: this.encode(nextRaw),
+        order: survivorOrder,
+        beforeRevision: survivor.revision,
+        afterRevision: sha(nextRaw),
+      },
+      absorbed,
+      intended: this.encode(nextRaw),
+      status: 'pending',
+      claims: combined.length,
+    };
+    this.writePending(manifest);
+    await this.boundary?.('merge-intent');
+    const done = await this.applyMerge(manifest);
+    new Audit(join(this.ws.system, 'audit')).record('memory.merged', {
+      identity: this.ws.identity,
+      merge: done.id,
+      survivor: done.survivor.id,
+      absorbed: done.absorbed.length,
+    });
+    return {
+      status: 'corrected',
+      id: done.survivor.id,
+      revision: done.survivor.afterRevision,
+      merge: done.id,
+      claims: done.claims,
+      archived: done.absorbed.map((row) => row.id),
+    };
+  }
+
+  private sanitizeBefore(raw: Buffer, id: string) {
+    const { ids, fingerprints } = this.suppression();
+    const item = record(raw);
+    if (item.id !== id) refuse('invalid merge undo state');
+    let claims: Claim[];
+    try {
+      claims = claimsOf(item);
+    } catch (error) {
+      if (!(error instanceof Refusal)) throw error;
+      refuse('unresolved merge undo: survivor before state is unreadable');
+    }
+    if (!claims.length) {
+      const guard = this.backgroundFilter();
+      if (!guard.allows(item.body))
+        refuse(
+          'unresolved merge undo: survivor before state contains forgotten content',
+        );
+      return raw;
+    }
+    const keep = claims.filter(
+      (claim) =>
+        !ids.has(claim.record) && !fingerprints.has(fingerprint(claim.text)),
+    );
+    if (keep.length === claims.length) return raw;
+    if (!keep.length)
+      refuse('unresolved merge undo: survivor before state is fully forgotten');
+    const body = composeClaimsBody(keep);
+    let base: Buffer = Buffer.from(item.header + body);
+    if (titleFollowsBody(item))
+      base = withTitle(record(base), derivedTitle(body));
+    let rebuilt = withClaims(record(base), keep);
+    rebuilt = withProvenance(
+      record(rebuilt),
+      keep.flatMap((claim) => claim.sources),
+    );
+    return rebuilt;
+  }
+
+  async undoMerge(groupId: string) {
+    if (!/^[a-f0-9]{64}$/u.test(groupId)) refuse('invalid merge ID');
+    const pending = this.pendingMerges().find(
+      (manifest) => manifest.kind === 'unmerge' && manifest.mergeId === groupId,
+    );
+    if (pending && pending.kind === 'unmerge') {
+      await this.applyUnmerge(pending);
+      return {
+        status: 'corrected',
+        id: pending.survivor.id,
+        merge: groupId,
+        undone: true,
+      };
+    }
+    const history = this.historyById(groupId);
+    if (!history || history.kind !== 'merge') refuse('merge not found');
+    if (history.status === 'undone')
+      return {
+        status: 'unchanged',
+        id: history.survivor.id,
+        merge: groupId,
+        undone: true,
+      };
+    if (history.status !== 'verified')
+      refuse('unresolved merge cannot be undone');
+    const survivorPath = join(this.ws.root, history.survivor.path);
+    const current = bytes(survivorPath);
+    if (!current || sha(current) !== history.survivor.afterRevision)
+      refuse('stale merge: survivor changed');
+    this.clearToWrite(history.survivor.id);
+    const id = sha(
+      JSON.stringify(['unmerge-v1', groupId, history.survivor.afterRevision]),
+    );
+    const sanitized = this.sanitizeBefore(
+      Buffer.from(history.survivor.before, 'base64'),
+      history.survivor.id,
+    );
+    const manifest: UnmergeManifest = {
+      version: 1,
+      kind: 'unmerge',
+      id,
+      binding: this.ws.binding,
+      createdAt: new Date(this.now()).toISOString(),
+      mergeId: groupId,
+      survivor: {
+        ...history.survivor,
+        before: this.encode(sanitized),
+        beforeRevision: sha(sanitized),
+      },
+      absorbed: history.absorbed,
+      status: 'pending',
+    };
+    this.writePending(manifest);
+    await this.boundary?.('merge-intent');
+    await this.applyUnmerge(manifest);
+    new Audit(join(this.ws.system, 'audit')).record('memory.unmerged', {
+      identity: this.ws.identity,
+      merge: groupId,
+      survivor: history.survivor.id,
+      restored: history.absorbed.length,
+    });
+    return {
+      status: 'corrected',
+      id: history.survivor.id,
+      merge: groupId,
+      undone: true,
+    };
+  }
   correct(
     id: string,
     revision: string,
     body: string,
     taskId?: string,
     source?: string,
+    chat?: { append: boolean; replace?: string },
+    metadata?: { due?: string | null; priority?: string | null },
+    preserveBody = false,
   ) {
+    if (!preserveBody) body = cleanCorrectionBody(body);
     if (!body.trim() || body.length > 32_768 || body.includes('\0'))
       refuse('invalid correction body');
     if (
@@ -808,17 +2130,251 @@ export class MemoryStore {
       (!source.trim() || source.length > 500 || /[\u0000\r\n]/u.test(source))
     )
       refuse('invalid fact provenance');
+    const schedule: { due?: string | null; priority?: string | null } = {};
+    if (metadata?.due !== undefined)
+      schedule.due =
+        metadata.due === null
+          ? null
+          : (scheduleFields(metadata.due, undefined).due ?? null);
+    if (metadata?.priority !== undefined)
+      schedule.priority =
+        metadata.priority === null
+          ? null
+          : (scheduleFields(undefined, metadata.priority).priority ?? null);
+    const changes = Object.keys(schedule).length > 0;
     return this.replace(
       id,
       revision,
       taskId ? `pi:${taskId}` : `owner:${randomUUID()}`,
-      sha(JSON.stringify([id, revision, body, ...(source ? [source] : [])])),
-      (fact) => correctedRecord(fact, body, source),
+      sha(
+        JSON.stringify([
+          id,
+          revision,
+          body,
+          ...(chat?.append ? ['append'] : []),
+          ...(chat?.replace !== undefined ? ['paragraph', chat.replace] : []),
+          ...(source ? [source] : []),
+          ...(schedule.due !== undefined ? ['due', schedule.due] : []),
+          ...(schedule.priority !== undefined
+            ? ['priority', schedule.priority]
+            : []),
+        ]),
+      ),
+      (fact) => {
+        if (changes && !['tasks', 'goals'].includes(fact.category))
+          refuse('due dates and priority apply to tasks and goals');
+        let next = body;
+        if (chat?.append) {
+          next = `${fact.body.trimEnd()}\n\n${body.trim()}`;
+        } else if (chat) {
+          // Scope the edit inside the revision check. Keep separators and every
+          // unrelated paragraph verbatim, without asking the model to copy them.
+          const parts = fact.body.split(/(\r?\n[ \t]*\r?\n)/u);
+          if (parts.length > 1 || chat.replace !== undefined) {
+            const matches = parts.flatMap((part, i) =>
+              i % 2 === 0 && part.trim() && part.trim() === chat.replace?.trim()
+                ? [i]
+                : [],
+            );
+            if (matches.length !== 1)
+              refuse(
+                'Nothing changed. Set replace to one unique complete old paragraph from memory_inspect, and body to the new user text. Never replace the entire multi-paragraph record.',
+                'bad_argument',
+              );
+            parts[matches[0]] = body;
+            next = parts.join('');
+          }
+        }
+        if (next.length > 32_768) refuse('invalid correction body');
+        const claims = claimsOf(fact);
+        if (!claims.length)
+          return correctedRecord(
+            fact,
+            next,
+            source,
+            changes ? schedule : undefined,
+          );
+        let nextClaims = claims.map((claim) => ({
+          ...claim,
+          sources: [...claim.sources],
+        }));
+        const revise = (index: number, text: string) => {
+          const claim = nextClaims[index];
+          nextClaims[index] = {
+            ...claim,
+            text,
+            record: fact.id,
+            revision: fact.revision,
+            sources: [
+              ...new Set([...claim.sources, ...(source ? [source] : [])]),
+            ],
+          };
+        };
+        if (chat?.append) {
+          const text = body.trim();
+          nextClaims.push({
+            id: claimIdOf(fact.id, fact.revision, nextClaims.length, text),
+            text,
+            record: fact.id,
+            revision: fact.revision,
+            sources: source ? [source] : [],
+          });
+        } else if (claimsMatchBody(next, nextClaims)) {
+          // Same claims with only separators or punctuation touched.
+        } else {
+          let revised = false;
+          if (chat?.replace !== undefined) {
+            const found = nextClaims.flatMap((claim, index) =>
+              sameClaimText(claim.text, chat.replace!) ? [index] : [],
+            );
+            if (found.length === 1) {
+              revise(found[0], body.trim());
+              revised = true;
+            }
+          }
+          if (!revised) {
+            const sentences = splitSentences(next);
+            if (sentences.length === nextClaims.length) {
+              const changed = nextClaims.flatMap((claim, index) =>
+                sameClaimText(claim.text, sentences[index]) ? [] : [index],
+              );
+              if (changed.length === 0) revised = true;
+              else if (changed.length === 1) {
+                revise(changed[0], sentences[changed[0]]);
+                revised = true;
+              }
+            }
+          }
+          if (!revised && nextClaims.length === 1) {
+            revise(0, next.trim());
+            revised = true;
+          }
+          if (!revised) {
+            const nextTerms = termList(next);
+            const present = nextClaims.flatMap((claim, index) =>
+              containsTokens(nextTerms, termList(claim.text)) >= 0
+                ? [index]
+                : [],
+            );
+            const missing = nextClaims.flatMap((_, index) =>
+              present.includes(index) ? [] : [index],
+            );
+            if (missing.length === 1) {
+              const residual = residualText(
+                next,
+                present.map((index) => nextClaims[index]),
+              );
+              if (residual) {
+                revise(missing[0], residual);
+                revised = true;
+              }
+            }
+          }
+          if (!revised)
+            refuse(
+              'Ambiguous claim correction: replace one claim paragraph or use one explicit changed claim.',
+              'bad_argument',
+            );
+        }
+        const base = correctedRecord(
+          fact,
+          next,
+          source,
+          changes ? schedule : undefined,
+        );
+        let raw = withClaims(record(base), nextClaims);
+        raw = withProvenance(record(raw), [
+          ...new Set([
+            ...sources(record(base).raw),
+            ...nextClaims.flatMap((claim) => claim.sources),
+          ]),
+        ]);
+        return raw;
+      },
     );
   }
+
+  // Correct exactly one claim inside a multi-claim note, preserving every other
+  // claim, source revision and condition.
+  correctClaim(
+    id: string,
+    revision: string,
+    claimId: string,
+    text: string,
+    source?: string,
+  ) {
+    if (!/^[a-f0-9]{8,64}$/u.test(claimId)) refuse('invalid claim ID');
+    text = cleanCorrectionBody(text);
+    if (!text.trim() || text.length > 32_768 || /[\u0000\r\n]/u.test(text))
+      refuse('invalid correction body');
+    if (
+      source !== undefined &&
+      (!source.trim() || source.length > 500 || /[\u0000\r\n]/u.test(source))
+    )
+      refuse('invalid fact provenance');
+    const args = sha(
+      JSON.stringify([id, revision, claimId, text, source ?? null]),
+    );
+    return this.replace(
+      id,
+      revision,
+      `claim:${claimId}:${args}`,
+      args,
+      (fact) => {
+        const claims = claimsOf(fact);
+        const at = claims.findIndex((claim) => claim.id === claimId);
+        if (at < 0 || !claimsMatchBody(fact.body, claims))
+          refuse('claim not found or note was hand-edited');
+        const nextClaims = claims.map((claim, index) =>
+          index === at
+            ? {
+                ...claim,
+                text: text.trim(),
+                record: fact.id,
+                revision: fact.revision,
+                sources: [
+                  ...new Set([...claim.sources, ...(source ? [source] : [])]),
+                ],
+              }
+            : { ...claim, sources: [...claim.sources] },
+        );
+        const body = composeClaimsBody(nextClaims);
+        const base = correctedRecord(fact, body, source);
+        let raw = withClaims(record(base), nextClaims);
+        raw = withProvenance(record(raw), [
+          ...new Set([
+            ...sources(record(base).raw),
+            ...nextClaims.flatMap((claim) => claim.sources),
+          ]),
+        ]);
+        return raw;
+      },
+    );
+  }
+
   undo(id: string, version?: number) {
-    const fact = this.fact(id);
+    if (!uuid.test(id)) refuse('invalid fact ID');
     const selected = version ?? this.orders(id).at(-1);
+    if (selected !== undefined) {
+      const merge = this.histories().find(
+        (manifest) =>
+          manifest.kind === 'merge' &&
+          manifest.status === 'verified' &&
+          manifest.survivor.id === id &&
+          manifest.survivor.order === selected,
+      );
+      if (merge) return this.undoMerge(merge.id);
+      if (version === undefined) {
+        const absorbed = this.histories().find(
+          (manifest) =>
+            manifest.kind === 'merge' &&
+            manifest.status === 'verified' &&
+            manifest.absorbed.some((row) => row.id === id),
+        );
+        if (absorbed) return this.undoMerge(absorbed.id);
+      }
+    }
+    const fact = this.fact(id);
     if (selected === undefined) refuse('no snapshot');
     const path = this.snapshot(id, selected);
     const previous = path && bytes(path);
@@ -828,50 +2384,209 @@ export class MemoryStore {
       fact.revision,
       `owner:${randomUUID()}`,
       sha(JSON.stringify([id, selected])),
-      () => previous,
+      () => this.sanitizeBefore(previous, id),
     );
   }
 
-  // A status change is a frontmatter-only edit. Memory categories keep the ordinary
-  // pre-image, snapshot and correction safety; no record is moved or archived by it.
-  setStatus(id: string, value: string) {
+  private taskState(fact: Fact) {
+    return sha(
+      JSON.stringify([fact.revision, this.orders(fact.id).at(-1) ?? 0]),
+    );
+  }
+
+  taskSettlementState(id: string) {
     const fact = this.fact(id);
+    if (
+      fact.category !== 'tasks' ||
+      !['open', 'in_progress', 'deferred'].includes(
+        statusOf(fact, fact.category) ?? '',
+      )
+    )
+      refuse('link requires a visible, unfinished task');
+    return this.taskState(fact);
+  }
+
+  // A linked delivery can close only the task state the user approved.
+  setStatus(id: string, value: string, expectedTaskState?: string) {
+    const fact = this.fact(id);
+    const effective = statusOf(fact, fact.category);
+    const unchanged = {
+      status: 'unchanged' as const,
+      id,
+      category: fact.category,
+      value,
+      effective,
+      changed: [],
+    };
+    if (
+      expectedTaskState !== undefined &&
+      (fact.category !== 'tasks' || this.taskState(fact) !== expectedTaskState)
+    )
+      return unchanged;
     const raw = withStatus(fact, value, fact.category);
-    if (raw.equals(fact.raw))
-      return {
-        status: 'unchanged',
-        id,
-        category: fact.category,
-        value,
-      };
+    if (raw.equals(fact.raw)) return unchanged;
     return this.replace(
       id,
       fact.revision,
       `owner:${randomUUID()}`,
       sha(JSON.stringify([id, value])),
       () => raw,
-    ).then((outcome) => ({ ...outcome, category: fact.category, value }));
+    ).then((outcome) => ({
+      ...outcome,
+      category: fact.category,
+      value,
+      effective: outcome.status === 'corrected' ? value : undefined,
+      changed: outcome.status === 'corrected' ? ['status'] : [],
+    }));
   }
 
-  async forget(id: string) {
-    if (!uuid.test(id)) refuse('invalid fact ID');
-    this.clearToWrite(id);
+  private async withholdFact(fact: Fact, withheldBy: string) {
+    this.clearToWrite(fact.id);
     const rows = this.ledger();
-    const active = this.scan().get(id);
-    let row = rows.find((item) => item.id === id);
+    let row = rows.find((item) => item.id === fact.id);
     if (!row) {
-      const fact = this.fact(id);
       row = {
-        id,
+        id: fact.id,
         category: fact.category,
         name: fact.name,
         revision: fact.revision,
         fingerprint: fingerprint(fact.body),
+        withheldBy,
       };
       this.invalidateIndex();
-      this.saveLedgerAudited([...rows, row], 'memory.forgotten', id);
+      this.saveLedgerAudited([...rows, row], 'memory.withheld', fact.id);
       await this.boundary?.('forget-ledger');
     }
+    const archive = join(
+      folder(join(this.ws.state, 'memory', 'forgotten'), true),
+      `${fact.id}.md`,
+    );
+    const saved = bytes(archive);
+    if (saved && sha(saved) !== row.revision)
+      refuse('unresolved forget: archive changed');
+    const current = this.scan().get(fact.id);
+    if (current) {
+      if (current.revision !== row.revision)
+        refuse('unresolved forget: derived note changed');
+      if (!saved) publish(archive, current.raw, true);
+      if (sha(bytes(current.path) ?? '') !== row.revision)
+        refuse('unresolved forget: derived note changed');
+      unlinkSync(current.path);
+    } else if (!saved) refuse('unresolved forget: derived note missing');
+  }
+  private async forgetDerived(sourceId: string, sourceFact: Fact) {
+    const active = this.requireReadable();
+    for (const note of [...active.values()]) {
+      if (note.id === sourceId) continue;
+      let claims: Claim[];
+      try {
+        claims = claimsOf(note);
+      } catch (error) {
+        if (!(error instanceof Refusal)) throw error;
+        await this.withholdFact(note, sourceId);
+        continue;
+      }
+      if (!claims.length || !claims.some((claim) => claim.record === sourceId))
+        continue;
+      if (!claimsMatchBody(note.body, claims)) {
+        await this.withholdFact(note, sourceId);
+        continue;
+      }
+      const remaining = claims.filter((claim) => claim.record !== sourceId);
+      if (!remaining.length) {
+        await this.withholdFact(note, sourceId);
+        continue;
+      }
+      const body = composeClaimsBody(remaining);
+      if (!body.trim() || body.length > 32_768) {
+        await this.withholdFact(note, sourceId);
+        continue;
+      }
+      let base: Buffer = Buffer.from(note.header + body);
+      if (titleFollowsBody(note))
+        base = withTitle(record(base), derivedTitle(body));
+      let raw = withClaims(record(base), remaining);
+      const sourceRefs = new Set(sources(sourceFact.raw));
+      raw = withProvenance(record(raw), [
+        ...new Set([
+          ...sources(note.raw).filter((source) => !sourceRefs.has(source)),
+          ...remaining.flatMap((claim) => claim.sources),
+        ]),
+      ]);
+      if (raw.equals(note.raw)) continue;
+      const outcome = await this.replace(
+        note.id,
+        note.revision,
+        `forget-source:${sourceId}`,
+        sha(
+          JSON.stringify([
+            note.id,
+            note.revision,
+            sourceId,
+            remaining.map((claim) => claim.id),
+          ]),
+        ),
+        () => raw,
+      );
+      if (outcome.status === 'unresolved')
+        refuse('unresolved forget: derived note requires owner review');
+      if (outcome.status === 'corrected' && outcome.revision) {
+        for (const history of this.histories()) {
+          if (
+            history.kind !== 'merge' ||
+            history.status !== 'verified' ||
+            history.survivor.id !== note.id ||
+            history.survivor.afterRevision !== note.revision
+          )
+            continue;
+          const updated: MergeHistory = {
+            ...history,
+            survivor: {
+              ...history.survivor,
+              after: this.encode(raw),
+              afterRevision: outcome.revision,
+            },
+            intended: this.encode(raw),
+          };
+          const { history: dir } = this.mergePaths();
+          this.ensureMergeDir(dir);
+          publish(
+            join(dir, sha(updated.id) + '.json'),
+            JSON.stringify(updated) + '\n',
+          );
+        }
+      }
+    }
+  }
+  async forget(id: string) {
+    if (!uuid.test(id)) refuse('invalid fact ID');
+    this.requireReadable();
+    this.clearToWrite(id);
+    let rows = this.ledger();
+    let active = this.scan().get(id);
+    let archived = active ? undefined : this.archivedScan().get(id);
+    let row = rows.find((item) => item.id === id);
+    if (!row) {
+      const fact = active ?? archived;
+      if (!fact) refuse('fact not found');
+      await this.forgetDerived(id, fact);
+      rows = this.ledger();
+      row = rows.find((item) => item.id === id);
+      if (!row) {
+        row = {
+          id,
+          category: fact.category,
+          name: fact.name,
+          revision: fact.revision,
+          fingerprint: fingerprint(fact.body),
+        };
+        this.invalidateIndex();
+        this.saveLedgerAudited([...rows, row], 'memory.forgotten', id);
+        await this.boundary?.('forget-ledger');
+      }
+    }
+    active = this.scan().get(id);
+    archived = active ? undefined : this.archivedScan().get(id);
     const archive = join(
       folder(join(this.ws.state, 'memory', 'forgotten'), true),
       `${id}.md`,
@@ -879,25 +2594,33 @@ export class MemoryStore {
     const saved = bytes(archive);
     if (saved && sha(saved) !== row.revision)
       refuse('unresolved forget: archive changed');
-    if (active) {
+    const current = active ?? archived;
+    if (current) {
       if (
-        active.path !== join(this.dir(row.category), row.name) ||
-        active.revision !== row.revision
+        current.category !== row.category ||
+        current.name !== row.name ||
+        current.revision !== row.revision ||
+        (active && current.path !== join(this.dir(row.category), row.name))
       )
         refuse('unresolved forget: active file changed');
-      if (!saved) publish(archive, active.raw, true);
-      if (sha(bytes(active.path) ?? '') !== row.revision)
+      if (!saved) publish(archive, current.raw, true);
+      if (sha(bytes(current.path) ?? '') !== row.revision)
         refuse('unresolved forget: active file changed');
-      unlinkSync(active.path);
+      unlinkSync(current.path);
     } else if (!saved) refuse('unresolved forget: fact missing');
     return { id, category: row.category, status: 'forgotten' };
   }
   async restore(id: string) {
     if (!uuid.test(id)) refuse('invalid fact ID');
+    const activeRecords = this.requireReadable();
     this.clearToWrite(id);
     const rows = this.ledger();
     const row = rows.find((item) => item.id === id);
     if (!row) refuse('forgotten fact not found');
+    if (row.withheldBy && rows.some((item) => item.id === row.withheldBy))
+      refuse(
+        'withheld note depends on a forgotten source; restore the source first',
+      );
     const remaining = rows.filter((item) => item.id !== id);
     if (remaining.some((item) => item.fingerprint === row.fingerprint))
       refuse('fact remains suppressed by another ledger row');
@@ -905,7 +2628,7 @@ export class MemoryStore {
     const archive = join(dir, `${id}.md`);
     const saved = bytes(archive);
     const target = join(this.dir(row.category), row.name);
-    const active = this.scan().get(id);
+    const active = activeRecords.get(id);
     const valid = (raw: Buffer) =>
       sha(raw) === row.revision &&
       record(raw).id === id &&
@@ -917,6 +2640,8 @@ export class MemoryStore {
         : !!bytes(target) || !saved
     )
       refuse('unresolved restore: active files conflict');
+    if (!active && activeRecords.size >= recordLimit)
+      refuse(recordLimitMessage(activeRecords.size), 'memory_limit');
     if (!active) publish(target, saved!, true);
     await this.boundary?.('restore-copy');
     const current = bytes(target);
@@ -931,9 +2656,77 @@ export class MemoryStore {
     return { id, category: row.category, status: 'restored' };
   }
 
+  // Move terminal records out of the live view while keeping files and versions.
+  archiveStale() {
+    allow(this.ws, 'admin');
+    const active = this.requireReadable();
+    if (this.pendingMerges().length)
+      refuse('unresolved memory merge requires recovery');
+    const stale = (fact: Fact) =>
+      fact.category === 'tasks'
+        ? ['done', 'cancelled'].includes(statusOf(fact, fact.category) ?? '')
+        : fact.category === 'goals'
+          ? ['achieved', 'abandoned'].includes(
+              statusOf(fact, fact.category) ?? '',
+            )
+          : fact.category === 'decisions' &&
+            statusOf(fact, fact.category) === 'superseded';
+    const rows = [...active.values()]
+      .filter(stale)
+      .sort((a, b) => a.id.localeCompare(b.id));
+    if (!rows.length) return { status: 'unchanged', archived: 0, records: [] };
+    const year = localDay(
+      this.now(),
+      this.ws.authorize().timezone ?? 'UTC',
+    ).slice(0, 4);
+    const archive = folder(join(this.memory(true), 'archive'), true);
+    const yearDir = folder(join(archive, year), true);
+    const moves: {
+      id: string;
+      category: Category;
+      name: string;
+      source: string;
+      target: string;
+    }[] = [];
+    for (const fact of rows) {
+      this.clearToWrite(fact.id);
+      const dir = folder(join(yearDir, fact.category), true);
+      const target = join(dir, fact.name);
+      if (stat(target))
+        refuse(
+          `archive target already exists: archive/${year}/${fact.category}/${fact.name}`,
+        );
+      moves.push({
+        id: fact.id,
+        category: fact.category,
+        name: fact.name,
+        source: fact.path,
+        target,
+      });
+    }
+    const records: {
+      id: string;
+      category: Category;
+      name: string;
+      path: string;
+    }[] = [];
+    for (const move of moves) {
+      renameSync(move.source, move.target);
+      records.push({
+        id: move.id,
+        category: move.category,
+        name: move.name,
+        path: relative(this.ws.root, move.target),
+      });
+    }
+    this.invalidateIndex();
+    return { status: 'archived', archived: records.length, records };
+  }
+
   // Irreversible. Only the owner identity, and only under an approval the CLI checks.
   purge(id: string, category: Category) {
     allow(this.ws, 'admin');
+    this.requireReadable();
     this.clearToWrite(id);
     const fact = this.fact(id);
     if (fact.category !== category) refuse('record is not in that category');
@@ -970,7 +2763,9 @@ function decodeLedger(raw?: Buffer): Tombstone[] {
         typeof row.revision !== 'string' ||
         !digest.test(row.revision) ||
         typeof row.fingerprint !== 'string' ||
-        !digest.test(row.fingerprint),
+        !digest.test(row.fingerprint) ||
+        (row.withheldBy !== undefined &&
+          (typeof row.withheldBy !== 'string' || !uuid.test(row.withheldBy))),
     ) ||
     new Set(rows.map((row) => row.id)).size !== rows.length
   ) {
@@ -999,28 +2794,39 @@ export function validateMemory(files: ReadonlyMap<string, Buffer>) {
       paths.set('ledger', path);
       continue;
     }
-    const [dir, name, version, extra] = path.split('/');
-    if (extra !== undefined || !name) refuse('unsupported memory record');
+    const parts = path.split('/');
+    if (parts.some((part) => !part)) refuse('unsupported memory record');
+    const [dir, name, third, fourth] = parts;
     const fact = record(raw);
     let key: string;
     if (
+      parts.length === 2 &&
       (categories as readonly string[]).includes(dir) &&
-      version === undefined &&
       safeName(name)
     ) {
       key = `fact:${fact.id}`;
       active.add(fact.id);
     } else if (
+      parts.length === 4 &&
+      dir === 'archive' &&
+      /^[0-9]{4}$/u.test(name) &&
+      (categories as readonly string[]).includes(third) &&
+      safeName(fourth)
+    ) {
+      key = `fact:${fact.id}`;
+      active.add(fact.id);
+    } else if (
+      parts.length === 3 &&
       dir === 'versions' &&
       name === fact.id &&
-      version &&
-      /^[0-9]{12}\.md$/.test(version) &&
-      Number(version.slice(0, -3))
+      third &&
+      /^[0-9]{12}\.md$/.test(third) &&
+      Number(third.slice(0, -3))
     ) {
-      key = `version:${fact.id}:${version.slice(0, -3)}`;
+      key = `version:${fact.id}:${third.slice(0, -3)}`;
     } else if (
+      parts.length === 2 &&
       dir === 'forgotten' &&
-      version === undefined &&
       name === `${fact.id}.md`
     ) {
       key = `forgotten:${fact.id}`;
@@ -1042,6 +2848,8 @@ export function validateMemory(files: ReadonlyMap<string, Buffer>) {
         sources.add(item.source);
       }
     }
+    for (const claim of claimsOf(fact))
+      for (const source of claim.sources) sources.add(source);
   }
   if (
     forgotten.size !== ledger.length ||

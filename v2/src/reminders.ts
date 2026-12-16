@@ -413,20 +413,53 @@ export class Reminders {
       return { record, path, meta, fields: readFields(meta) };
     });
   }
-  list(id?: string) {
+  list(id?: string, options?: { delivery: boolean; route?: string }) {
+    const lastDelivery = new Map<
+      string,
+      Pick<Receipt, 'status' | 'due' | 'skipped'>
+    >();
+    if (options?.delivery)
+      for (const { id, status, due, skipped } of new Receipts(this.ws).list())
+        lastDelivery.set(id, { status, due, skipped });
     const rows = this.items().map(
-      ({ record: { id, title, body, revision }, fields }) => ({
+      ({ record: { id, title, body, revision }, fields, meta }) => ({
         id,
         title,
         body,
         revision,
         ...(fields ?? { status: 'inert' }),
+        ...(fields &&
+        lastDelivery.has(id) &&
+        (options?.route === undefined || meta.delivery_route === options.route)
+          ? { last_delivery: lastDelivery.get(id) }
+          : {}),
       }),
     );
     if (!id) return rows;
     if (!uuid.test(id)) refuse('invalid reminder ID');
     return rows.find((row) => row.id === id) ?? refuse('reminder not found');
   }
+  deliveryNotices(route: string) {
+    const titles = new Map(
+      this.items()
+        .filter(({ meta, fields }) => fields && meta.delivery_route === route)
+        .map(({ record }) => [record.id, record.title]),
+    );
+    if (!titles.size) return [];
+    return new Receipts(this.ws)
+      .list()
+      .reverse()
+      .flatMap((receipt) => {
+        const title = titles.get(receipt.id);
+        if (
+          !title ||
+          (receipt.status !== 'failed' && receipt.status !== 'uncertain')
+        )
+          return [];
+        return [{ key: sha(receipt.key), title, status: receipt.status }];
+      });
+  }
+
   create(
     input: ScheduleInput & {
       title: string;
@@ -438,6 +471,8 @@ export class Reminders {
       delegated?: true;
       personId?: string;
       taskToClose?: string;
+      taskToComplete?: string;
+      ordinaryMessage?: boolean;
     },
   ) {
     const title = input.title.trim();
@@ -519,6 +554,24 @@ export class Reminders {
     const schedule = input.delegated
       ? { kind: 'at' as const, at: iso(now) }
       : scheduleOf(input, tz, now);
+    let taskOnDelivery: { id: string; state: string } | undefined;
+    if (input.taskToComplete !== undefined) {
+      if (
+        !input.destination ||
+        schedule.kind !== 'at' ||
+        input.actionModel ||
+        input.delegated
+      )
+        refuse(
+          'a delivery link requires a one-off message reminder with a destination',
+        );
+      taskOnDelivery = {
+        id: input.taskToComplete,
+        state: new MemoryStore(this.ws).taskSettlementState(
+          input.taskToComplete,
+        ),
+      };
+    }
     const action = scheduledAction(
       input.actionModel,
       input.destination,
@@ -535,6 +588,28 @@ export class Reminders {
       refuse('finish or cancel a scheduled action before adding another');
     const next_due_at = due(schedule, 0, tz);
     if (time(next_due_at) < now) refuse('reminder time is in the past');
+    if (input.ordinaryMessage && input.event_at === undefined) {
+      // A schedule can move independently of the message. Compare the clock
+      // itself, in UTC and workspace time, regardless of date words or language.
+      const instant = time(next_due_at);
+      const clocks = [instant, localClock(tz)(instant)].map((ms) =>
+        iso(ms).slice(11, 16),
+      );
+      for (const match of `${title}\n${input.body}`.matchAll(
+        /\b([01]?\d|2[0-3])(?::([0-5]\d))?(?:[ \t]*([ap])\.?m\.?)?\b/giu,
+      )) {
+        const [, hour, minute, period] = match;
+        if (!minute && !period) continue;
+        const h = period
+          ? (Number(hour) % 12) + (period.toLowerCase() === 'p' ? 12 : 0)
+          : Number(hour);
+        if (clocks.includes(`${String(h).padStart(2, '0')}:${minute ?? '00'}`))
+          refuse(
+            'Keep the delivery time only in the schedule. Retry with the activity alone in title and body. Preserve an event time via event_at and remind_before.',
+            'bad_argument',
+          );
+      }
+    }
     const fields: Fields = {
       schedule,
       tz,
@@ -558,13 +633,19 @@ export class Reminders {
           ...(input.operation ? { creation_operation: input.operation } : {}),
           ...(input.destination ? { delivery_route: input.destination } : {}),
           ...(input.taskToClose ? { task_to_close: input.taskToClose } : {}),
+          ...(taskOnDelivery ? { task_on_delivery: taskOnDelivery } : {}),
           ...fields,
         },
         input.body,
       ),
       true,
     );
-    return { ...fields, id, status: 'active' };
+    return {
+      ...fields,
+      id,
+      status: 'active',
+      ...(taskOnDelivery ? { task_to_complete: taskOnDelivery.id } : {}),
+    };
   }
   async change(id: string, action: 'pause' | 'resume' | 'cancel') {
     if (!uuid.test(id)) refuse('invalid reminder ID');
@@ -658,6 +739,8 @@ export class Reminders {
     const schedule = scheduleOf(input, tz, now);
     if (value.delegated && schedule.kind !== 'at')
       refuse('background delegation cannot recur');
+    if (item.meta.task_on_delivery !== undefined && schedule.kind !== 'at')
+      refuse('a task-linked reminder must remain a one-off reminder');
     scheduledAction(value.scheduled_action, item.meta.delivery_route, schedule);
     const next_due_at = due(schedule, 0, tz);
     if (time(next_due_at) < now) refuse('reminder time is in the past');
@@ -827,6 +910,7 @@ export async function tickReminders(
       authorize: () => void;
     },
   ) => Promise<'delivered' | 'failed' | 'uncertain'>,
+  authorizeDestination?: (route: string) => boolean,
 ) {
   const { ws, clock } = reminders;
   const debug = debugEnabled();
@@ -970,6 +1054,44 @@ export async function tickReminders(
           if (receipt) {
             result = receipt.status;
             if (same) {
+              const linked = item.meta.task_on_delivery;
+              const route = item.meta.delivery_route;
+              if (
+                receipt.status === 'delivered' &&
+                typeof route === 'string' &&
+                authorizeDestination?.(route) &&
+                value.schedule.kind === 'at' &&
+                linked !== undefined
+              ) {
+                if (
+                  !object(linked) ||
+                  typeof linked.id !== 'string' ||
+                  !uuid.test(linked.id) ||
+                  typeof linked.state !== 'string' ||
+                  !digest.test(linked.state)
+                )
+                  refuse('invalid reminder task binding');
+                let closed: string;
+                try {
+                  const changed = await new MemoryStore(ws).setStatus(
+                    linked.id,
+                    'done',
+                    linked.state,
+                  );
+                  closed = changed.status;
+                } catch (error) {
+                  if (
+                    !(error instanceof Refusal) ||
+                    error.message !== 'fact not found'
+                  )
+                    throw error;
+                  closed = 'missing';
+                }
+                audit.record('reminder.task_settlement', {
+                  ...row,
+                  status: closed,
+                });
+              }
               if (value.schedule.kind === 'at')
                 reminders.save(item, {
                   ...value,

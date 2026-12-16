@@ -79,7 +79,7 @@ test('chat creates only sourced profile entries, within the cap and independentl
   setProgress(2, 1);
   assert.match(guide().turn, /Ask at most one natural question/);
   setProgress(3, 1);
-  assert.doesNotMatch(guide().turn, /Get to know the person while helping/);
+  assert.match(guide().turn, /Ask at most one natural question/);
   onboarding.control('reset');
 
   let plan, results, sent, reply, system;
@@ -128,6 +128,18 @@ test('chat creates only sourced profile entries, within the cap and independentl
     }
   };
 
+  const activity =
+    'I’m putting together a classroom reading project this term.';
+  const records = store.list('facts');
+  await ask(activity, [
+    createField('Occupation', activity, 'classroom reading project'),
+  ]);
+  assert.deepEqual(await items(), []);
+  assert.deepEqual(store.list('facts'), records);
+  assert.deepEqual(await items('USER.md', new Onboarding(beta, clock)), []);
+  assert.match(system, /hc restore ID has no five-minute deadline/);
+  assert.match(system, /check both title and body/i);
+
   const fact = 'Chamo-me Leonor Vale e sou ceramista.';
   const nameEntry = createField('Name', fact, 'Leonor Vale');
   const occupationEntry = createField('Occupation', fact, 'ceramista');
@@ -137,7 +149,7 @@ test('chat creates only sourced profile entries, within the cap and independentl
   assert.deepEqual(await items(), personal);
   assert.doesNotMatch(readFileSync(userPath, 'utf8'), /Chamo-me/);
   assert.match(guide().fixed, /Name: Leonor Vale/);
-  assert.doesNotMatch(guide().turn, /Get to know the person while helping/);
+  assert.match(guide().turn, /Unfilled profile fields: Language, Goals/);
   assert.deepEqual(await items('USER.md', new Onboarding(beta, clock)), []);
   assert.deepEqual(
     promotions().map(({ target }) => target),
@@ -187,6 +199,10 @@ test('chat creates only sourced profile entries, within the cap and independentl
     create(retrieved),
   ]);
   assert.ok(read.includes(retrieved));
+  assert.equal(JSON.parse(read).titlePolicy, 'fixed');
+  assert.match(system, /Check Assistant profile.*before asking/i);
+  assert.match(system, /never guess a time zone conversion/i);
+  assert.match(system, /check reminder_list/i);
   assert.match(denied, /current user message as profile evidence/);
   for (const [prompt, evidence] of [
     [fact, undefined],
@@ -218,7 +234,10 @@ test('chat creates only sourced profile entries, within the cap and independentl
     /"status":"created"/,
   );
   assert.match(system, /use profile_manage with action create/);
-  assert.match(system, /Reply in the language the person uses/);
+  assert.match(
+    system,
+    /then the standing preference, then the language of the conversation/,
+  );
   assert.deepEqual(await items('IDENTITY.md'), [`- ${style}`]);
   assert.deepEqual((await items()).sort(), [...personal].sort());
   const name = 'Your name is Cove.';
@@ -250,7 +269,11 @@ test('chat creates only sourced profile entries, within the cap and independentl
   assert.match(system, /use profile_manage with action create/);
   assert.doesNotMatch(system, /Get to know the person while helping/);
   const extra = 'I teach astronomy.';
-  assert.match((await ask(extra, [create(extra)]))[0], /profile limit reached/);
+  const partial = (await ask(extra, [create(extra)]))[0];
+  assert.match(partial, /profile limit reached.*Source fact saved/);
+  assert.ok(
+    store.list('facts').some(({ id }) => store.show(id).body.trim() === extra),
+  );
   assert.equal((await items()).length, 6);
   assert.ok(!(await items()).includes(`- ${extra}`));
   assert.equal(promotions().length, 7);
@@ -304,4 +327,160 @@ test('chat creates only sourced profile entries, within the cap and independentl
       ),
     /approval not found/,
   );
+});
+
+test('two fresh workspaces meet independently and keep one relationship across surfaces', async (t) => {
+  t.mock.method(console, 'log', () => {});
+  async function fresh() {
+    const root = mkdtempSync(join(tmpdir(), 'hc-hatch-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    assert.equal(
+      await main(
+        ['--workspace', root, '--identity', 'alpha', 'init'],
+        undefined,
+        clock,
+      ),
+      0,
+    );
+    copyFileSync(
+      new URL('./fixture/models.json', import.meta.url),
+      join(root, 'models.json'),
+    );
+    return new MemoryStore(new Workspace(root, 'alpha'));
+  }
+  const a = await fresh(),
+    b = await fresh();
+  let pending, systems;
+  t.mock.method(globalThis, 'fetch', async (_, init) => {
+    const { messages, tools } = JSON.parse(init.body);
+    systems.push(
+      messages
+        .filter((m) => m.role === 'system')
+        .map((m) => m.content)
+        .join('\n'),
+    );
+    if (!pending) return sse('Done.');
+    if (!tools.some((t) => t.function.name === pending.tool))
+      return sse(
+        { tool: 'tool_search', args: { query: pending.tool, limit: 1 } },
+        'tool_calls',
+      );
+    const call = pending;
+    pending = undefined;
+    return sse(call, 'tool_calls');
+  });
+  let seq = 0;
+  async function ask(store, prompt, call, surface = 'cli') {
+    pending = call;
+    systems = [];
+    const creator = await openRuntime(store, model, clock);
+    const { ref } = await creator.newSession().finally(() => creator.close());
+    const runtime = await openRuntime(
+      store,
+      model,
+      clock,
+      undefined,
+      surface === 'cli'
+        ? undefined
+        : { surface, authorize() {}, destination: 'a'.repeat(64) },
+    );
+    try {
+      const turn = await runtime.turn(
+        { request: 'meeting-' + ++seq, prompt },
+        undefined,
+        Number(ref.split(':').at(-1)),
+        true,
+      );
+      assert.equal(turn.status, 'done');
+      await runtime.afterReply();
+      assert.equal(pending, undefined);
+      return systems[0];
+    } finally {
+      await runtime.close();
+    }
+  }
+  const first = await ask(a, 'Hello');
+  assert.match(first, /just hatched/i);
+  assert.match(first, /skip/i);
+  const name = "I'll call you Pebble.";
+  await ask(a, name, {
+    tool: 'assistant_name',
+    args: { name: 'Pebble', evidence: name },
+  });
+  const person = 'My name is Tiago.';
+  await ask(a, person, {
+    tool: 'profile_manage',
+    args: { action: 'create', field: 'Name', value: 'Tiago', evidence: person },
+  });
+  const style = 'Please use concise Portuguese replies from now on.';
+  await ask(a, style, {
+    tool: 'profile_manage',
+    args: { action: 'create', field: 'Assistant voice', evidence: style },
+  });
+  const voice = () =>
+    readFileSync(join(a.ws.identityRoot, 'IDENTITY.md'), 'utf8');
+  const before = voice();
+  const phone = await ask(
+    a,
+    'For this answer only, be formal.',
+    undefined,
+    'telegram',
+  );
+  assert.match(phone, /Pebble/);
+  assert.match(phone, /Tiago/);
+  assert.ok(phone.includes(style));
+  assert.doesNotMatch(phone, /just hatched/i);
+  assert.equal(voice(), before);
+  const back = await ask(a, 'Hello again');
+  assert.ok(back.includes(style));
+  assert.doesNotMatch(back, /just hatched|For this answer only/i);
+  const profile = await new Onboarding(a.ws, clock).profile({
+    target: 'IDENTITY.md',
+    action: 'inspect',
+  });
+  const correction = 'Use detailed Portuguese answers from now on.';
+  await ask(a, correction, {
+    tool: 'profile_manage',
+    args: {
+      action: 'correct',
+      target: 'IDENTITY.md',
+      revision: profile.revision,
+      id: profile.items[0].id,
+      request: correction,
+      bullet: correction,
+    },
+  });
+  const updated = await ask(a, 'What is my usual style?', undefined, 'nostr');
+  assert.ok(updated.includes(correction));
+  assert.ok(!updated.includes(style));
+  assert.match(updated, /Pebble/);
+  const other = await ask(
+    b,
+    'Skip naming. Remind me to check the oven in two minutes.',
+    {
+      tool: 'reminder_create',
+      args: {
+        kind: 'at',
+        at: new Date(clock() + 120000).toISOString(),
+        title: 'Check oven',
+        body: 'Check the oven.',
+      },
+    },
+  );
+  assert.match(other, /immediate task/i);
+  assert.doesNotMatch(
+    other,
+    /Pebble|Tiago|concise Portuguese|detailed Portuguese/,
+  );
+  const { Reminders } = await import('../dist/reminders.js');
+  assert.equal(new Reminders(b.ws, clock).list().length, 1);
+  assert.equal(new Reminders(a.ws, clock).list().length, 0);
+  assert.doesNotMatch(
+    await ask(b, 'Hello', undefined, 'nostr'),
+    /just hatched|Pebble|Tiago|concise Portuguese|detailed Portuguese/i,
+  );
+  rmSync(join(a.ws.state, 'onboarding', 'state.json'));
+  const returning = await ask(a, 'Hi again');
+  assert.match(returning, /Pebble/);
+  assert.doesNotMatch(returning, /just hatched/i);
 });

@@ -33,6 +33,18 @@ import {
 } from './workspace.js';
 import type { Channel, ChannelIO } from './channel.js';
 
+export const gatewayCommands = [
+  { command: 'start', description: 'Get started with HermitCrab' },
+  { command: 'help', description: 'Show available chat commands' },
+  { command: 'memory', description: 'Review saved facts and their sources' },
+  { command: 'review', description: 'Resolve pending memory suggestions' },
+  { command: 'forget', description: 'Choose a saved fact to forget by phrase' },
+  {
+    command: 'new',
+    description: 'Start a fresh conversation and keep your history',
+  },
+  { command: 'model', description: 'List or switch approved chat models' },
+];
 export type TelegramConfig = { botId: string; replyToMessage?: boolean };
 export type NostrConfig = { pubkey: string; relays: string[] };
 export type InboundFile = {
@@ -172,11 +184,27 @@ export async function telegram(
     status: () => unavailable || 'Telegram connected',
     async listen(io, stop) {
       let offset = io.cursor();
+      let registered = false;
       while (!stop.aborted) {
         if (!verified && !(await authenticate())) {
           io.warn(unavailable);
           await sleep(3000, undefined, { signal: stop }).catch(() => {});
           continue;
+        }
+        if (!registered) {
+          registered = true;
+          void call(
+            'setMyCommands',
+            { commands: gatewayCommands },
+            5_000,
+            stop,
+          ).then((ok) => {
+            if (ok !== true && !stop.aborted)
+              io.warn(
+                'Telegram command menu could not be updated. /help still lists the commands.',
+                'telegram_commands_failed',
+              );
+          });
         }
         const rows = await call(
           'getUpdates',
@@ -226,10 +254,32 @@ export async function telegram(
               sender === chat &&
               numericId(message)
             ) {
-              const text =
-                [msg.text, msg.caption].find(
-                  (value): value is string => typeof value === 'string',
-                ) ?? '';
+              const isCaption = typeof msg.text !== 'string';
+              const original = isCaption ? msg.caption : msg.text;
+              const entities = isCaption ? msg.caption_entities : msg.entities;
+              const quoted =
+                Object.hasOwn(msg, 'forward_origin') ||
+                Object.hasOwn(msg, 'forward_date') ||
+                Object.hasOwn(msg, 'external_reply') ||
+                Object.hasOwn(msg, 'quote') ||
+                (Array.isArray(entities) &&
+                  entities.some(
+                    (entity) =>
+                      object(entity) &&
+                      ['blockquote', 'expandable_blockquote'].includes(
+                        String(entity.type),
+                      ),
+                  ));
+              const quoteText =
+                object(msg.quote) && typeof msg.quote.text === 'string'
+                  ? msg.quote.text
+                  : undefined;
+              const text = [
+                typeof original === 'string' ? original : '',
+                quoteText && 'Quoted reply:\n' + quoteText,
+              ]
+                .filter(Boolean)
+                .join('\n\n');
               const attachment = [
                 'photo',
                 'voice',
@@ -267,6 +317,7 @@ export async function telegram(
                 chat,
                 message,
                 text,
+                ...(quoted ? { quoted: true } : {}),
                 ...(attachment.length ? { attachment: true } : {}),
                 ...(inboundFile(file) ? { file } : {}),
               });
@@ -472,7 +523,7 @@ export function nostrKeyPath(ws: Workspace) {
   try {
     return join(
       realpathSync(homedir()),
-      '.hermitcrab-v2-nostr',
+      '.hermitcrab-nostr',
       ws.binding.workspace + '.key',
     );
   } catch {
@@ -604,6 +655,24 @@ export function nostr(
   };
   const query = (filter: Parameters<AbstractSimplePool['querySync']>[1]) =>
     pool.querySync(relays, filter, { maxWait: 4000 });
+  const discover = async (chat: string) => {
+    const discovery = (
+      await query({ kinds: [10050], authors: [chat], limit: 1 }).catch(() => [])
+    )
+      .filter(
+        (event) =>
+          event.kind === 10050 && event.pubkey === chat && verifyEvent(event),
+      )
+      .sort(
+        (a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id),
+      )[0];
+    return discovery ? [...new Set(list(discovery.tags))] : [];
+  };
+  // There is one interactive gateway turn at a time. Share its discovery only
+  // with the matching reply, and expire it promptly if a reply is not sent.
+  let activity:
+    | { chat: string; message: string; preferred?: string[]; expiresAt: number }
+    | undefined;
   async function catchUp(
     io: ChannelIO,
     relay: string,
@@ -870,71 +939,83 @@ export function nostr(
       );
       if (fault) throw fault;
     },
-    async typing(chat, authorize, stop) {
+    async typing(chat, authorize, stop, message) {
       if (stop.aborted || !pubkey(chat) || !authorize()) return;
-      const discovery = (
-        await query({ kinds: [10050], authors: [chat], limit: 1 })
-      )
-        .filter(
-          (event) =>
-            event.kind === 10050 && event.pubkey === chat && verifyEvent(event),
-        )
-        .sort(
-          (a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id),
-        )[0];
-      const preferred = discovery ? [...new Set(list(discovery.tags))] : [];
-      while (!stop.aborted && authorize()) {
-        const now = secondsNow();
-        const rumor = createRumor(
-          {
-            kind: 14,
-            content: 'Working...',
-            created_at: now,
-            tags: [
-              ['p', chat],
-              ['expiration', String(now + 10)],
-            ],
-          },
-          key,
-        );
-        const seal = createSeal(rumor, key, chat);
-        const ephemeral = generateSecretKey();
-        let wrap: Event;
-        try {
-          // nostr-tools' createWrap only supports 1059. NIP-59 section 4
-          // uses the same NIP-44 envelope with the ephemeral kind 21059.
-          wrap = finalizeEvent(
+      const ticket = {
+        chat,
+        message: message ?? '',
+        preferred: undefined as string[] | undefined,
+        expiresAt: Number.POSITIVE_INFINITY,
+      };
+      if (message) activity = ticket;
+      const discovery = discover(chat).then(
+        (preferred) => (ticket.preferred = preferred),
+      );
+      let aborted!: () => void;
+      const stopped = new Promise<string[]>((resolve) => {
+        aborted = () => resolve([]);
+        stop.addEventListener('abort', aborted, { once: true });
+      });
+      try {
+        const preferred = await Promise.race([discovery, stopped]);
+        while (!stop.aborted && authorize()) {
+          const now = secondsNow();
+          const rumor = createRumor(
             {
-              kind: 21059,
-              content: encrypt(
-                JSON.stringify(seal),
-                getConversationKey(ephemeral, chat),
-              ),
-              created_at: now - Math.floor(Math.random() * 2 * day),
-              tags: [['p', chat]],
+              kind: 14,
+              content: 'Working...',
+              created_at: now,
+              tags: [
+                ['p', chat],
+                ['expiration', String(now + 10)],
+              ],
             },
-            ephemeral,
+            key,
           );
-        } finally {
-          ephemeral.fill(0);
+          const seal = createSeal(rumor, key, chat);
+          const ephemeral = generateSecretKey();
+          let wrap: Event;
+          try {
+            // nostr-tools' createWrap only supports 1059. NIP-59 section 4
+            // uses the same NIP-44 envelope with the ephemeral kind 21059.
+            wrap = finalizeEvent(
+              {
+                kind: 21059,
+                content: encrypt(
+                  JSON.stringify(seal),
+                  getConversationKey(ephemeral, chat),
+                ),
+                // Relays can reject old ephemeral wraps. Keep this live envelope fresh.
+                created_at: now - 1,
+                tags: [['p', chat]],
+              },
+              ephemeral,
+            );
+          } finally {
+            ephemeral.fill(0);
+          }
+          await publish(preferred.length ? preferred : relays, wrap, stop);
+          await sleep(4000, undefined, { signal: stop }).catch(() => {});
         }
-        await publish(preferred.length ? preferred : relays, wrap, stop);
-        await sleep(4000, undefined, { signal: stop }).catch(() => {});
+      } finally {
+        stop.removeEventListener('abort', aborted);
+        ticket.expiresAt = performance.now() + 1000;
       }
     },
     async send(chat, text, authorize, message, stop) {
       if (stop?.aborted || !pubkey(chat) || !authorize()) return 'failed';
-      const discovery = (
-        await query({ kinds: [10050], authors: [chat], limit: 1 })
-      )
-        .filter(
-          (event) =>
-            event.kind === 10050 && event.pubkey === chat && verifyEvent(event),
-        )
-        .sort(
-          (a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id),
-        )[0];
-      const preferred = discovery ? [...new Set(list(discovery.tags))] : [];
+      const shared =
+        activity?.chat === chat &&
+        activity.message === message &&
+        activity.expiresAt >= performance.now()
+          ? activity
+          : undefined;
+      if (shared) activity = undefined;
+      // The configured relays already contain every acceptable preferred relay.
+      // A reply can publish there immediately when discovery is still pending.
+      const preferred = shared
+        ? (shared.preferred ?? [])
+        : await discover(chat);
       if (stop?.aborted || !authorize()) return 'failed';
       const wrap = wrapEvent(
         key,

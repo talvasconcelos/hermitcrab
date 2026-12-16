@@ -46,7 +46,7 @@ const identity = (root, slug = 'alpha') => join(root, 'identities', slug);
 const memory = (root, ...parts) =>
   join(
     ['versions', 'forgotten', 'forgotten.md'].includes(parts[0])
-      ? join(root, 'system/hermitcrab-v2/alpha')
+      ? join(root, 'system/hermitcrab/alpha')
       : identity(root),
     'memory',
     ...parts,
@@ -332,7 +332,7 @@ test(
     assert.notEqual(destination, archive.workspace);
     assert.equal(ok(target, 'archive', 'import', bundle).status, 'imported');
     assert.equal(
-      existsSync(join(target, 'system', 'hermitcrab-v2', 'pi.sqlite')),
+      existsSync(join(target, 'system', 'hermitcrab', 'pi.sqlite')),
       false,
     );
     assert.deepEqual(manifest(target), before);
@@ -487,7 +487,7 @@ test(
       'imported',
     );
     ok(target, 'users', 'add', 'beta', '--json');
-    const historyPath = join(target, 'system/hermitcrab-v2/alpha/history.json');
+    const historyPath = join(target, 'system/hermitcrab/alpha/history.json');
     const before = readFileSync(historyPath);
     const beforeMemory = manifest(target);
     const conflict = join(temp(t), 'conflict.json');
@@ -677,7 +677,7 @@ test(
     const copy = join(temp(t), 'copy.json');
     assert.equal(ok(target, 'archive', 'export', copy).unresolvedReferences, 0);
     assert.equal(
-      existsSync(join(target, 'system/hermitcrab-v2/pi.sqlite')),
+      existsSync(join(target, 'system/hermitcrab/pi.sqlite')),
       false,
     );
   },
@@ -700,7 +700,7 @@ test(
     ok(target, 'init', '--empty');
     const seedPath = join(
       target,
-      'system/hermitcrab-v2/alpha/onboarding/state.json',
+      'system/hermitcrab/alpha/onboarding/state.json',
     );
     const seed = readFileSync(seedPath);
     const altered = join(paths, 'altered.json');
@@ -881,7 +881,7 @@ test(
     ok(target, 'init', '--empty');
     const seedPath = join(
       target,
-      'system/hermitcrab-v2/alpha/onboarding/state.json',
+      'system/hermitcrab/alpha/onboarding/state.json',
     );
     const seed = readFileSync(seedPath);
     const kill = await pause(t, target, 'archive-staged', [
@@ -1130,7 +1130,6 @@ test(
           'list_add',
           'web_search',
           'reminder_create',
-          'bash',
           'tool_search',
         ],
       );
@@ -1243,7 +1242,7 @@ test('import approval binds the reviewed bytes and leaves changed bundles unappl
   const token = ok(target, 'approve', 'import', bundle).id;
   const before = manifest(target);
   const history = readFileSync(
-    join(target, 'system/hermitcrab-v2/alpha/history.json'),
+    join(target, 'system/hermitcrab/alpha/history.json'),
   );
   writeFileSync(bundle, readFileSync(replacement));
   refused(
@@ -1252,7 +1251,7 @@ test('import approval binds the reviewed bytes and leaves changed bundles unappl
   );
   assert.deepEqual(manifest(target), before);
   assert.deepEqual(
-    readFileSync(join(target, 'system/hermitcrab-v2/alpha/history.json')),
+    readFileSync(join(target, 'system/hermitcrab/alpha/history.json')),
     history,
   );
   const approved = ok(target, 'approve', 'import', bundle).id;

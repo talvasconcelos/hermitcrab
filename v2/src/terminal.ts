@@ -28,7 +28,7 @@ import { refuse } from './workspace.js';
 const help = [
   'Commands: /new [MODEL], /model MODEL, /resume, /name NAME [| STYLE],',
   '/profile show [TARGET] | correct TARGET ID REVISION BULLET | reject|forget|restore TARGET ID REVISION,',
-  '/status, /exit. Enter sends. Alt+Enter, Ctrl+J or a trailing backslash before Enter adds a line.',
+  '/review to check pending memories, /cancel to stop a review, /status, /exit. Enter sends. Alt+Enter, Ctrl+J or a trailing backslash before Enter adds a line.',
 ].join(' ');
 const clean = (text: string) =>
   text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu, '');
@@ -44,25 +44,49 @@ export function reminderLine(event: Record<string, unknown>) {
   return `Reminder: ${String(event.title ?? '')}\n${String(event.body ?? '')}`;
 }
 
+export const pipedProgressDelayMs = 2_000;
+
+// Piped mode keeps stdout machine-readable: only the final reply goes to
+// stdout, while reminders and slow-turn progress go to stderr.
+export async function pipedTurn(
+  conn: LocalConnection,
+  text: string,
+  options: LocalOptions = {},
+  writeLine: (line: string) => void = (line) => console.log(line),
+  writeError: (line: string) => void = (line) => console.error(line),
+) {
+  conn.onReminder((event) => writeError(clean(reminderLine(event))));
+  const progress = setTimeout(
+    () => writeError('Working…'),
+    pipedProgressDelayMs,
+  );
+  try {
+    const reply = await conn
+      .turn(randomUUID(), text, options, (event) => {
+        if (event.type === 'guidance-warning')
+          writeError(clean(String(event.text ?? '')));
+      })
+      .catch((error) => {
+        refuse(
+          error instanceof Error
+            ? clean(error.message)
+            : 'local request failed',
+        );
+      });
+    writeLine(clean(String(reply.text ?? 'No reply.')));
+    return 0;
+  } finally {
+    clearTimeout(progress);
+  }
+}
+
 export async function pipedChat(
   conn: LocalConnection,
   options: LocalOptions = {},
 ) {
   const text = (await stdinText()).trim();
   if (!text) return 0;
-  conn.onReminder((event) => console.log(reminderLine(event)));
-  const reply = await conn
-    .turn(randomUUID(), text, options, (event) => {
-      if (event.type === 'guidance-warning')
-        console.error(clean(String(event.text ?? '')));
-    })
-    .catch((error) => {
-      refuse(
-        error instanceof Error ? clean(error.message) : 'local request failed',
-      );
-    });
-  console.log(clean(String(reply.text ?? 'No reply.')));
-  return 0;
+  return pipedTurn(conn, text, options);
 }
 
 export interface TerminalOptions extends LocalOptions {
@@ -297,7 +321,10 @@ export async function interactiveChat(
         : 'Sending · Esc to stop',
     );
     try {
-      if (text.startsWith('/')) {
+      if (
+        text.startsWith('/') &&
+        !/^\/(?:review|cancel)(?:\s|$)/iu.test(text)
+      ) {
         const [name, ...values] = text.slice(1).split(/\s+/u);
         if (name === 'exit' || name === 'quit') {
           finish();

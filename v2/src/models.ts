@@ -53,6 +53,17 @@ export function namedModel(ws: Workspace, name: string): ModelRef {
   return modelRef(config.models[name]);
 }
 
+export function sleepModel(
+  ws: Workspace,
+  effectiveModel: () => ModelRef,
+): ModelRef | undefined {
+  const setting = ws.authorize().background?.sleep;
+  if (!setting) return undefined;
+  return typeof setting === 'string'
+    ? namedModel(ws, setting)
+    : effectiveModel();
+}
+
 export function configuredModel(ws: Workspace): ModelRef {
   const selected = identityModel(ws).ref;
   if (!selected)

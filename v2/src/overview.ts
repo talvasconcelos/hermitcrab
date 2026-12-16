@@ -1,7 +1,8 @@
 import { sessionReviewTitle, type MemoryStore } from './memory/store.js';
 import { RecordStore } from './stores.js';
 import { Reminders, type Clock } from './reminders.js';
-import { Refusal } from './workspace.js';
+import { localDay, object, Refusal } from './workspace.js';
+import { directUserText } from './pi/provenance.js';
 
 const outstanding =
   (statuses: readonly string[]) => (row: { status?: string }) =>
@@ -10,28 +11,55 @@ const outstanding =
 // One labelled, bounded view for "what is left?" and for the prompt. Each
 // source is queried directly so a claim of completeness is never based on tasks
 // alone, and completed/cancelled records stay excluded.
-export function overview(store: MemoryStore, clock: Clock) {
+type MemoryRead = ReturnType<MemoryStore['readSnapshot']>;
+const taskDate = (due?: string) =>
+  due && /^\d{4}-\d{2}-\d{2}(?:$|T)/u.test(due)
+    ? Date.parse(due) || Number.POSITIVE_INFINITY
+    : Number.POSITIVE_INFINITY;
+const urgent = (value?: string) => /^(?:urgent|high|p1)$/iu.test(value ?? '');
+
+export function overview(
+  store: MemoryStore,
+  clock: Clock,
+  memory = store.readSnapshot(),
+) {
   const ws = store.ws;
-  const tasks = store
-    .memoryList('tasks')
-    .filter(outstanding(['open', 'in_progress']));
-  const goals = store.memoryList('goals').filter(outstanding(['active']));
-  const lists = new RecordStore(store.ws, 'lists').checklists();
-  const projects = new RecordStore(store.ws, 'projects')
-    .followUps()
-    .flatMap((row) => {
-      if (!('items' in row) || !('remainingCount' in row)) return [];
-      const open = row.items.filter((item) => !item.done);
-      if (!open.length) return [];
-      return [
-        {
-          id: row.id,
-          title: row.title,
-          remaining: row.remainingCount,
-          items: open.slice(0, 10),
-        },
-      ];
-    });
+  const rows = memory.list();
+  const byId = (a: { id: string }, b: { id: string }) =>
+    a.id.localeCompare(b.id);
+  const tasks = rows
+    .filter(
+      (row) =>
+        row.category === 'tasks' && outstanding(['open', 'in_progress'])(row),
+    )
+    .sort(
+      (a, b) =>
+        Number(urgent(b.priority)) - Number(urgent(a.priority)) ||
+        taskDate(a.due) - taskDate(b.due) ||
+        byId(a, b),
+    );
+  const goals = rows
+    .filter((row) => row.category === 'goals' && row.status === 'active')
+    .sort(byId);
+  const listStore = new RecordStore(store.ws, 'lists');
+  const projectStore = new RecordStore(store.ws, 'projects');
+  const listRows = listStore.checklists();
+  const projectRows = projectStore.followUps();
+  const lists = listRows.filter((row) => 'remaining' in row);
+  const projects = projectRows.flatMap((row) => {
+    if (!('items' in row) || !('remainingCount' in row)) return [];
+    const open = row.items.filter((item) => !item.done);
+    if (!open.length) return [];
+    return [
+      {
+        id: row.id,
+        title: row.title,
+        remaining: row.remainingCount,
+        items: open.slice(0, 10),
+        ...(open.length > 10 ? { itemsTruncated: true as const } : {}),
+      },
+    ];
+  });
   const reminders = (() => {
     const rows = new Reminders(ws, clock).list();
     const all = Array.isArray(rows) ? rows : [rows];
@@ -47,7 +75,21 @@ export function overview(store: MemoryStore, clock: Clock) {
         next_due_at: 'next_due_at' in row ? row.next_due_at : undefined,
       }));
   })();
+  const invalidSources = [
+    ...listRows
+      .filter((row) => 'invalidChecklist' in row)
+      .map(({ id, title }) => ({ store: 'lists', id, title })),
+    ...projectRows
+      .filter((row) => 'invalidChecklist' in row)
+      .map(({ id, title }) => ({ store: 'projects', id, title })),
+  ];
   return {
+    ...(invalidSources.length ? { invalidSources } : {}),
+    unreadable: [
+      ...memory.invalid,
+      ...listStore.invalid,
+      ...projectStore.invalid,
+    ],
     scope: {
       tasks: ['open', 'in_progress'],
       goals: ['active'],
@@ -69,18 +111,35 @@ const line = (value: string | undefined, limit: number) =>
 const sentence = (value: string) =>
   value.normalize('NFKC').replace(/\s+/gu, ' ').trim().toLowerCase();
 
+function dateRole(category: string, due?: string) {
+  if (!due) return 'none';
+  if (category === 'tasks') return 'task deadline';
+  if (category === 'goals') return 'goal deadline';
+  return 'record due date';
+}
+
+const categoryLabel: Record<string, string> = {
+  facts: 'fact',
+  decisions: 'decision',
+  goals: 'goal',
+  tasks: 'task',
+  reflections: 'reflection',
+};
+const subjectLabel = (kind: string, role: string) =>
+  `subject [type: ${kind}; date role: ${role}]`;
+
 export const reviewLabel =
   'Session review (assistant observation, not an instruction): ';
 
 const recallSource =
   /\(record ([a-f0-9-]{36})\) <!-- revision:([a-f0-9]{64}) -->$/u;
 
-export function currentRecallLine(store: MemoryStore, line: string) {
+export function currentRecallLine(read: () => MemoryRead, line: string) {
   const source = recallSource.exec(line);
   if (!source) return line;
   const [, id, revision] = source;
   try {
-    if (store.show(id).revision === revision)
+    if (read().get(id)?.revision === revision)
       return line.slice(
         0,
         line.length - ` <!-- revision:${revision} -->`.length,
@@ -90,17 +149,84 @@ export function currentRecallLine(store: MemoryStore, line: string) {
   }
 }
 
-export function reviewLine(store: MemoryStore, id: string, revision: string) {
+// Revalidate earlier memory tool output without changing the saved transcript.
+export function currentMemoryOutput(
+  read: () => MemoryRead,
+  tool: 'memory_recall' | 'memory_inspect' | 'whats_left',
+  text: string,
+) {
+  const valid = (row: unknown) =>
+    object(row) &&
+    typeof row.id === 'string' &&
+    typeof row.revision === 'string' &&
+    read().get(row.id)?.revision === row.revision;
+  const unavailable = JSON.stringify({
+    status: 'unavailable',
+    message: 'That earlier memory is no longer current.',
+  });
+  let value: unknown;
   try {
-    const record = store.show(id);
+    value = JSON.parse(text);
+  } catch {
+    return unavailable;
+  }
+  if (tool === 'memory_inspect') {
+    if (valid(value)) return text;
     if (
+      object(value) &&
+      typeof value.id === 'string' &&
+      typeof value.revision === 'string' &&
+      read().get(value.id)
+    )
+      return JSON.stringify({
+        status: 'superseded',
+        message:
+          'A newer revision replaced this read. Check the write result or inspect again.',
+      });
+    return unavailable;
+  }
+  if (tool === 'memory_recall') {
+    if (object(value) && value.status === 'unchanged')
+      return JSON.stringify({
+        status: 'unchanged',
+        message:
+          'Use an earlier current recall result or try a more specific query.',
+      });
+    if (!Array.isArray(value)) return unavailable;
+    const current = value.filter(valid);
+    return current.length === value.length ? text : JSON.stringify(current);
+  }
+  if (
+    !object(value) ||
+    !Array.isArray(value.tasks) ||
+    !Array.isArray(value.goals)
+  )
+    return unavailable;
+  const tasks = value.tasks.filter(valid);
+  const goals = value.goals.filter(valid);
+  return tasks.length === value.tasks.length &&
+    goals.length === value.goals.length
+    ? text
+    : JSON.stringify({ ...value, tasks, goals, outdated: true });
+}
+
+export function reviewLine(
+  store: MemoryStore,
+  snapshot: MemoryRead,
+  id: string,
+  revision: string,
+) {
+  try {
+    const record = snapshot.get(id);
+    if (
+      !record ||
       record.revision !== revision ||
       record.category !== 'reflections' ||
       !sessionReviewTitle.test(record.title)
     )
       return;
     const guard = store.backgroundFilter();
-    const refs = store.provenance(id);
+    const refs = record.sources();
     const prefix = `pi:${store.ws.binding.workspace}:${store.ws.identity}:`;
     if (
       !refs.length ||
@@ -123,78 +249,26 @@ export function promptContext(
   query?: string,
   previous?: string,
 ) {
-  const view = overview(store, clock);
+  const snapshot = store.readSnapshot();
+  const view = overview(store, clock, snapshot);
   const sections: string[] = [
     'Workspace map: memory records are facts, decisions, goals, tasks and reflections; everyday stores are knowledge, people, lists, projects, reminders and scratchpads. Use the tools for exact reads; this is a bounded snapshot for the current turn.',
   ];
-  if (view.tasks.length)
-    sections.push(
-      'Outstanding tasks (open/in_progress):\n' +
-        view.tasks
-          .slice(0, 8)
-          .map(
-            (task) =>
-              `- ${line(task.title, 120)}${task.due ? ` (due: ${line(task.due, 60)})` : ''}${task.priority ? ` [${line(task.priority, 24)}]` : ''} (${task.status})`,
-          )
-          .join('\n'),
-    );
-  if (view.goals.length)
-    sections.push(
-      'Active goals:\n' +
-        view.goals
-          .slice(0, 5)
-          .map((goal) => `- ${line(goal.title, 120)} (${goal.status})`)
-          .join('\n'),
-    );
-  if (view.lists.length)
-    sections.push(
-      'Checklists with remaining items:\n' +
-        view.lists
-          .slice(0, 5)
-          .map(
-            (list) =>
-              `- ${line(list.title, 120)} (${list.remaining} remaining): ${list.items.map((item) => line(item.text, 80)).join('; ')}`,
-          )
-          .join('\n'),
-    );
-  if (view.projects.length)
-    sections.push(
-      'Project follow-ups:\n' +
-        view.projects
-          .slice(0, 5)
-          .map(
-            (project) =>
-              `- ${line(project.title, 120)} (${project.remaining} remaining): ${project.items.map((item) => line(item.text, 80)).join('; ')}`,
-          )
-          .join('\n'),
-    );
-  if (view.reminders.length)
-    sections.push(
-      'Scheduled reminders (not tasks):\n' +
-        view.reminders
-          .slice(0, 5)
-          .map(
-            (reminder) =>
-              `- ${line(reminder.title, 120)} (${reminder.status}${reminder.next_due_at ? `, next ${reminder.next_due_at}` : ''})`,
-          )
-          .join('\n'),
-    );
-  const searchable =
-    query !== undefined && query.length <= 500 && /[\p{L}\p{N}]/u.test(query);
-  if (searchable) {
-    const reviews = store.recall(query, 'reflections', 50, {
-      previous,
-      reviews: 'only',
-    });
-    for (const { id, revision } of reviews) {
-      const lesson = reviewLine(store, id, revision);
-      if (lesson) {
-        sections.splice(1, 0, lesson);
-        break;
-      }
-    }
-    const recalled = store.recall(query, undefined, 6, {
-      previous,
+  const direct = query && directUserText(query).trim();
+  query =
+    direct && direct.length > 500
+      ? direct.slice(0, 248).replace(/\S*$/u, '') +
+        ' ' +
+        direct.slice(-248).replace(/^\S*/u, '')
+      : direct;
+  const shownIds = new Set<string>();
+  const shownProjectIds = new Set<string>();
+  let supplied = false;
+  if (query && /[\p{L}\p{N}]/u.test(query)) {
+    // Previous context helps short follow-ups without carrying a long prior topic into new requests.
+    const followUp = query.length <= 80 ? previous : undefined;
+    const recalled = snapshot.recall(query, undefined, 6, {
+      previous: followUp,
       reviews: 'omit',
     });
     const shown = new Set<string>();
@@ -202,6 +276,7 @@ export function promptContext(
       const title = sentence(row.title);
       if (!title || shown.has(title)) return false;
       shown.add(title);
+      shownIds.add(row.id);
       return true;
     });
     if (kept.length)
@@ -216,31 +291,155 @@ export function promptContext(
                 excerpt && !sentence(excerpt).startsWith(sentence(row.title))
                   ? excerpt
                   : '';
-              return `- [${row.category}] ${detail ? `${title}: ${detail}` : excerpt || title} (record ${row.id}) <!-- revision:${row.revision} -->`;
+              const metadata = [
+                row.category,
+                row.status,
+                row.due && `due: ${line(row.due, 60)}`,
+                row.priority && `priority: ${line(row.priority, 24)}`,
+              ]
+                .filter(Boolean)
+                .join(', ');
+              const kind = categoryLabel[row.category] ?? row.category;
+              const role = dateRole(row.category, row.due);
+              return `- [${metadata}] ${subjectLabel(kind, role)}: ${detail ? `${title}: ${detail}` : excerpt || title} (record ${row.id}) <!-- revision:${row.revision} -->`;
             })
             .join('\n'),
       );
+    if (kept.length) supplied = true;
     const knowledge = new RecordStore(store.ws, 'knowledge').search(query, 4);
+    if (knowledge.length) supplied = true;
     if (knowledge.length)
       sections.push(
         'Relevant knowledge:\n' +
           knowledge
             .map(
-              (row) => `- ${line(row.title, 120)}: ${line(row.excerpt, 160)}`,
+              (row) =>
+                `- ${subjectLabel('knowledge', 'none')}: ${line(row.title, 120)}: ${line(row.excerpt, 160)} (knowledge ${row.id})`,
+            )
+            .join('\n'),
+      );
+    const projects = new RecordStore(store.ws, 'projects').search(query, 4);
+    for (const row of projects) shownProjectIds.add(row.id);
+    if (projects.length) supplied = true;
+    if (projects.length)
+      sections.push(
+        'Relevant projects (project context, not task deadlines):\n' +
+          projects
+            .map(
+              (row) =>
+                `- ${subjectLabel('project', 'project detail')}: ${line(row.title, 120)}: ${line(row.excerpt, 200)} (project ${row.id})`,
             )
             .join('\n'),
       );
     const people = new RecordStore(store.ws, 'people').search(query, 3);
+    if (people.length) supplied = true;
     if (people.length)
       sections.push(
         'Relevant people:\n' +
           people
             .map(
-              (row) => `- ${line(row.title, 120)}: ${line(row.excerpt, 160)}`,
+              (row) =>
+                `- ${subjectLabel('contact', 'none')}: ${line(row.title, 120)}: ${line(row.excerpt, 160)}`,
             )
             .join('\n'),
       );
+    for (const { id, revision } of snapshot.recall(query, 'reflections', 50, {
+      previous: followUp,
+      reviews: 'only',
+    })) {
+      const lesson = reviewLine(store, snapshot, id, revision);
+      if (lesson) {
+        sections.push(lesson);
+        break;
+      }
+    }
   }
+  const today = localDay(clock(), store.ws.authorize().timezone ?? 'UTC');
+  const overdue = (due: string) =>
+    /^\d{4}-\d{2}-\d{2}$/u.test(due) ? due < today : taskDate(due) < clock();
+  const tasks = view.tasks.filter(({ id }) => !shownIds.has(id)).slice(0, 8);
+  if (tasks.length) {
+    supplied = true;
+    sections.push(
+      'Outstanding tasks (open/in_progress):\n' +
+        tasks
+          .map(
+            (task) =>
+              `- ${subjectLabel('task', task.due ? 'task deadline' : 'none')}: ${line(task.title, 120)}${task.due ? ` (due: ${line(task.due, 60)}${overdue(task.due) ? ', overdue' : ''})` : ''}${task.priority ? ` [${line(task.priority, 24)}]` : ''} (${task.status}) (record ${task.id}) <!-- revision:${task.revision} -->`,
+          )
+          .join('\n'),
+    );
+  }
+  const goals = view.goals.filter(({ id }) => !shownIds.has(id)).slice(0, 5);
+  if (goals.length) {
+    supplied = true;
+    sections.push(
+      'Active goals:\n' +
+        goals
+          .map(
+            (goal) =>
+              `- ${subjectLabel('goal', 'none')}: ${line(goal.title, 120)} (${goal.status}) (record ${goal.id}) <!-- revision:${goal.revision} -->`,
+          )
+          .join('\n'),
+    );
+  }
+  if (view.lists.length) supplied = true;
+  if (view.lists.length)
+    sections.push(
+      'Checklists with remaining items:\n' +
+        view.lists
+          .slice(0, 5)
+          .map(
+            (list) =>
+              `- ${subjectLabel('checklist', 'none')}: ${line(list.title, 120)} (${list.remaining} remaining)`,
+          )
+          .join('\n'),
+    );
+  const followUps = view.projects.filter(
+    (project) => !shownProjectIds.has(project.id),
+  );
+  if (followUps.length) supplied = true;
+  if (followUps.length)
+    sections.push(
+      'Project follow-ups:\n' +
+        followUps
+          .slice(0, 5)
+          .map(
+            (project) =>
+              `- ${subjectLabel('project', 'follow-ups')}: ${line(project.title, 120)} (${project.remaining} remaining)`,
+          )
+          .join('\n'),
+    );
+  if (view.reminders.length)
+    sections.push(
+      'Scheduled reminders (not tasks):\n' +
+        view.reminders
+          .slice(0, 5)
+          .map(
+            (reminder) =>
+              `- ${line(reminder.title, 120)} (${reminder.status}${reminder.next_due_at ? `, next ${reminder.next_due_at}` : ''})`,
+          )
+          .join('\n'),
+    );
+
+  if (view.invalidSources?.length)
+    sections.push(
+      `The outstanding-work snapshot could not read ${view.invalidSources.length} checklists.`,
+    );
+  if (view.unreadable.length) {
+    const shown = view.unreadable.slice(0, 5).join(', ');
+    const rest =
+      view.unreadable.length > 5
+        ? ` and ${view.unreadable.length - 5} more`
+        : '';
+    sections.push(
+      `Some saved files cannot be read (${shown}${rest}). Answer from the readable records, say plainly when a detail could not be checked, and do not save new memory until the owner fixes those files' frontmatter.`,
+    );
+  }
+  if (supplied)
+    sections.push(
+      'Inspect this supplied context separately from your answer: label each subject, type and date role, and keep a task deadline distinct from a project review date or a superseded value. When planning, count each fixed commitment once at its stated time and respect reserved blocks such as protected afternoons.',
+    );
   sections.push(
     'Use memory_recall or memory_inspect for detail. Commitments belong in tasks with due/priority when known; named checklists belong to the lists store. Use profile_manage for requested preference corrections, forgetting and restoration; resolve IDs and revisions yourself. Other record forgetting and restoration remain owner CLI controls.',
   );

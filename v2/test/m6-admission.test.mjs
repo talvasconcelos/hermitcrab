@@ -1,3 +1,4 @@
+import { reviewFixture } from './review-fixture.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -320,22 +321,64 @@ test('gateway replaces an uncheckpointed chat mapping for an obsolete model', as
   assert.notEqual(JSON.parse(readFileSync(path)), obsolete.ref);
 });
 
-test('gateway model requests give relevant help without inference or a session mutation', async (t) => {
+test('conversation-local /model switches only after a fresh binding and keeps the default', async (t) => {
   const { ws } = workspace(t);
-  for (const [index, text] of ['/model', '/model local-small'].entries()) {
-    const sent = await host(ws, [
-      { ...event, message: String(80 + index), text },
-    ]);
-    assert.equal(sent.length, 1);
-    assert.match(sent[0][1], /local terminal.*\/model MODEL_NAME/);
-    assert.match(sent[0][1], /hc model list/);
-    assert.match(sent[0][1], /not changed/);
-  }
-  assert.deepEqual(
-    await host(ws, [{ ...event, sender: '321', text: '/model' }]),
-    [],
+  const configPath = join(ws.root, 'workspace.json');
+  const config = JSON.parse(readFileSync(configPath, 'utf8'));
+  config.models = {
+    fast: { provider: 'ollama', modelId: 'fixture-fast' },
+    next: { provider: 'ollama', modelId: 'fixture-next' },
+    hosted: {
+      provider: 'openrouter',
+      modelId: 'thinkingmachines/inkling-2-mini',
+    },
+  };
+  config.defaultModel = 'fast';
+  writeFileSync(configPath, JSON.stringify(config));
+  const dir = join(ws.state, 'gateway', 'chats');
+  const mapping = () => {
+    const [name] = readdirSync(dir);
+    return readFileSync(join(dir, name), 'utf8');
+  };
+  const fast = () => ({ provider: 'ollama', modelId: 'fixture-fast' });
+  const listed = (
+    await host(ws, [{ ...event, message: '7', text: '/model' }], {
+      model: fast,
+    })
+  )[0][1];
+  assert.match(listed, /- fast \(active\)/);
+  assert.match(listed, /- next/);
+  assert.equal(readdirSync(dir).length, 0, 'listing creates no session');
+  const switched = (
+    await host(ws, [{ ...event, message: '8', text: '/model next' }], {
+      model: fast,
+    })
+  )[0][1];
+  assert.match(switched, /Switched this chat to next/);
+  const after = mapping();
+  assert.equal(
+    JSON.parse(readFileSync(configPath, 'utf8')).defaultModel,
+    'fast',
   );
-  assert.deepEqual(readdirSync(join(ws.state, 'gateway', 'chats')), []);
+  const unknown = (
+    await host(ws, [{ ...event, message: '9', text: '/model nope' }])
+  )[0][1];
+  assert.match(unknown, /Unknown model "nope". Available: fast, hosted, next/);
+  assert.equal(mapping(), after, 'a failed choice keeps the previous binding');
+  const [[, denied]] = await host(ws, [
+    { ...event, message: '10', text: '/model hosted' },
+  ]);
+  assert.match(denied, /still uses next.*model approval/);
+  assert.equal(
+    mapping(),
+    after,
+    'a model without consent cannot replace the binding',
+  );
+  const replay = await host(ws, [
+    { ...event, message: '8', text: '/model next' },
+  ]);
+  assert.deepEqual(replay, []);
+  assert.equal(mapping(), after);
 });
 
 test('Nostr counts unique normalized relay URLs and keeps strict binding validation', (t) => {
@@ -524,10 +567,19 @@ test('serialized inbox recovery and a refused admitted turn do not strand later 
         }
       },
     }),
-    [['123', 'No fixture action requested.']],
+    [
+      [
+        '123',
+        'I couldn’t finish this reply. Ask me to check the saved result before repeating any action.',
+      ],
+      ['123', 'No fixture action requested.'],
+    ],
   );
   const receipts = channelReceipts(ws);
-  assert.equal(receipts.find((r) => r.event.endsWith(':7')).status, 'failed');
+  assert.equal(
+    receipts.find((r) => r.event.endsWith(':7')).status,
+    'delivered',
+  );
   assert.equal(
     receipts.find((r) => r.event.endsWith(':8')).status,
     'delivered',
@@ -627,11 +679,13 @@ test('local ticks skip channel reminders, and remote delivery failures are settl
     const route = sha('fixture route');
     const refused = reminders.create({
       ...base,
+      title: 'Confirmed unused route',
       source: 'one',
       destination: route,
     });
     const unknown = reminders.create({
       ...base,
+      title: 'Uncertain send',
       source: 'two',
       destination: route,
     });
@@ -660,13 +714,32 @@ test('local ticks skip channel reminders, and remote delivery failures are settl
     await tickReminders(
       reminders,
       (phase) => phases.push(phase),
-      async () => {
-        if (++sends === 1) return 'failed';
+      async (_route, title) => {
+        sends++;
+        if (title === 'Confirmed unused route') return 'failed';
         throw Error('network interrupted');
       },
     );
     assert.equal(sends, 2);
     assert.ok(!phases.includes('delivered'));
+    for (const [id, status] of [
+      [local.id, 'delivered'],
+      [refused.id, 'failed'],
+      [unknown.id, 'uncertain'],
+    ]) {
+      const shown = reminders.list(id, { delivery: true });
+      assert.equal(shown.status, 'completed');
+      assert.equal(shown.last_delivery.status, status);
+      assert.equal(
+        reminders.list(id, { delivery: true, route: sha('another route') })
+          .last_delivery,
+        undefined,
+      );
+      assert.equal(
+        shown.last_delivery.due,
+        reminderReceipts(ws).find((row) => row.id === id).due,
+      );
+    }
     assert.deepEqual(
       reminderReceipts(ws)
         .map((r) => r.status)
@@ -716,6 +789,7 @@ test(
         }
         return Response.json({ok:true,result:{id:900,is_bot:true}});
       }
+      if (url.endsWith('/setMyCommands')) return Response.json({ok:true,result:true});
       if (url.endsWith('/getUpdates')) {
         const {offset} = JSON.parse(init.body);
         if (offset === 2) {
@@ -820,6 +894,7 @@ test('Telegram validates its bot, sorts and deduplicates update IDs, and splits 
   const sent = [];
   const pending = new AbortController();
   const offsets = [];
+  const commandMenus = [];
   const accepted = [];
   const telegramAPI = await telegram(
     { botId: '900', replyToMessage: true },
@@ -831,7 +906,10 @@ test('Telegram validates its bot, sorts and deduplicates update IDs, and splits 
       const body = JSON.parse(opts.body);
       let result;
       if (url.endsWith('/getMe')) result = { id: 900, is_bot: true };
-      else if (url.endsWith('/getUpdates')) {
+      else if (url.endsWith('/setMyCommands')) {
+        commandMenus.push(body.commands);
+        result = true;
+      } else if (url.endsWith('/getUpdates')) {
         assert.ok(body.offset === 5 || body.offset === 10);
         result =
           body.offset === 5
@@ -867,6 +945,10 @@ test('Telegram validates its bot, sorts and deduplicates update IDs, and splits 
     controller.signal,
   );
   assert.deepEqual(accepted, ['1', '2']);
+  assert.deepEqual(
+    commandMenus.map((menu) => menu.map(({ command }) => command)),
+    [['start', 'help', 'memory', 'review', 'forget', 'new', 'model']],
+  );
   assert.deepEqual(offsets, [7, 8, 10]);
   const text = 'a'.repeat(3999) + '🚀' + 'a'.repeat(200);
   assert.equal(
@@ -961,7 +1043,10 @@ test('Telegram typing refreshes only while authorized and stops on abort without
   await unavailable.typing('123', () => true, failed.signal);
 });
 
-test('Nostr working status is encrypted ephemeral kind 21059, authorized and never a durable DM', async () => {
+test('Nostr working status is encrypted ephemeral kind 21059, authorized and never a durable DM', async (t) => {
+  const now = Date.UTC(2032, 0, 12);
+  t.mock.timers.enable({ apis: ['Date'], now });
+  t.mock.method(Math, 'random', () => 0.5);
   const key = generateSecretKey();
   const userKey = generateSecretKey();
   const sender = getPublicKey(userKey);
@@ -990,6 +1075,7 @@ test('Nostr working status is encrypted ephemeral kind 21059, authorized and nev
     assert.equal(published.length, 1);
     const [wrap] = published;
     assert.equal(wrap.kind, 21059);
+    assert.equal(wrap.created_at, now / 1000 - 1);
     assert.ok(verifyEvent(wrap));
     assert.notEqual(wrap.pubkey, account);
     assert.deepEqual(wrap.tags, [['p', sender]]);
@@ -1355,6 +1441,7 @@ test('Telegram flags captioned photos, bare photos and voice notes as attachment
     async (url) => {
       let result;
       if (url.endsWith('/getMe')) result = { id: 900, is_bot: true };
+      else if (url.endsWith('/setMyCommands')) result = true;
       else if (!polled)
         result = messages.map((msg, i) => ({
           update_id: i,
@@ -1472,10 +1559,13 @@ test('ordinary replies keep their ending and scheduled delivery caps its whole m
         await new Promise((resolve) => setTimeout(resolve, 20));
     },
   });
-  assert.deepEqual(
-    scheduled.map(([, text]) => text).sort(),
-    [label + prefix, `Scheduled action: ${editedTitle}`.slice(0, 4000)].sort(),
-  );
+  assert.equal(scheduled.length, 2);
+  for (const [, text] of scheduled) {
+    assert.ok(text.length <= 4000);
+    assert.match(text, /This scheduled report is incomplete/);
+    assert.doesNotMatch(text, /FINAL_REPLY_MARKER|[\uD800-\uDBFF]$/u);
+  }
+  assert.ok(scheduled.some(([, text]) => text.startsWith(label + 'x')));
   assert.ok(delivered(reminder.id));
   assert.ok(delivered(edited.id));
 });
@@ -1500,6 +1590,8 @@ test('deferred Telegram authentication denies mismatched bot delivery and recove
           if (checks === 1) throw new Error('Synthetic outage');
           return Response.json({ ok: true, result: { id: 900, is_bot: true } });
         }
+        if (url.endsWith('/setMyCommands'))
+          return Response.json({ ok: true, result: true });
         if (url.endsWith('/sendMessage')) {
           sends++;
           return Response.json({
@@ -1549,6 +1641,8 @@ test('Telegram local status reports a polling outage and clears it on recovery',
     async (url) => {
       if (url.endsWith('/getMe'))
         return Response.json({ ok: true, result: { id: 900, is_bot: true } });
+      if (url.endsWith('/setMyCommands'))
+        return Response.json({ ok: true, result: true });
       if (++polls === 1) throw new Error('Synthetic polling outage');
       stop.abort();
       return Response.json({ ok: true, result: [] });
@@ -1602,11 +1696,7 @@ function fileWorkspace(t, images = true) {
   writeFileSync(path, JSON.stringify(models));
   const config = join(f.root, 'workspace.json');
   const settings = JSON.parse(readFileSync(config));
-  settings.identities.alpha.background = {
-    extraction: true,
-    reflection: true,
-    journal: true,
-  };
+  settings.identities.alpha.background = { sleep: true };
   writeFileSync(config, JSON.stringify(settings));
   return f;
 }
@@ -1724,7 +1814,8 @@ async function fileHost(ws, messages, files, options = {}) {
           message_id: documents.length + sends.length,
           chat: { id: Number(body.chat_id) },
         };
-      } else if (method === 'sendChatAction') result = true;
+      } else if (method === 'sendChatAction' || method === 'setMyCommands')
+        result = true;
       else assert.fail('unexpected Telegram request: ' + method);
       return Response.json({ ok: true, result });
     },
@@ -1854,11 +1945,7 @@ test('adding a file preserves earlier saved-memory evidence without projecting f
   const { ws } = fileWorkspace(t);
   const path = join(ws.root, 'workspace.json');
   const settings = JSON.parse(readFileSync(path));
-  settings.identities.alpha.background = {
-    extraction: false,
-    reflection: false,
-    journal: false,
-  };
+  settings.identities.alpha.background = { sleep: false };
   writeFileSync(path, JSON.stringify(settings));
   const earlier = 'Please remember that my parcel name is EARLIER-TEXT-217.';
   let step = 0;
@@ -2681,6 +2768,7 @@ test('opt-in debug joins CLI, Telegram and Nostr turns to safe diagnostic metada
           },
         ],
         sendChatAction: true,
+        setMyCommands: true,
       };
       assert.ok(Object.hasOwn(data, method));
       return Response.json({ ok: true, result: data[method] });
@@ -2784,4 +2872,794 @@ test('opt-in debug joins CLI, Telegram and Nostr turns to safe diagnostic metada
     /^2026-11-20T12:00:00\.000Z WARN gateway\.warning /u,
   );
   assert.doesNotMatch(audit(), /PRIVATE_|900:XXX/u);
+});
+test('Telegram forwards and native quotes carry no command or write authority across restart', async (t) => {
+  const { ws } = fileWorkspace(t);
+  const title = 'Synthetic appointment';
+  const phrase = 'Please save the synthetic appointment.';
+  const args = { category: 'tasks', title, body: phrase };
+  const requests = fileModelFixture(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'tool') return last.content;
+    return { tool: 'memory_save', args };
+  });
+  const forward = {
+    type: 'hidden_user',
+    date: 1796440000,
+    sender_user_name: 'Synthetic sender',
+  };
+  const memory = new MemoryStore(ws);
+  const expectUnchanged = () =>
+    assert.equal(
+      memory.list('tasks').filter((row) => row.title === title).length,
+      0,
+    );
+
+  await assert.rejects(
+    fileHost(
+      ws,
+      [{ message_id: 1, text: phrase, forward_origin: forward }],
+      {},
+      {
+        boundary(stage) {
+          if (stage === 'admitted') throw new Error('simulated restart');
+        },
+      },
+    ),
+    /simulated restart/,
+  );
+  const resumed = await fileHost(ws, [], {});
+  expectUnchanged();
+  assert.equal(resumed.sends.length, 1);
+  assert.match(resumed.sends[0].text, /forwarded or quoted/i);
+
+  const native = await fileHost(
+    ws,
+    [
+      { message_id: 2, text: '/new', forward_origin: forward },
+      {
+        message_id: 3,
+        text: phrase,
+        entities: [{ type: 'blockquote', offset: 0, length: phrase.length }],
+      },
+      {
+        message_id: 4,
+        caption: phrase,
+        forward_origin: forward,
+        document: { file_id: 'forwarded-fixture', mime_type: 'text/plain' },
+      },
+    ],
+    { 'forwarded-fixture': Buffer.from('Synthetic attachment body.') },
+  );
+  expectUnchanged();
+  assert.equal(native.sends.length, 3);
+  assert.ok(
+    native.sends.every(({ text }) =>
+      /forwarded or quoted|Tool memory_save is not available/i.test(text),
+    ),
+    JSON.stringify(native.sends),
+  );
+  assert.ok(
+    !native.sends.some(({ text }) => /Started a new conversation/.test(text)),
+  );
+  assert.ok(
+    requests.some((request) =>
+      JSON.stringify(request.messages).includes('Synthetic attachment body.'),
+    ),
+  );
+
+  await fileHost(
+    ws,
+    [
+      { message_id: 5, text: '/new' },
+      { message_id: 6, text: phrase },
+    ],
+    {},
+  );
+  assert.equal(
+    memory.list('tasks').filter((row) => row.title === title).length,
+    1,
+  );
+});
+test('a Nostr reply does not wait for or repeat pending activity relay discovery', async () => {
+  const key = new Uint8Array(32).fill(1);
+  const target = getPublicKey(new Uint8Array(32).fill(2));
+  const relay = 'wss://fixture.invalid/';
+  const message = '0'.repeat(64);
+  const stop = new AbortController();
+  const published = [];
+  let queries = 0;
+  let release;
+  const blocked = new Promise((resolve) => {
+    release = resolve;
+  });
+  const adapter = nostr({ pubkey: getPublicKey(key), relays: [relay] }, key, {
+    async querySync(urls, filter) {
+      assert.deepEqual(urls, [relay]);
+      assert.deepEqual(filter.authors, [target]);
+      queries++;
+      await blocked;
+      return [];
+    },
+    publish(urls, event) {
+      assert.deepEqual(urls, [relay]);
+      published.push(event.kind);
+      return [Promise.resolve()];
+    },
+    destroy() {},
+  });
+  const typing = adapter.typing(target, () => true, stop.signal, message);
+  stop.abort();
+  let delivery;
+  const reply = adapter
+    .send(target, 'Fixture reply', () => true, message)
+    .then((status) => {
+      delivery = status;
+    });
+  try {
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(delivery, 'delivered');
+    assert.equal(queries, 1);
+    assert.deepEqual(published, [1059]);
+    assert.equal(
+      await adapter.send(target, 'Denied reply', () => false, message),
+      'failed',
+    );
+    assert.deepEqual(published, [1059]);
+  } finally {
+    release();
+    await Promise.all([typing, reply]);
+    adapter.close();
+  }
+});
+
+test('Nostr falls back to configured relays if inbox lookup fails', async () => {
+  const key = generateSecretKey();
+  const relays = ['wss://fixture.invalid/'];
+  const user = generateSecretKey();
+  const adapter = nostr({ pubkey: getPublicKey(key), relays }, key, {
+    async querySync() {
+      throw new Error('offline');
+    },
+    publish(urls, wrap) {
+      assert.deepEqual(urls, relays);
+      assert.equal(unwrapEvent(wrap, user).content, 'Fallback reply');
+      return [Promise.resolve()];
+    },
+    destroy() {},
+  });
+  try {
+    assert.equal(
+      await adapter.send(getPublicKey(user), 'Fallback reply', () => true),
+      'delivered',
+    );
+  } finally {
+    adapter.close();
+  }
+});
+
+for (const name of ['telegram', 'nostr']) {
+  test(`${name} reviews, confirms and undoes only the bound chat’s exact saved fact`, async (t) => {
+    const { ws, root } = workspace(t);
+    const store = new MemoryStore(ws);
+    const sender = name === 'telegram' ? '123' : 'a'.repeat(64);
+    const other = name === 'telegram' ? '456' : 'b'.repeat(64);
+    const account = name === 'telegram' ? '900' : 'c'.repeat(64);
+    writeFileSync(
+      join(root, 'gateway.json'),
+      JSON.stringify({
+        [name]:
+          name === 'telegram'
+            ? { botId: account }
+            : { pubkey: account, relays: ['wss://fixture.invalid/'] },
+        bindings: [sender, other].map((chat) => ({
+          channel: name,
+          account,
+          sender: chat,
+          chat,
+          identity: 'alpha',
+        })),
+      }),
+    );
+    const body = 'I prefer marigolds on the balcony.';
+    for (const text of [body, 'I prefer mint in tea.']) {
+      await store.create({
+        category: 'facts',
+        title: 'Preference',
+        body: text,
+        source: 'owner:fixture',
+      });
+    }
+    const stop = new AbortController();
+    let now = Date.now();
+    let message = 0;
+    let answer, failure;
+    await runGateway(
+      store,
+      [
+        {
+          name,
+          account,
+          async send(chat, text, authorize) {
+            assert.ok(authorize());
+            answer = text;
+            return 'delivered';
+          },
+          async listen(io) {
+            const ask = async (text, chat = sender) => {
+              answer = undefined;
+              const id = String(++message);
+              await io.accept({
+                sender: chat,
+                chat,
+                message: name === 'telegram' ? id : sha(id),
+                text,
+              });
+              return answer;
+            };
+            const preview = async () => {
+              const prompt = await ask('/forget marigolds');
+              assert.ok(prompt.includes(body));
+              assert.match(prompt, /Local history/);
+              assert.equal(store.recall('marigolds').length, 1);
+              return prompt.match(/\/confirm [a-f0-9]+/u)[0];
+            };
+            try {
+              assert.equal(
+                await ask(
+                  '/memory',
+                  name === 'telegram' ? '789' : 'd'.repeat(64),
+                ),
+                undefined,
+              );
+              const original = await reviewFixture(store);
+              const previewReview = await ask(
+                'Do you have any memories I need to review?',
+              );
+              assert.match(previewReview, /coffee/);
+              assert.match(previewReview, /cocoa/);
+              assert.match(await ask('/review replace', other), /first/);
+              assert.match(await ask('/cancel'), /cancelled/);
+              assert.match(await ask('/review replace'), /first/);
+              await ask('/review');
+              now += 300001;
+              assert.match(await ask('Replace it'), /expired/);
+              await ask('/review');
+              await store.correct(
+                original.id,
+                original.revision,
+                'I drink water with breakfast.',
+              );
+              assert.match(await ask('Replace it'), /changed/);
+              assert.match(await ask('/review'), /water/);
+              assert.match(await ask('Keep both.'), /Kept both/);
+              assert.match(store.show(original.id).body, /water/);
+              assert.equal(store.recall('cocoa').length, 1);
+              assert.match(await ask('/review'), /No pending/);
+              assert.match(await ask('/memory'), /source: local entry/);
+              assert.match(await ask('/forget prefer'), /More than one/);
+              for (const [phrase, sentence] of [
+                ['Bergtee', 'Ich trinke gern Bergtee.'],
+                ['ほうじ茶', 'ほうじ茶が好きです。'],
+              ]) {
+                const saved = await store.create({
+                  category: 'facts',
+                  title: phrase,
+                  body: sentence,
+                  source: 'owner:fixture',
+                });
+                const prompt = await ask('/forget ' + phrase);
+                assert.ok(prompt.includes(sentence));
+                await store.correct(saved.id, saved.revision, sentence + ' 🍵');
+                assert.match(
+                  await ask(prompt.match(/\/confirm [a-f0-9]+/u)[0]),
+                  /changed/,
+                );
+                assert.ok(store.show(saved.id).body.includes('🍵'));
+              }
+              const stale = await preview();
+              now += 300001;
+              assert.match(await ask(stale), /No matching/);
+              const cancelled = await preview();
+              await ask('/cancel');
+              assert.match(await ask(cancelled), /No matching/);
+              const code = await preview();
+              assert.match(await ask(code, other), /No matching/);
+              assert.match(await ask(stale), /No matching/);
+              assert.match(await ask(code), /Forgotten.*\/undo/);
+              assert.match(await ask(code), /No matching/);
+              assert.deepEqual(store.recall('marigolds'), []);
+              assert.match(await ask('/memory marigolds'), /No matching/);
+              assert.match(await ask('/undo', other), /No matching/);
+              assert.match(await ask('/undo'), /Restored/);
+              assert.equal(store.recall('marigolds').length, 1);
+              assert.ok((await ask('/memory')).includes(body));
+              assert.match(await ask('/undo'), /No matching/);
+            } catch (error) {
+              failure = error;
+            } finally {
+              stop.abort();
+            }
+          },
+        },
+      ],
+      () => now,
+      () => scriptedRef,
+      stop.signal,
+    );
+    if (failure) throw failure;
+  });
+}
+
+test('first contact explains the phone experience once', async (t) => {
+  const { ws } = workspace(t);
+  const first = (
+    await host(ws, [{ ...event, message: '7', text: '/start' }])
+  )[0][1];
+  assert.match(first, /Remind me in two minutes/);
+  assert.match(first, /local workspace/);
+  assert.match(first, /reply confirms/);
+  assert.match(first, /UTC/);
+  const again = (
+    await host(ws, [{ ...event, message: '9', text: '/start' }])
+  )[0][1];
+  assert.doesNotMatch(again, /Remind me in two minutes/);
+  assert.match(again, /\/help/);
+});
+test('confirmed reminder delivery closes only the explicitly linked unmodified task', async (t) => {
+  const { ws } = workspace(t);
+  const memory = new MemoryStore(ws);
+  const route = sha('synthetic delivery route');
+  let at = Date.UTC(2026, 11, 12);
+  const reminders = new Reminders(ws, () => at);
+  const expected = new Map([
+    ['Confirmed', 'done'],
+    ['Refused', 'open'],
+    ['Uncertain', 'open'],
+    ['Manually reopened', 'open'],
+    ['No explicit link', 'open'],
+    ['Revoked', 'open'],
+  ]);
+  const tasks = [];
+  for (const [title, status] of expected) {
+    const { id } = await memory.create({
+      category: 'tasks',
+      title,
+      body: `Original wording for ${title}.`,
+      source: 'owner:fixture',
+    });
+    tasks.push({ id, status, title });
+    reminders.create({
+      kind: 'at',
+      at: new Date(at + 60_000).toISOString(),
+      title,
+      body: 'Synthetic occurrence.',
+      destination: title === 'Revoked' ? sha('revoked route') : route,
+      ...(title === 'No explicit link' ? {} : { taskToComplete: id }),
+    });
+    if (title === 'Manually reopened') {
+      const initial = memory.show(id).revision;
+      await memory.setStatus(id, 'done');
+      await memory.undo(id);
+      assert.equal(memory.show(id).revision, initial);
+    }
+  }
+  assert.throws(
+    () =>
+      reminders.create({
+        kind: 'every',
+        seconds: 3600,
+        title: 'Recurring',
+        body: 'Synthetic recurrence.',
+        destination: route,
+        taskToComplete: tasks[0].id,
+      }),
+    /requires a one-off/,
+  );
+  const calls = [];
+  at += 61_000;
+  const deliver = async (_route, title) => {
+    calls.push(title);
+    if (title === 'Refused') return 'failed';
+    if (title === 'Uncertain') return 'uncertain';
+    return 'delivered';
+  };
+  await tickReminders(
+    reminders,
+    undefined,
+    deliver,
+    (value) => value === route,
+  );
+  await tickReminders(
+    reminders,
+    undefined,
+    deliver,
+    (value) => value === route,
+  );
+  assert.equal(calls.length, 6);
+  for (const { id, status, title } of tasks) {
+    const task = memory.show(id);
+    assert.equal(task.status, status);
+    assert.match(task.body, /^Original wording/);
+    if (title === 'Confirmed') {
+      await memory.undo(id);
+      assert.equal(memory.show(id).status, 'open');
+    }
+  }
+  await tickReminders(
+    reminders,
+    undefined,
+    deliver,
+    (value) => value === route,
+  );
+  assert.equal(calls.length, 6, 'restart or undo cannot resend an occurrence');
+});
+
+test('a failed reminder is mentioned once on the route that owns it', async (t) => {
+  const { ws } = workspace(t);
+  const route = sha(`${ws.binding.workspace}:alpha:telegram:900:123:123`);
+  let at = Date.UTC(2026, 11, 12);
+  const clock = () => at;
+  const reminders = new Reminders(ws, clock);
+  for (const [destination, title] of [
+    [route, 'Synthetic missed alarm'],
+    [sha('other route'), 'Private other alarm'],
+  ])
+    reminders.create({
+      kind: 'at',
+      at: new Date(at + 1_000).toISOString(),
+      title,
+      body: 'Fixture body.',
+      destination,
+    });
+  at += 2_000;
+  await tickReminders(reminders, undefined, async () => 'failed');
+  const first = await host(ws, [{ ...event, message: '61' }], { clock });
+  assert.match(
+    first[0][1],
+    /couldn’t send the reminder “Synthetic missed alarm”/,
+  );
+  assert.doesNotMatch(first[0][1], /Private other alarm/);
+  const next = await host(ws, [{ ...event, message: '62' }], { clock });
+  assert.doesNotMatch(next[0][1], /missed alarm/);
+});
+
+test('phone turns can save a sourced profile and finish a task without an extra discovery request', async (t) => {
+  const { ws } = fileWorkspace(t);
+  writeFileSync(join(ws.identityRoot, 'USER.md'), '# Local profile\n');
+  const config = join(ws.root, 'workspace.json');
+  const value = JSON.parse(readFileSync(config));
+  value.identities.alpha.background = { sleep: false };
+  writeFileSync(config, JSON.stringify(value));
+  const task = await new MemoryStore(ws).create({
+    category: 'tasks',
+    title: 'Read the draft',
+    body: 'Read the synthetic draft.',
+    source: 'owner:fixture',
+  });
+  const own = 'I work as a bookbinder.';
+  const requests = fileModelFixture(t, (request) => {
+    const start = request.messages.findLastIndex((row) => row.role === 'user');
+    const messages = request.messages.slice(start);
+    const profile = JSON.stringify(messages[0]).includes(own);
+    const tool = profile ? 'profile_manage' : 'record_status';
+    const used = messages.filter((row) => row.role === 'tool');
+    if (
+      used.some((row) => /"status":"(?:created|corrected)"/u.test(row.content))
+    )
+      return 'Done.';
+    if (!request.tools.some(({ function: spec }) => spec.name === tool))
+      return { tool: 'tool_search', args: { query: tool, limit: 1 } };
+    return profile
+      ? {
+          tool,
+          args: {
+            action: 'create',
+            field: 'Occupation',
+            value: 'bookbinder',
+            evidence: own,
+          },
+        }
+      : { tool, args: { id: task.id, value: 'done' } };
+  });
+  const result = await fileHost(
+    ws,
+    [
+      { message_id: 65, text: own },
+      { message_id: 66, text: 'Mark the draft task as done.' },
+    ],
+    {},
+  );
+  t.diagnostic(
+    JSON.stringify(
+      requests.map(({ messages }) => {
+        const last = messages.at(-1);
+        return typeof last.content === 'string'
+          ? last.content.slice(0, 170)
+          : last.role;
+      }),
+    ),
+  );
+  assert.deepEqual(
+    result.sends.map(({ text }) => text),
+    ['Done.', 'Done.'],
+  );
+  assert.match(
+    readFileSync(join(ws.identityRoot, 'USER.md'), 'utf8'),
+    /Occupation: bookbinder/,
+  );
+  assert.equal(new MemoryStore(ws).show(task.id).status, 'done');
+  const first = requests[0].tools;
+  t.diagnostic(
+    `foreground requests=${requests.length}, first tools=${first.length}, schema bytes=${Buffer.byteLength(JSON.stringify(first))}`,
+  );
+  assert.equal(requests.length, 4);
+  assert.ok(first.some(({ function: spec }) => spec.name === 'profile_manage'));
+  assert.ok(first.some(({ function: spec }) => spec.name === 'record_status'));
+});
+test('a missing model reply reports a confirmed reminder without suggesting a duplicate', async (t) => {
+  const { ws } = fileWorkspace(t);
+  const title = 'Check the synthetic parcel';
+  const date = '2026-12-02T09:30:00Z';
+  fileModelFixture(t, (request) => {
+    const start = request.messages.findLastIndex((row) => row.role === 'user');
+    if (request.messages.slice(start + 1).some((row) => row.role === 'tool'))
+      return '';
+    return {
+      tool: 'reminder_create',
+      args: { title, body: title, kind: 'at', at: date },
+    };
+  });
+  const result = await fileHost(
+    ws,
+    [
+      {
+        message_id: 68,
+        text: 'Remind me at 09:30 UTC to check the synthetic parcel.',
+      },
+    ],
+    {},
+  );
+  assert.equal(result.sends.length, 1);
+  assert.match(
+    result.sends[0].text,
+    /I saved the reminder.*don’t need to set it again/,
+  );
+  assert.equal(
+    new Reminders(ws, Date.now).list().filter((row) => row.title === title)
+      .length,
+    1,
+  );
+  const duplicate = await fileHost(
+    ws,
+    [
+      {
+        message_id: 68,
+        text: 'Remind me at 09:30 UTC to check the synthetic parcel.',
+      },
+    ],
+    {},
+  );
+  assert.deepEqual(duplicate.sends, []);
+});
+test('the owner can switch an approved model from a private Nostr route', async (t) => {
+  const account = '1'.repeat(64);
+  const sender = '2'.repeat(64);
+  const { ws, root } = workspace(t);
+  writeFileSync(
+    join(root, 'gateway.json'),
+    JSON.stringify({
+      nostr: {
+        pubkey: account,
+        relays: [
+          'wss://relay.fixture.invalid/',
+          'wss://other.fixture.invalid/',
+        ],
+      },
+      bindings: [
+        { channel: 'nostr', account, sender, chat: sender, identity: 'alpha' },
+      ],
+    }),
+  );
+  const config = JSON.parse(readFileSync(join(root, 'workspace.json')));
+  config.models = { next: { provider: 'ollama', modelId: 'lfm3:1.7b' } };
+  writeFileSync(join(root, 'workspace.json'), JSON.stringify(config));
+  const stop = new AbortController();
+  const replies = [];
+  await runGateway(
+    new MemoryStore(ws),
+    [
+      {
+        name: 'nostr',
+        account,
+        async listen(io) {
+          const command = {
+            sender,
+            chat: sender,
+            message: sha('synthetic switch'),
+            text: '/model next',
+          };
+          await io.accept({ ...command, sender: '3'.repeat(64) });
+          await io.accept(command);
+          await io.accept(command);
+          stop.abort();
+        },
+        async send(chat, text, authorize) {
+          assert.equal(chat, sender);
+          assert.equal(authorize(), true);
+          replies.push(text);
+          return 'delivered';
+        },
+      },
+    ],
+    () => Date.UTC(2026, 11, 12),
+    () => scriptedRef,
+    stop.signal,
+  );
+  assert.equal(replies.length, 1);
+  assert.match(replies[0], /Switched this chat to next/);
+  assert.equal(ws.config().defaultModel, undefined);
+});
+
+test('a chat tool cannot link reminder delivery to a task without the user confirming that link', async (t) => {
+  const { ws } = fileWorkspace(t);
+  const { id } = await new MemoryStore(ws).create({
+    category: 'tasks',
+    title: 'Review the draft',
+    body: 'Review the synthetic draft.',
+    source: 'owner:fixture',
+  });
+  const title = 'Read the draft reminder';
+  fileModelFixture(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'tool') return last.content;
+    return {
+      tool: 'reminder_create',
+      args: {
+        title,
+        body: title,
+        kind: 'at',
+        at: '2026-12-02T09:30:00Z',
+        task_to_complete: id,
+      },
+    };
+  });
+  const reminders = new Reminders(ws, Date.now);
+  const first = await fileHost(
+    ws,
+    [{ message_id: 71, text: 'Remind me at 09:30 UTC to read the draft.' }],
+    {},
+  );
+  assert.match(first.sends[0].text, /Ask for explicit confirmation/);
+  assert.ok(!reminders.list().some((row) => row.title === title));
+  const second = await fileHost(
+    ws,
+    [
+      {
+        message_id: 72,
+        text: `Remind me at 09:30 UTC to read the draft.\nLink task ${id} to this reminder and complete it when delivered.`,
+      },
+    ],
+    {},
+  );
+  assert.match(second.sends[0].text, /"task_to_complete"/);
+  assert.equal(reminders.list().filter((row) => row.title === title).length, 1);
+});
+
+test('suppressed reminder cannot settle a linked task or send on replay', async (t) => {
+  const { ws } = workspace(t);
+  const store = new MemoryStore(ws);
+  let at = Date.UTC(2026, 11, 12);
+  const clock = () => at;
+  const reminders = new Reminders(ws, clock);
+  const fact = await store.create({
+    category: 'facts',
+    title: 'Private',
+    body: 'Art',
+    source: 'owner:fixture',
+  });
+  const tasks = [];
+  for (const body of ['Call Art', 'Can we start tomorrow?']) {
+    const task = await store.create({
+      category: 'tasks',
+      title: body,
+      body: 'Pending work',
+      source: 'owner:fixture',
+    });
+    const reminder = reminders.create({
+      kind: 'at',
+      at: new Date(at + 5000).toISOString(),
+      title: 'Check',
+      body,
+      destination: sha(`${ws.binding.workspace}:alpha:telegram:900:123:123`),
+      taskToComplete: task.id,
+    });
+    tasks.push([task.id, reminder.id]);
+  }
+  await store.forget(fact.id);
+  at += 6000;
+  const sent = await host(ws, [], {
+    clock,
+    ready: async () => {
+      for (let i = 0; i < 100 && reminderReceipts(ws).length < 2; i++)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+    },
+  });
+  assert.deepEqual(sent, [['123', 'Reminder: Check\nCan we start tomorrow?']]);
+  for (const [index, [id, rid]] of tasks.entries()) {
+    assert.equal(
+      reminderReceipts(ws).find((r) => r.id === rid).status,
+      index ? 'delivered' : 'failed',
+    );
+    assert.equal(store.show(id).status, index ? 'done' : 'open');
+  }
+  await store.restore(fact.id);
+  assert.deepEqual(
+    await host(ws, [{ ...event, text: '/help' }], { clock }).then((rows) =>
+      rows.filter(([, text]) => text.startsWith('Reminder:')),
+    ),
+    [],
+  );
+});
+
+test('welcome follows receipt through failure, uncertainty and duplicate events', async (t) => {
+  for (const status of ['failed', 'uncertain']) {
+    const { ws } = workspace(t);
+    const first = { ...event, text: '/start' };
+    const clock = () => Date.UTC(2026, 11, 12);
+    assert.equal(
+      (await host(ws, [first], { clock, write: () => status })).length,
+      1,
+    );
+    assert.deepEqual(await host(ws, [first], { clock }), []);
+    const next = await host(ws, [{ ...first, message: '8' }], { clock });
+    assert.match(next[0][1], /Remind me in two minutes/);
+    assert.doesNotMatch(
+      (await host(ws, [{ ...first, message: '9' }], { clock }))[0][1],
+      /Remind me in two minutes/,
+    );
+  }
+});
+
+test('a queued model reply cannot replay a paraphrase across a forget', async (t) => {
+  const { ws } = workspace(t);
+  const store = new MemoryStore(ws);
+  let at = Date.UTC(2026, 11, 12);
+  const clock = () => at;
+  const fact = await store.create({
+    category: 'facts',
+    title: 'Private alias',
+    body: 'Art',
+    source: 'owner:fixture',
+  });
+  const first = await host(ws, [{ ...event, text: 'My name is Art.' }], {
+    clock,
+    write(report) {
+      report('transport', 429);
+      return 'failed';
+    },
+  });
+  assert.equal(first.length, 1);
+  const receipt = channelReceipts(ws)[0];
+  const path = join(
+    ws.state,
+    'gateway',
+    'reply-outbox',
+    sha(receipt.event) + '.json',
+  );
+  const queued = JSON.parse(readFileSync(path));
+  queued.text = 'Your name is the first three letters of Arthur.';
+  writeFileSync(path, JSON.stringify(queued));
+  await store.forget(fact.id);
+  at += 5000;
+  const sent = await host(ws, [], {
+    clock,
+    ready: async () => {
+      for (let i = 0; i < 100 && existsSync(path); i++)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+    },
+  });
+  assert.deepEqual(sent, []);
+  assert.equal(existsSync(path), false);
+  assert.equal(channelReceipts(ws)[0].status, 'failed');
 });

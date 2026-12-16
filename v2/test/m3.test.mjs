@@ -22,7 +22,7 @@ const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const id = '448cede0-ec61-42b1-83c0-95bd861533a4';
 const body = 'ALPHA_PRIVATE prefers oolong tea. See [[fixture-note]].\n';
 const trail = (root) =>
-  join(root, 'system', 'hermitcrab-v2', 'audit', 'audit.jsonl');
+  join(root, 'system', 'hermitcrab', 'audit', 'audit.jsonl');
 const env = {
   ...process.env,
   OPENROUTER_API_KEY: '',
@@ -157,8 +157,8 @@ test('audit rows carry only the acting identity', (t) => {
 test('an unavailable audit trail blocks the mutation', (t) => {
   const root = fixture(t);
   const before = readFileSync(fact(root));
-  mkdirSync(join(root, 'system', 'hermitcrab-v2'), { recursive: true });
-  writeFileSync(join(root, 'system', 'hermitcrab-v2', 'audit'), 'not a dir');
+  mkdirSync(join(root, 'system', 'hermitcrab'), { recursive: true });
+  writeFileSync(join(root, 'system', 'hermitcrab', 'audit'), 'not a dir');
   const result = run(root, 'alpha', [
     'correct',
     id,

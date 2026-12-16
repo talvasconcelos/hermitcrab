@@ -43,7 +43,7 @@ const identity = (root, slug = 'alpha') => join(root, 'identities', slug);
 const facts = (root, slug = 'alpha') =>
   join(identity(root, slug), 'memory', 'facts');
 const versions = (root, factId = id) =>
-  join(root, 'system/hermitcrab-v2/alpha/memory/versions', factId);
+  join(root, 'system/hermitcrab/alpha/memory/versions', factId);
 
 const run = (root, slug, args, options = {}) =>
   spawnSync(
@@ -284,7 +284,7 @@ test('everyday stores write records, journal appends, and removals move to trash
   ok(root, 'alpha', ['store', 'people', 'remove', person.id]);
   assert.equal(ok(root, 'alpha', ['store', 'people', 'list']).length, 0);
   assert.ok(
-    readdirSync(join(root, 'system', 'hermitcrab-v2', 'trash', 'alpha')).some(
+    readdirSync(join(root, 'system', 'hermitcrab', 'trash', 'alpha')).some(
       (name) => name.startsWith(`people-${person.id}-`),
     ),
   );
@@ -389,7 +389,7 @@ test('purge needs a matching single-use owner approval', (t) => {
   const token = ok(root, 'alpha', ['approve', 'purge', 'facts', id]);
   const tokenPath = join(
     root,
-    'system/hermitcrab-v2/approvals',
+    'system/hermitcrab/approvals',
     `${token.id}.json`,
   );
   const tokenBytes = readFileSync(tokenPath, 'utf8');
@@ -515,10 +515,7 @@ test('archive covers stores and journal, merges only under approval, and reports
     ),
     /Restart the daemon/,
   );
-  assert.equal(
-    existsSync(join(target, 'system', 'hermitcrab-v2', 'audit')),
-    true,
-  );
+  assert.equal(existsSync(join(target, 'system', 'hermitcrab', 'audit')), true);
 });
 
 test('record creation rejects unusable provenance and journals stay authorized', async (t) => {
@@ -681,7 +678,7 @@ test('knowledge is a library: collections place records, hand-filed folders coun
     readFileSync(
       join(
         root,
-        'system/hermitcrab-v2/trash/alpha',
+        'system/hermitcrab/trash/alpha',
         `knowledge-${handId}-books-filed.md`,
       ),
     ),

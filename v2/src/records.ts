@@ -7,6 +7,7 @@ import {
   folder,
   object,
   refuse,
+  Refusal,
   sha,
   stat,
   uuid,
@@ -67,6 +68,14 @@ export function slug(title: string) {
   return (text || 'record').slice(0, 60).replace(/-+$/u, '') || 'record';
 }
 
+export interface Claim {
+  id: string;
+  text: string;
+  record: string;
+  revision: string;
+  sources: string[];
+}
+
 export interface Item {
   id: string;
   title: string;
@@ -108,6 +117,124 @@ export function record(raw: Buffer): Item {
   };
 }
 
+const claimIdPattern = /^[a-f0-9]{8,64}$/u;
+const claimTextLimit = 32_768;
+
+// Optional claim provenance lives in frontmatter so a note stays plain Markdown
+// and older records without the field keep their exact legacy meaning.
+export function claimsOf(item: Pick<Item, 'frontmatter'>): Claim[] {
+  const raw = metaOf(item.frontmatter).claims;
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw) || raw.length > 200) refuse('invalid fact claims');
+  const claims = raw.map((value) => {
+    if (
+      !object(value) ||
+      Object.keys(value).some(
+        (key) => !['id', 'text', 'record', 'revision', 'sources'].includes(key),
+      ) ||
+      typeof value.id !== 'string' ||
+      !claimIdPattern.test(value.id) ||
+      typeof value.text !== 'string' ||
+      !value.text.trim() ||
+      value.text.length > claimTextLimit ||
+      /[\u0000\r\n]/u.test(value.text) ||
+      typeof value.record !== 'string' ||
+      !uuid.test(value.record) ||
+      typeof value.revision !== 'string' ||
+      !/^[a-f0-9]{64}$/u.test(value.revision)
+    )
+      refuse('invalid fact claims');
+    const sources = value.sources ?? [];
+    if (
+      !Array.isArray(sources) ||
+      sources.length > 100 ||
+      sources.some(
+        (source) =>
+          typeof source !== 'string' ||
+          !source.trim() ||
+          source.length > 500 ||
+          /[\u0000\r\n]/u.test(source),
+      )
+    )
+      refuse('invalid fact claims');
+    return {
+      id: value.id,
+      text: value.text,
+      record: value.record,
+      revision: value.revision,
+      sources: [...sources],
+    };
+  });
+  if (new Set(claims.map((claim) => claim.id)).size !== claims.length)
+    refuse('invalid fact claims');
+  return claims;
+}
+
+function documentOf(item: Pick<Item, 'frontmatter'>) {
+  const doc = parseDocument(item.frontmatter, { schema: 'core' });
+  if (doc.errors.length || doc.warnings.length || !isMap(doc.contents))
+    refuse('invalid fact frontmatter');
+  return doc;
+}
+
+// Keep unrelated frontmatter fields and body bytes while replacing one managed field.
+function withField(
+  item: Pick<Item, 'frontmatter' | 'body'> & { raw?: Buffer },
+  field: string,
+  value: unknown,
+) {
+  const doc = documentOf(item);
+  if (value === undefined) doc.delete(field);
+  else doc.set(field, value);
+  const frontmatter = doc.toString().trimEnd();
+  const raw = Buffer.from(`---\n${frontmatter}\n---\n${item.body}`);
+  return item.raw && raw.equals(item.raw) ? item.raw : raw;
+}
+
+export function withClaims(
+  item: Pick<Item, 'frontmatter' | 'body'> & { raw?: Buffer },
+  claims: readonly Claim[],
+) {
+  return withField(
+    item,
+    'claims',
+    claims.length
+      ? claims.map((claim) => ({
+          id: claim.id,
+          text: claim.text,
+          record: claim.record,
+          revision: claim.revision,
+          ...(claim.sources.length ? { sources: claim.sources } : {}),
+        }))
+      : undefined,
+  );
+}
+
+export function withProvenance(
+  item: Pick<Item, 'frontmatter' | 'body'> & { raw?: Buffer },
+  values: readonly string[],
+) {
+  const unique = [...new Set(values)];
+  return withField(
+    item,
+    'provenance',
+    unique.length ? unique.map((source) => ({ source })) : undefined,
+  );
+}
+
+export function withRelatedLinks(
+  item: Pick<Item, 'frontmatter' | 'body'> & { raw?: Buffer },
+  links: readonly string[],
+) {
+  const meta = metaOf(item.frontmatter);
+  const existing = Array.isArray(meta.related)
+    ? meta.related.filter((value): value is string => typeof value === 'string')
+    : [];
+  const merged = [...new Set([...existing, ...links])];
+  if (merged.length > 24) refuse('too many related records');
+  return withField(item, 'related', merged.length ? merged : undefined);
+}
+
 export function metaOf(frontmatter: string) {
   let meta: unknown;
   try {
@@ -138,11 +265,12 @@ export function statusOf(item: Item, type = item.type) {
   return typeof status === 'string' ? status : lifecycleValues(type)?.[0];
 }
 
+export const derivedTitleLimit = 160;
 export const derivedTitle = (body: string) =>
   body
     .trim()
     .replace(/\s+/gu, ' ')
-    .slice(0, 160)
+    .slice(0, derivedTitleLimit)
     .replace(/[\ud800-\udbff]$/u, '')
     .trimEnd();
 
@@ -232,6 +360,7 @@ export function compose(
     related?: string[];
     relatedGoal?: string;
     provenance?: string[];
+    claims?: Claim[];
     due?: string;
     priority?: string;
   },
@@ -252,6 +381,14 @@ export function compose(
   if (fields.priority !== undefined) meta.priority = fields.priority;
   if (fields.provenance?.length)
     meta.provenance = fields.provenance.map((source) => ({ source }));
+  if (fields.claims?.length)
+    meta.claims = fields.claims.map((claim) => ({
+      id: claim.id,
+      text: claim.text,
+      record: claim.record,
+      revision: claim.revision,
+      ...(claim.sources.length ? { sources: claim.sources } : {}),
+    }));
   return Buffer.from(`---\n${stringify(meta).trimEnd()}\n---\n${body}`);
 }
 
@@ -263,6 +400,42 @@ export function scheduleOf(item: Item) {
     due: typeof meta.due === 'string' ? meta.due : undefined,
     priority: typeof meta.priority === 'string' ? meta.priority : undefined,
   };
+}
+
+function validCalendarDate(year: number, month: number, day: number) {
+  if (
+    !Number.isSafeInteger(year) ||
+    year < 1 ||
+    month < 1 ||
+    month > 12 ||
+    day < 1
+  )
+    return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return day <= days[month - 1]!;
+}
+
+function validateDueDate(value: string) {
+  const iso = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/u.exec(value);
+  if (iso) {
+    if (!validCalendarDate(Number(iso[1]), Number(iso[2]), Number(iso[3])))
+      refuse('invalid due date');
+    return;
+  }
+  const dayFirst = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/u.exec(value);
+  if (dayFirst) {
+    const first = Number(dayFirst[1]);
+    const second = Number(dayFirst[2]);
+    const year = Number(dayFirst[3]);
+    if (
+      !validCalendarDate(year, second, first) &&
+      !validCalendarDate(year, first, second)
+    )
+      refuse('invalid due date');
+    return;
+  }
+  if (/^\d[\d\s.,/-]*$/u.test(value)) refuse('invalid due date');
 }
 
 export function scheduleFields(due: unknown, priority: unknown) {
@@ -277,8 +450,10 @@ export function scheduleFields(due: unknown, priority: unknown) {
       refuse(`invalid ${field}`);
     return value.trim();
   };
+  const value = text(due, 'due date', 128);
+  if (value !== undefined) validateDueDate(value);
   return {
-    due: text(due, 'due date', 128),
+    due: value,
     priority: text(priority, 'priority', 32),
   };
 }
@@ -295,13 +470,15 @@ export function sources(raw: Buffer) {
 }
 
 // Attach one confirmed source without touching the body or unknown frontmatter fields.
-export function withSource(raw: Buffer, source: string) {
+export function withSource(raw: Buffer, source: string, repeat = false) {
   if (!source.trim() || source.length > 500 || /[\u0000\r\n]/u.test(source))
     refuse('invalid fact provenance');
   const meta = metaOf(record(raw).frontmatter);
   const existing = Array.isArray(meta.provenance) ? meta.provenance : [];
-  if (existing.some((item) => object(item) && item.source === source))
+  if (existing.some((item) => object(item) && item.source === source)) {
+    if (repeat) return raw;
     refuse('source already attached');
+  }
   if (existing.length >= 50) refuse('fact provenance is full');
   return Buffer.from(
     `---\n${stringify({
@@ -311,13 +488,63 @@ export function withSource(raw: Buffer, source: string) {
   );
 }
 
-export function correctedRecord(item: Item, body: string, source?: string) {
-  const updated = Buffer.from(item.header + body);
-  const titled =
-    item.title === derivedTitle(item.body)
-      ? withTitle(record(updated), derivedTitle(body))
-      : updated;
-  return source ? withSource(titled, source) : titled;
+// A correction may repeat the source already recorded on the record.
+export const withSourceOnce = (raw: Buffer, source: string) =>
+  withSource(raw, source, true);
+
+// Corrections often copy a spoken lead-in such as "Actually," or "Correction:".
+// Strip only leading discourse markers outside quotations; keep negation,
+// quoted wording, names and every other byte unchanged.
+const correctionPrefix =
+  /^[ \t]*(?:(?:actually|correction|corrected|sorry|i['’]m sorry|i am sorry|sorry about that|my mistake|apologies|wait|no wait|hold on|hang on|i mean|i meant|well|oh|ah|hmm+|um+|uh+|no|nope|yes|yeah|ok|okay)|(?:na verdade|correção|corrigido|desculpe|desculpa|peço desculpa|espera|espera lá|aliás|bem|olha|não|sim|aguenta|calma))[ \t]*(?:[,:;–—][ \t]*|[ \t]-[ \t]+)/iu;
+const quotedStart = /^[ \t]*(?:[\p{Quotation_Mark}`>]|`{3,}|~{3,})/u;
+
+export function cleanCorrectionBody(text: string) {
+  if (!text || quotedStart.test(text)) return text;
+  let value = text;
+  for (let round = 0; round < 8; round++) {
+    const match = correctionPrefix.exec(value);
+    if (!match) break;
+    const rest = value.slice(match[0].length);
+    if (!rest.trim()) return text;
+    value = rest;
+  }
+  if (value === text) return text;
+  if (quotedStart.test(value)) return value;
+  const first = /^([\p{L}][\p{L}\p{M}]*)/u.exec(value)?.[1];
+  if (first && first === first.toLocaleLowerCase())
+    value =
+      first[0].toLocaleUpperCase() + first.slice(1) + value.slice(first.length);
+  return value;
+}
+
+export const titleFollowsBody = (item: Pick<Item, 'title' | 'body'>) =>
+  item.title === derivedTitle(item.body);
+
+export function correctedRecord(
+  item: Item,
+  body: string,
+  source?: string,
+  schedule?: { due?: string | null; priority?: string | null },
+) {
+  let updated: Buffer = Buffer.from(item.header + body);
+  if (titleFollowsBody(item))
+    updated = withTitle(record(updated), derivedTitle(body));
+  if (schedule && schedule.due !== undefined)
+    updated = withField(
+      record(updated),
+      'due',
+      schedule.due === null ? undefined : schedule.due,
+    );
+  if (schedule && schedule.priority !== undefined)
+    updated = withField(
+      record(updated),
+      'priority',
+      schedule.priority === null ? undefined : schedule.priority,
+    );
+  // A no-op correction changes nothing, including provenance.
+  if (!source || updated.equals(item.raw)) return updated;
+  return withSourceOnce(updated, source);
 }
 
 export function allocate(dir: string, title: string) {
@@ -329,11 +556,17 @@ export function allocate(dir: string, title: string) {
   return join(dir, name);
 }
 
+export type Unreadable = { file: string; message: string };
+
 // Records are found by frontmatter ID, never by path. `depth` is the number of
 // folder levels to descend: knowledge uses its collections, other stores stay flat
 // so a hand-made subfolder cannot resurrect a record the owner meant to retire.
 // Dot-directories are skipped everywhere, keeping a .trash or .archive out of view.
-export function scan(dir: string, depth = 0) {
+// A vault is owner-editable Markdown: one hand edit must not hide every other
+// record. Callers that pass `invalid` get the unreadable files and the reason back
+// with the rest of the folder; callers that do not keep the strict all-or-nothing
+// behaviour, now naming the file in the refusal.
+export function scan(dir: string, depth = 0, invalid?: Unreadable[]) {
   const rows: {
     record: ReturnType<typeof record>;
     path: string;
@@ -350,11 +583,22 @@ export function scan(dir: string, depth = 0) {
         continue;
       }
       if (!info || !filename(name)) continue;
-      rows.push({
-        record: record(bytes(path)!),
-        path,
-        name: prefix ? join(prefix, name) : name,
-      });
+      const file = prefix ? join(prefix, name) : name;
+      let item: ReturnType<typeof record>;
+      try {
+        const raw = bytes(path);
+        // An editor or sync client can replace the file between readdir and
+        // read; that is unreadable state, not a crash.
+        if (!raw) refuse('memory file unavailable');
+        item = record(raw);
+      } catch (error) {
+        if (!(error instanceof Refusal)) throw error;
+        if (!invalid)
+          throw new Refusal(`${error.message}: ${file}`, error.code);
+        invalid.push({ file, message: error.message });
+        continue;
+      }
+      rows.push({ record: item, path, name: file });
     }
   };
   walk(dir, '', depth);

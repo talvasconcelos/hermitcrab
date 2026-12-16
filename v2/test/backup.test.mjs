@@ -68,7 +68,7 @@ test('backup creates a full clone and restore recovers into an empty directory',
   assert.equal(reminder.status, 0, reminder.stderr);
   const reminders = JSON.parse(run(root, ['reminder', 'list']).stdout);
   const vault = join(root, 'identities', 'alpha');
-  const state = join(root, 'system/hermitcrab-v2/alpha');
+  const state = join(root, 'system/hermitcrab/alpha');
   const profile = '# About me\n\nOwner-edited notes for Obsidian.\n';
   writeFileSync(join(vault, 'USER.md'), profile);
   mkdirSync(join(vault, 'journal'));
@@ -149,7 +149,7 @@ test('backup creates a full clone and restore recovers into an empty directory',
     `memory/forgotten/${forgottenId}.md`,
   ]) {
     assert.deepEqual(
-      readFileSync(join(target, 'system/hermitcrab-v2/alpha', name)),
+      readFileSync(join(target, 'system/hermitcrab/alpha', name)),
       readFileSync(join(state, name)),
     );
   }

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto';
-import { existsSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -17,7 +17,7 @@ import { initOnboarding, initProfiles, Onboarding } from './onboarding.js';
 import { allow } from './policy.js';
 import { Audit } from './audit.js';
 import type { Channel } from './channel.js';
-import { categories } from './records.js';
+import { categories, stores } from './records.js';
 import { overview } from './overview.js';
 import {
   addItems,
@@ -55,14 +55,15 @@ import {
 const reminderUsage =
   'reminder add (at TIMESTAMP | before EVENT_AT MINUTES | every SECONDS | calendar HH:MM daily|weekdays|mon,wed,...) TITLE BODY | list | show ID | pause ID | resume ID | cancel ID | receipts';
 
-const usage = `HermitCrab v2
+const usage = `HermitCrab
 
 Usage: hc [--workspace PATH] [--identity ID] COMMAND [args]
 Default workspace: ~/.hermitcrab. Default identity: owner.
 
 Talk
   setup [--nostr] [--telegram]    configure a single-owner workspace, model and DMs
-  settings                       change chat model, connections and memory jobs
+  --version                       print the installed build stamp
+  settings                       change chat model, connections and Sleep
   init [--empty]                  create a workspace and owner identity
   chat [SESSION_REF] [--model NAME]
                                   terminal chat through the local gateway
@@ -77,10 +78,13 @@ Memory
   whats-left                      show outstanding work
   index rebuild                   regenerate Index.md for this identity
   status ID VALUE                 change a record lifecycle status
-  correct ID REVISION BODY        revise a record body
+  correct ID REVISION BODY [--due VALUE] [--priority VALUE]
+                                  revise a record body and task scheduling metadata
+  revisions ID                    inspect a record's revision history
   undo ID [VERSION]               restore an earlier record version
   forget ID                       hide a record from prompts and recall
   restore ID                      bring back a forgotten record
+  memory review|archive|recover   inspect proposals, archive stale records or recover merges
   list [CATEGORY]                 list saved records by category
   store STORE list|show ID|save TITLE BODY [--collection NAME]|remove ID
                                   open a knowledge, people, lists, projects, reminders or scratchpads record
@@ -112,7 +116,9 @@ Pass --help after a command, for example: hermitcrab model add --help.`;
 const commandHelp = new Map(
   Object.entries({
     settings:
-      'settings\n  Change chat model, add a connection, sign in, or assign memory jobs. Existing conversations keep their model.',
+      'settings\n  Change chat model, add a connection, sign in, or configure Sleep. Existing conversations keep their model.',
+    version:
+      '--version\n  Print the installed build stamp. --json adds package version and build fields.',
     setup:
       'setup [--nostr] [--telegram]\n  Configure a single-owner workspace and model. --nostr provisions an assistant key and binds your public key. --telegram authenticates your bot, saves its token privately and binds your numeric user ID. Stop the gateway before channel setup.',
     init: 'init [--empty]\n  Initialize a workspace in an empty directory.',
@@ -134,9 +140,9 @@ const commandHelp = new Map(
     'provider login':
       'provider login PROVIDER [--oauth|--api-key]\n  Defaults to OAuth at an interactive terminal if available. Headless --api-key reads HERMITCRAB_<PROVIDER>_API_KEY (uppercase, hyphens become underscores) or one key line from stdin. This does not select a model or grant consent to send it conversation data.',
     config:
-      'config show | set timezone TZ|--clear | set default-model NAME|--clear | set hosted PROVIDER/MODEL|off | set background.JOB NAME|--default|--off | set interactive-max-turns N|--clear',
+      'config show | set timezone TZ|--clear | set default-model NAME|--clear | set hosted PROVIDER/MODEL|off | set background.sleep NAME|--default|--off [--yes] | set interactive-max-turns N|--clear',
     'config set':
-      'config set timezone TZ|--clear\n  config set default-model NAME|--clear\n  config set hosted PROVIDER/MODEL|off\n  config set background.JOB NAME|--default|--off\n  JOB is extraction, reflection or journal.\n  config set interactive-max-turns N|--clear\n  Authorize one hosted model to receive conversation data, or revoke all hosted consent with off. Include the provider even if the model ID itself contains a slash (for example openrouter/openrouter/free). interactive-max-turns sets the tool rounds a user-initiated turn may take (default 20) for coding or longer tasks; --clear restores 20. Scheduled and maintenance work keep their own budgets.',
+      'config set timezone TZ|--clear\n  config set default-model NAME|--clear\n  config set hosted PROVIDER/MODEL|off\n  config set background.sleep NAME|--default|--off [--yes]\n  config set interactive-max-turns N|--clear\n  Sleep is off for every fresh identity. NAME pins a registry model, --default follows the effective chat model, and --off disables the single daily Sleep pass. Sleep sends combined settled chat, tool failures and relevant notes to its model. A hosted Sleep target prompts with a separate combined-evidence and cost disclosure, adds the model to hosted consent on yes, and refuses unchanged on decline; non-interactive runs require --yes, which prints the disclosure and proceeds. Include the provider even if the model ID itself contains a slash (for example openrouter/openrouter/free). config set hosted grants chat data access or, with off, revokes all hosted consent. interactive-max-turns sets the tool rounds a user-initiated turn may take (default 20) for coding or longer tasks; --clear restores 20. Scheduled and maintenance work keep their own budgets.',
     doctor:
       'doctor\n  Check selected model, credentials, consent and workspace readiness without a model request.',
     gateway:
@@ -156,16 +162,19 @@ const commandHelp = new Map(
     save: 'save CATEGORY TITLE BODY [--due VALUE] [--priority VALUE] [--related ID]... [--related-goal ID]',
     index:
       'index rebuild\n  Regenerate Index.md from the current identity memory.',
-    recall: 'recall QUERY [CATEGORY]',
+    recall:
+      'recall QUERY [CATEGORY]\n  Recall searches memory records only; use hc store STORE list for knowledge, people, lists, projects, reminders and scratchpads.',
     show: 'show ID',
     'whats-left': 'whats-left\n  Show the outstanding work overview.',
-    correct: 'correct ID REVISION BODY',
+    correct: 'correct ID REVISION BODY [--due VALUE] [--priority VALUE]',
+    revisions: 'revisions ID',
     undo: 'undo ID [VERSION]',
     forget: 'forget ID',
     restore: 'restore ID',
+    memory: 'memory review | archive | recover',
     list: 'list [CATEGORY]\n  list add REF ITEM | show REF | check REF ITEM | uncheck REF ITEM | remove REF ITEM | undo REF [VERSION]',
     store:
-      'store STORE list | show ID | save TITLE BODY [--collection NAME] | remove ID\n  Knowledge is a library with articles, books, docs and notes collections; the folder mirrors the frontmatter field.',
+      'store STORE list | show ID | save TITLE BODY [--collection NAME] | remove ID\n  Knowledge is a library with articles, books, docs and notes collections; the folder mirrors the frontmatter field. Everyday stores are separate from hc recall; list or inspect them here.',
     ingest: 'ingest URL\n  Keep readable URL content and its source.',
     backup:
       'backup create PATH [--encrypt] | restore PATH\n  Make a private operational clone or restore one into an empty directory.',
@@ -178,7 +187,7 @@ const commandHelp = new Map(
     profile:
       'profile show [TARGET] | review [TARGET] | name NAME [STYLE] | correct TARGET ID REVISION BULLET | reject|forget|restore TARGET ID REVISION',
     onboarding: 'onboarding status | pause | resume | complete | reset',
-    tick: 'tick\n  Process due reminders and background work once.',
+    tick: 'tick\n  Process due reminders and one Sleep pass when idle and within its daily budget.',
     approve:
       'approve ACTION ARGS\n  Issue a local owner approval for the exact effect. Actions: purge, import, shell-effect.',
     purge: 'purge CATEGORY_OR_STORE ID APPROVAL',
@@ -235,6 +244,7 @@ const storedModel = (root: string, identity: string) => {
 export function isReadOnly(command: string, args: string[]) {
   if (['doctor', 'audit', 'channels', 'provider', 'help'].includes(command))
     return true;
+  if (command === 'memory') return args.length === 1 && args[0] === 'review';
   if (command === 'status') return args.length === 0;
   if (command === 'config') return args[0] === 'show';
   if (command === 'model')
@@ -252,6 +262,7 @@ export function isReadOnly(command: string, args: string[]) {
   if (command === 'store') return ['list', 'show'].includes(args[1] ?? '');
   if (command === 'journal') return ['list', 'show'].includes(args[0] ?? '');
   if (command === 'show') return args.length === 1;
+  if (command === 'revisions') return args.length === 1;
   if (command === 'recall')
     return args.length === 1 || (args.length === 2 && Boolean(args[1]));
   if (command === 'whats-left') return args.length === 0;
@@ -320,7 +331,7 @@ export async function main(
     const helpFlag = ['--help', '-h'].includes(topic.at(-1) ?? '');
     const helpTopic = topic[0] === 'help' ? topic.slice(1) : topic.slice(0, -1);
     const commandGroup =
-      /^(model|provider|config|session|list|store|backup|archive|journal|reminder|audit|users|profile|onboarding|gateway|channels|approve)$/u;
+      /^(model|provider|config|session|memory|list|store|backup|archive|journal|reminder|audit|users|profile|onboarding|gateway|channels|approve)$/u;
     // A bare `hc` is the first thing someone types: set up a fresh home, then
     // talk. A configured workspace goes straight to chat.
     if (!topic.length) {
@@ -329,6 +340,32 @@ export async function main(
       const configured = Boolean(storedModel(bareRoot, identityArg ?? 'owner'));
       firstRun = !configured;
       topic.push(configured ? 'chat' : 'setup');
+    }
+    if (
+      topic[0] === '--version' ||
+      topic[0] === '-v' ||
+      topic[0] === 'version'
+    ) {
+      if (topic.length !== 1) refuse('usage: hc --version');
+      const raw = readFileSync(
+        new URL('./build.json', import.meta.url),
+        'utf8',
+      );
+      const build = JSON.parse(raw);
+      if (typeof build !== 'string' || !build.trim())
+        refuse('installed build stamp is missing');
+      const pkg = JSON.parse(
+        readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+      );
+      console.log(
+        json
+          ? JSON.stringify({
+              version: typeof pkg.version === 'string' ? pkg.version : null,
+              build,
+            })
+          : build,
+      );
+      return 0;
     }
     if (
       topic[0] === 'help' ||
@@ -416,8 +453,13 @@ export async function main(
         if (
           !(error instanceof Refusal) ||
           error.code !== 'writer_busy' ||
-          (command !== 'forget' && command !== 'restore') ||
-          args.length !== 1
+          !(
+            ((command === 'forget' || command === 'restore') &&
+              args.length === 1) ||
+            (command === 'memory' &&
+              args.length === 1 &&
+              ['archive', 'recover'].includes(args[0]!))
+          )
         )
           throw error;
         const ws = new Workspace(resolve(path), slug);
@@ -487,7 +529,7 @@ export async function main(
           folder(
             join(
               folder(
-                join(folder(join(rootPath, 'system'), true), 'hermitcrab-v2'),
+                join(folder(join(rootPath, 'system'), true), 'hermitcrab'),
                 true,
               ),
               slug,
@@ -509,15 +551,6 @@ export async function main(
                 [slug]: {
                   active: true,
                   hosted: { enabled: false, models: [] },
-                  ...(empty
-                    ? {}
-                    : {
-                        background: {
-                          extraction: true,
-                          reflection: true,
-                          journal: true,
-                        },
-                      }),
                 },
               },
             },
@@ -542,6 +575,16 @@ export async function main(
         undefined,
         () => new Date(clock()),
       );
+      // Owner-facing reads keep the strict contract: a hand-edited file is named
+      // instead of being silently missing from the answer. Chat degrades instead.
+      if (
+        command === 'list' ||
+        command === 'show' ||
+        command === 'recall' ||
+        command === 'whats-left' ||
+        command === 'revisions'
+      )
+        store.assertReadable();
       if (command === 'setup' || command === 'settings') {
         if (command === 'settings' && args.length) refuse('usage: settings');
         const { setup } = await import('./setup.js');
@@ -893,6 +936,30 @@ export async function main(
         result = (categories as readonly string[]).includes(a)
           ? store.purge(b, memoryCategory(a))
           : new RecordStore(ws, storeName(a)).purge(b);
+      } else if (command === 'memory' && a === 'review' && args.length === 1) {
+        const { memoryReviews } = await import('./background.js');
+        result = memoryReviews(store);
+      } else if (command === 'memory' && a === 'archive' && args.length === 1) {
+        await idle();
+        const row = { identity: ws.identity, command: 'memory.archive' };
+        trail.record('owner.attempt', row);
+        result = store.archiveStale();
+        trail.record('owner.result', {
+          ...row,
+          status: (result as { status: string }).status,
+          archived: (result as { archived: number }).archived,
+        });
+      } else if (command === 'memory' && a === 'recover' && args.length === 1) {
+        await idle();
+        const row = { identity: ws.identity, command: 'memory.recover' };
+        trail.record('owner.attempt', row);
+        const recovered = await store.recoverMerges();
+        const value = {
+          status: recovered ? 'recovered' : 'unchanged',
+          recovered,
+        };
+        result = value;
+        trail.record('owner.result', { ...row, status: value.status });
       } else if (command === 'tick' && !args.length) {
         const { tickBackground } = await import('./background.js');
         const reminders = await tickReminders(
@@ -905,8 +972,10 @@ export async function main(
         result = { ...reminders, background };
       } else if (command === 'reminder') {
         const reminders = new Reminders(ws, clock);
-        if (a === 'list' && args.length === 1) result = reminders.list();
-        else if (a === 'show' && args.length === 2) result = reminders.list(b);
+        if (a === 'list' && args.length === 1)
+          result = reminders.list(undefined, { delivery: true });
+        else if (a === 'show' && args.length === 2)
+          result = reminders.list(b, { delivery: true });
         else if (a === 'receipts' && args.length === 1)
           result = reminderReceipts(ws);
         else if (
@@ -969,6 +1038,11 @@ export async function main(
         } else refuse(`usage: ${reminderUsage}`);
       } else if (command === 'store' && args.length >= 2) {
         const records = new RecordStore(ws, storeName(a));
+        if (
+          (b === 'list' && args.length === 2) ||
+          (b === 'show' && args.length === 3)
+        )
+          records.assertReadable();
         if (b === 'list' && args.length === 2) result = records.list();
         else if (b === 'show' && args.length === 3) result = records.show(c);
         else if (b === 'save' && args.length >= 4) {
@@ -1087,24 +1161,108 @@ export async function main(
         trail.record('owner.result', { ...row, status: 'changed', value: b });
       } else if (command === 'show' && args.length === 1)
         result = store.show(a);
-      else if (
+      else if (command === 'revisions' && args.length === 1) {
+        try {
+          result = store.revisions(a);
+        } catch (error) {
+          if (!(error instanceof Refusal) || error.message !== 'fact not found')
+            throw error;
+        }
+        if (result === undefined) {
+          for (const name of stores) {
+            const records = new RecordStore(ws, storeName(name));
+            records.assertReadable();
+            if (!records.find(a)) continue;
+            result = records.revisions(a);
+            break;
+          }
+        }
+        if (result === undefined) refuse('fact not found');
+      } else if (
         (command === 'forget' || command === 'restore') &&
         args.length === 1
       ) {
         await idle();
         result = await changeSuppression(store, trail, command, a);
       } else if (
-        (command === 'correct' && args.length === 3) ||
+        (command === 'correct' && args.length >= 3) ||
         (command === 'undo' &&
           (args.length === 1 || (args.length === 2 && /^[1-9][0-9]*$/.test(b))))
       ) {
         await idle();
-        const owner = { identity: ws.identity, command, id: a };
+        let id = a;
+        let revision = b;
+        let body = c;
+        let metadata:
+          { due?: string | null; priority?: string | null } | undefined;
+        let preserveBody = false;
+        if (command === 'correct') {
+          const values: string[] = [];
+          let due: string | null | undefined;
+          let priority: string | null | undefined;
+          const syntax =
+            'usage: correct ID REVISION BODY [--due VALUE] [--priority VALUE]';
+          for (let index = 0; index < args.length; index += 1) {
+            const key = args[index];
+            if (key === '--due' || key === '--priority') {
+              const value = args[++index];
+              if (value === undefined) refuse(syntax);
+              if (key === '--due') due = value;
+              else priority = value;
+            } else if (key.startsWith('--')) refuse(syntax);
+            else values.push(key);
+          }
+          if (values.length < 2 || values.length > 3) refuse(syntax);
+          id = values[0];
+          revision = values[1];
+          body = values[2];
+          metadata =
+            due !== undefined || priority !== undefined
+              ? { due, priority }
+              : undefined;
+          if (body === undefined) {
+            if (!metadata) refuse(syntax);
+            body = store.show(id).body;
+            preserveBody = true;
+          }
+        }
+        const owner = { identity: ws.identity, command, id };
         trail.record('owner.attempt', owner);
-        result =
-          command === 'correct'
-            ? await store.correct(a, b, c)
-            : await store.undo(a, b ? Number(b) : undefined);
+        if (command === 'correct') {
+          result = await store.correct(
+            id,
+            revision,
+            body!,
+            undefined,
+            'owner:cli',
+            undefined,
+            metadata,
+            preserveBody,
+          );
+        } else {
+          const version = b ? Number(b) : undefined;
+          let memoryError: unknown;
+          try {
+            result = await store.undo(a, version);
+          } catch (error) {
+            if (
+              !(error instanceof Refusal) ||
+              error.message !== 'fact not found'
+            )
+              throw error;
+            memoryError = error;
+          }
+          if (result === undefined) {
+            for (const name of stores) {
+              const records = new RecordStore(ws, storeName(name));
+              if (!records.find(a)) continue;
+              const undone = records.undo(a, version);
+              result = { ...undone, title: records.show(a).title };
+              break;
+            }
+          }
+          if (result === undefined) throw memoryError;
+        }
         trail.record('owner.result', {
           ...owner,
           status:

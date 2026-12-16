@@ -43,7 +43,7 @@ const memoryLimit = 12 * 1024 * 1024;
 const fileLimit = 512 * 1024;
 const maxFiles = 2_000;
 const supportedPath = new RegExp(
-  `^(?:(?:${categories.join('|')})/[^/]+\\.md|versions/[a-f0-9-]{36}/[0-9]{12}\\.md|forgotten/[a-f0-9-]{36}\\.md|forgotten\\.md)$`,
+  `^(?:(?:${categories.join('|')})/[^/]+\\.md|archive/[0-9]{4}/(?:${categories.join('|')})/[^/]+\\.md|versions/[a-f0-9-]{36}/[0-9]{12}\\.md|forgotten/[a-f0-9-]{36}\\.md|forgotten\\.md)$`,
   'u',
 );
 const storePath = new RegExp(
@@ -105,6 +105,20 @@ function readMemory(root: string, state: string) {
   for (const dir of [...categories, 'forgotten']) {
     for (const name of names(memoryPath(root, state, `${dir}/`)))
       if (!name.startsWith('.') && name.endsWith('.md')) add(`${dir}/${name}`);
+  }
+  const archive = memoryPath(root, state, 'archive/');
+  for (const year of names(archive)) {
+    if (year.startsWith('.')) continue;
+    if (!/^[0-9]{4}$/u.test(year))
+      refuse(`unsupported memory archive path: archive/${year}`);
+    for (const category of names(join(archive, year))) {
+      if (category.startsWith('.')) continue;
+      if (!(categories as readonly string[]).includes(category))
+        refuse(`unsupported memory archive path: archive/${year}/${category}`);
+      for (const name of names(join(archive, year, category)))
+        if (!name.startsWith('.') && name.endsWith('.md'))
+          add(`archive/${year}/${category}/${name}`);
+    }
   }
   for (const id of names(memoryPath(root, state, 'versions/'))) {
     if (!uuid.test(id)) refuse('invalid version directory');

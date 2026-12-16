@@ -2,9 +2,11 @@
 
 Usage: python3 pty.py NODE CLI WORKSPACE IDENTITY PASTE [cancel]
        python3 pty.py --bare NODE CLI WORKSPACE IDENTITY - URL MESSAGE
+       python3 pty.py --exec COMMAND [ARG...]
 Prints the captured terminal output. `--bare` walks the first-run setup wizard
 instead of `chat`; the PASTE slot always holds the message payload and is
-ignored in bare mode, which supplies its own URL and first message.
+ignored in bare mode, which supplies its own URL and first message. `--exec`
+runs one command under a pseudo-terminal and returns its exit code.
 """
 import os
 import pty
@@ -15,7 +17,48 @@ import termios
 import time
 
 
+def exec_under_pty(argv: list) -> int:
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvp(argv[0], argv)
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        readable, _, _ = select.select([fd], [], [], 0.2)
+        if not readable:
+            reaped, status = os.waitpid(pid, os.WNOHANG)
+            if reaped:
+                os.close(fd)
+                return os.waitstatus_to_exitcode(status)
+            continue
+        try:
+            chunk = os.read(fd, 65536)
+        except OSError:
+            chunk = b''
+        if not chunk:
+            break
+        sys.stdout.buffer.write(chunk)
+    else:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        os.close(fd)
+        return 124
+    try:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            reaped, status = os.waitpid(pid, os.WNOHANG)
+            if reaped:
+                return os.waitstatus_to_exitcode(status)
+            time.sleep(0.05)
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        return 124
+    finally:
+        os.close(fd)
+
+
 def main() -> int:
+    if sys.argv[1:2] == ['--exec']:
+        return exec_under_pty(sys.argv[2:])
     bare = '--bare' in sys.argv[1:]
     args = [value for value in sys.argv[1:] if value != '--bare']
     node, cli, workspace, identity, paste, *rest = args
@@ -49,6 +92,8 @@ def main() -> int:
         os.write(fd, b"yes\r")
         wait_for("Choose an installed local model")
         os.write(fd, b"1\r")
+        wait_for("Time zone for reminders")
+        os.write(fd, b"\r")
         wait_for("/help")
         os.write(fd, message.encode() + b"\r")
         wait_for("PTY_SETUP_REPLY")

@@ -1,3 +1,4 @@
+import { reviewFixture } from './review-fixture.mjs';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -6,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -28,7 +30,7 @@ import {
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { generateSecretKey, getPublicKey } from 'nostr-tools';
 import { unwrapEvent, wrapEvent } from 'nostr-tools/nip17';
-import { npubEncode } from 'nostr-tools/nip19';
+import { decode, npubEncode } from 'nostr-tools/nip19';
 import { isReadOnly } from '../dist/cli.js';
 import { localSocket, runGateway } from '../dist/channel.js';
 import { relayURL } from '../dist/channel-transport.js';
@@ -125,11 +127,17 @@ async function gateway(t, root, gatewayEnv = {}) {
     ]);
   });
   const socket = localSocket({
-    state: join(root, 'system', 'hermitcrab-v2', 'alpha'),
+    state: join(root, 'system', 'hermitcrab', 'alpha'),
   });
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
-    if (existsSync(socket)) return { child, socket, stderr: () => stderr };
+    if (
+      existsSync(socket) &&
+      existsSync(
+        join(root, 'system', 'hermitcrab', 'alpha', 'gateway', 'local.pid'),
+      )
+    )
+      return { child, socket, stderr: () => stderr };
     if (child.exitCode !== null) assert.fail(`gateway exited: ${stderr}`);
     await sleep(100);
   }
@@ -187,7 +195,7 @@ test('a clean home can resume setup, pick an installed model and chat without st
   t.after(() => {
     if (
       existsSync(
-        localSocket({ state: join(root, 'system', 'hermitcrab-v2', 'owner') }),
+        localSocket({ state: join(root, 'system', 'hermitcrab', 'owner') }),
       )
     )
       run(root, ['gateway', 'stop'], { identity: 'owner' });
@@ -299,7 +307,7 @@ test('a bare hc sets up a fresh home and reaches the first reply in one command'
   t.after(() => {
     if (
       existsSync(
-        localSocket({ state: join(root, 'system', 'hermitcrab-v2', 'alpha') }),
+        localSocket({ state: join(root, 'system', 'hermitcrab', 'alpha') }),
       )
     )
       run(root, ['gateway', 'stop']);
@@ -381,7 +389,7 @@ test('hosted setup requires credentials and exact consent before selecting the d
   t.after(() => {
     if (
       existsSync(
-        localSocket({ state: join(root, 'system', 'hermitcrab-v2', 'alpha') }),
+        localSocket({ state: join(root, 'system', 'hermitcrab', 'alpha') }),
       )
     )
       run(root, ['gateway', 'stop']);
@@ -454,7 +462,7 @@ test('Nostr setup provisions an external owner-only key and preserves the DM acc
   t.after(() => {
     if (
       existsSync(
-        localSocket({ state: join(root, 'system', 'hermitcrab-v2', 'alpha') }),
+        localSocket({ state: join(root, 'system', 'hermitcrab', 'alpha') }),
       )
     )
       run(root, ['gateway', 'stop'], options);
@@ -491,13 +499,10 @@ test('Nostr setup provisions an external owner-only key and preserves the DM acc
     },
   ]);
   const { id } = JSON.parse(readFileSync(join(root, 'workspace.json'), 'utf8'));
-  const keyPath = join(home, '.hermitcrab-v2-nostr', id + '.key');
+  const keyPath = join(home, '.hermitcrab-nostr', id + '.key');
   const secret = readFileSync(keyPath, 'utf8').trim();
   assert.equal(statSync(keyPath).mode & 0o777, 0o600);
-  assert.equal(
-    statSync(join(home, '.hermitcrab-v2-nostr')).mode & 0o777,
-    0o700,
-  );
+  assert.equal(statSync(join(home, '.hermitcrab-nostr')).mode & 0o777, 0o700);
   assert.ok(!setup.stdout.includes(secret) && !setup.stderr.includes(secret));
   assert.ok(!JSON.stringify(config).includes(secret));
   const assistantKey = Buffer.from(secret, 'hex');
@@ -547,7 +552,84 @@ test('Nostr setup provisions an external owner-only key and preserves the DM acc
   }
 });
 
-test('Nostr setup combines Faro defaults with the user relay without changing bindings', (t) => {
+test('Nostr account creation is private, cancellable and keeps only the user public key', (t) => {
+  const root = workspace(t);
+  assert.equal(run(root, ['config', 'set', 'timezone', 'UTC']).status, 0);
+  const home = mkdtempSync(join(tmpdir(), 'hc-nostr-private-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const gateway = join(root, 'gateway.json');
+  const terminal = (input, flags = '') =>
+    spawnSync(
+      'script',
+      [
+        '-qec',
+        '"$NODE_BIN" "$CLI" --workspace "$ROOT" --identity alpha setup --nostr ' +
+          flags,
+        '/dev/null',
+      ],
+      {
+        input,
+        encoding: 'utf8',
+        env: {
+          ...env,
+          HOME: home,
+          HERMITCRAB_NOSTR_KEY_FILE: undefined,
+          CLI: cli,
+          NODE_BIN: process.execPath,
+          ROOT: root,
+        },
+      },
+    );
+  for (const result of [
+    run(root, ['setup', '--nostr'], {
+      input: '\nyes\nyes\n\n',
+      env: { HOME: home },
+    }),
+    terminal('\nyes\nyes\n\n', '--json'),
+  ]) {
+    assert.notEqual(result.status, 0);
+    assert.ok(
+      (result.stdout + result.stderr).includes('private interactive terminal'),
+    );
+    assert.ok(
+      !result.stdout.includes('nsec1') && !result.stderr.includes('nsec1'),
+    );
+  }
+  const cancelled = terminal('\nyes\nno\n');
+  assert.notEqual(cancelled.status, 0);
+  assert.ok(cancelled.stdout.includes('nsec1'));
+  assert.equal(existsSync(gateway), false);
+  assert.equal(existsSync(join(home, '.hermitcrab-nostr')), false);
+  const result = terminal('\nyes\nyes\n\n');
+  assert.equal(result.status, 0);
+  const secret = result.stdout.match(/nsec1[a-z0-9]+/gu);
+  assert.equal(secret?.length, 1);
+  const key = decode(secret[0]).data;
+  const sender = getPublicKey(key);
+  const config = JSON.parse(readFileSync(gateway, 'utf8'));
+  assert.ok(result.stdout.includes(npubEncode(sender)));
+  assert.equal(config.bindings[0].sender, sender);
+  assert.notEqual(config.nostr.pubkey, sender);
+  assert.deepEqual(config.nostr.relays, defaultNostrRelays.map(relayURL));
+  const again = terminal('', '--json');
+  assert.equal(again.status, 0);
+  assert.ok(!again.stdout.includes('nsec1'));
+  assert.deepEqual(JSON.parse(readFileSync(gateway, 'utf8')), config);
+  for (const dir of [root, home]) {
+    for (const file of readdirSync(dir, { recursive: true })) {
+      const path = join(dir, file);
+      if (!statSync(path).isFile()) continue;
+      const data = readFileSync(path);
+      assert.ok(
+        !data.includes(secret[0]) &&
+          !data.includes(Buffer.from(key).toString('hex')) &&
+          !data.includes(key),
+      );
+    }
+  }
+});
+
+test('Nostr setup combines the default relays with the user relay without changing bindings', (t) => {
   const root = workspace(t);
   const home = mkdtempSync(join(tmpdir(), 'hc-relay-defaults-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -573,7 +655,7 @@ test('Nostr setup combines Faro defaults with the user relay without changing bi
   ]);
   assert.equal(
     existsSync(
-      localSocket({ state: join(root, 'system', 'hermitcrab-v2', 'alpha') }),
+      localSocket({ state: join(root, 'system', 'hermitcrab', 'alpha') }),
     ),
     false,
   );
@@ -601,7 +683,7 @@ test('guided Telegram setup keeps explicit ownership, private credentials and de
          result = JSON.parse(readFileSync(${JSON.stringify(inbox)}, 'utf8'))
            .filter(row => row.update_id >= (body.offset ?? 0));
          if (!result.length) await new Promise(resolve => setTimeout(resolve, 50));
-       } else if (method === 'sendChatAction') result = true;
+       } else if (method === 'sendChatAction' || method === 'setMyCommands') result = true;
        else if (method === 'sendMessage')
          result = { message_id: 10, chat: { id: Number(body.chat_id) } };
        else throw new Error('Unexpected Telegram method');
@@ -653,7 +735,7 @@ test('guided Telegram setup keeps explicit ownership, private credentials and de
       },
     ],
   });
-  const authPath = join(root, 'system', 'hermitcrab-v2', 'alpha', 'auth.json');
+  const authPath = join(root, 'system', 'hermitcrab', 'alpha', 'auth.json');
   assert.equal(statSync(authPath).mode & 0o777, 0o600);
   assert.equal(
     JSON.parse(readFileSync(authPath, 'utf8')).credentials.telegram.key,
@@ -758,7 +840,7 @@ test('guided Telegram setup keeps explicit ownership, private credentials and de
     ['delivered', 'delivered'],
   );
   const audit = readFileSync(
-    join(root, 'system', 'hermitcrab-v2', 'audit', 'audit.jsonl'),
+    join(root, 'system', 'hermitcrab', 'audit', 'audit.jsonl'),
     'utf8',
   );
   assert.match(audit, /channel.refused/);
@@ -834,7 +916,7 @@ test('local gateway owns writes while inspection stays available', async (t) => 
   assert.equal(statSync(running.socket).mode & 0o777, 0o600);
   assert.equal(
     existsSync(
-      join(root, 'system', 'hermitcrab-v2', 'alpha', 'gateway', 'local.pid'),
+      join(root, 'system', 'hermitcrab', 'alpha', 'gateway', 'local.pid'),
     ),
     true,
   );
@@ -1084,7 +1166,7 @@ test('chat starts fresh on reconnect and restart; explicit session refs resume',
   const saved = {
     root,
     identity: 'alpha',
-    state: join(root, 'system', 'hermitcrab-v2', 'alpha'),
+    state: join(root, 'system', 'hermitcrab', 'alpha'),
   };
   const connection = await connectLocal(saved);
   const notice = await connection.command('resume', []);
@@ -2026,7 +2108,7 @@ test('a due local reminder is delivered to the connected terminal', async (t) =>
   const ws = {
     root,
     identity: 'alpha',
-    state: join(root, 'system', 'hermitcrab-v2', 'alpha'),
+    state: join(root, 'system', 'hermitcrab', 'alpha'),
   };
   const connection = await connectLocal(ws);
   t.after(() => connection.close());
@@ -2064,7 +2146,7 @@ test('a due reminder is durable while no terminal is connected', async (t) => {
   const ws = {
     root,
     identity: 'alpha',
-    state: join(root, 'system', 'hermitcrab-v2', 'alpha'),
+    state: join(root, 'system', 'hermitcrab', 'alpha'),
   };
   const first = await connectLocal(ws);
   const at = new Date(Date.now() + 3000).toISOString();
@@ -2694,28 +2776,22 @@ test('settings preserve overrides and resumed models while the gateway keeps run
   assert.equal(running.child.exitCode, null);
   assert.equal(run(root, ['settings'], { identity: 'beta' }).status, 1);
   assert.equal(
-    run(root, ['config', 'set', 'background.extraction', 'first']).status,
-    0,
-  );
-  assert.equal(
-    run(root, ['config', 'set', 'background.reflection', 'second']).status,
-    0,
-  );
-  assert.equal(
-    run(root, ['config', 'set', 'background.journal', '--off']).status,
+    run(root, ['config', 'set', 'background.sleep', 'first']).status,
     0,
   );
   const status = JSON.parse(run(root, ['status', '--json']).stdout);
-  assert.match(status.background, /extraction: desk\/first \(local\)/);
-  assert.match(status.background, /reflection: desk\/second \(local\)/);
-  assert.doesNotMatch(status.background, /journal/);
+  assert.match(status.background, /sleep: desk\/first \(local\)/);
+  const retired = run(root, [
+    'config',
+    'set',
+    'background.extraction',
+    'first',
+  ]);
+  assert.equal(retired.status, 1);
+  assert.match(retired.stderr, /unknown background job/);
   assert.equal(run(root, ['gateway', 'stop']).status, 0);
   const after = JSON.parse(run(root, ['config', 'show', '--json']).stdout);
-  assert.deepEqual(after.background, {
-    extraction: 'first',
-    reflection: 'second',
-    journal: false,
-  });
+  assert.deepEqual(after.background, { sleep: 'first' });
 });
 
 test('settings add a second local connection without overwriting the first or changing the chat default', async (t) => {
@@ -2770,17 +2846,16 @@ test('settings add a second local connection without overwriting the first or ch
   assert.equal(providers.local.models[0].id, 'memory-model');
   assert.equal(new Workspace(root, 'alpha').config().defaultModel, 'chat');
   const jobs = run(root, ['settings'], {
-    input: 'memory\ndefault\ndefault\nchat\n',
+    input: 'memory\nchat\nyes\n',
   });
   assert.equal(jobs.status, 0, jobs.stderr);
   const configured = new Workspace(root, 'alpha').config();
-  assert.deepEqual(configured.policy.background, {
-    extraction: 'default',
-    reflection: 'default',
-    journal: 'chat',
-  });
-  assert.match(jobs.stderr, /extraction: local\/memory-model \(local\)/);
-  assert.match(jobs.stderr, /journal: openai\/gpt-4.1-mini \(online\)/);
+  assert.deepEqual(configured.policy.background, { sleep: 'chat' });
+  assert.match(
+    jobs.stderr,
+    /Sleep would send combined settled chat, tool failures and relevant notes/,
+  );
+  assert.match(jobs.stderr, /openai\/gpt-4.1-mini/);
   assert.equal(running.child.exitCode, null);
 });
 
@@ -2842,4 +2917,43 @@ test('Telegram authentication outage leaves real local chat and due reminders av
   const deadline = Date.now() + 5000;
   while (!reminder && Date.now() < deadline) await sleep(25);
   assert.equal(reminder?.body, 'LOCAL_OUTAGE_CANARY');
+});
+
+test('terminal review replaces only the previewed fact and dismisses without saving', async (t) => {
+  const root = workspace(t);
+  const ws = new Workspace(root, 'alpha');
+  const store = new MemoryStore(ws);
+  const original = await reviewFixture(store);
+  await gateway(t, root);
+  const terminal = spawnSync(
+    'python3',
+    [pty, process.execPath, cli, root, 'alpha', '/review'],
+    { encoding: 'utf8', timeout: 30000, env },
+  );
+  assert.equal(terminal.status, 0, terminal.stderr);
+  assert.match(terminal.stdout, /cocoa/);
+  const client = await connectLocal(ws);
+  t.after(() => client.close());
+  const { session } = await client.command('new', []);
+  let n = 0;
+  const ask = async (text) =>
+    (
+      await client.turn(
+        '20202020-2020-4020-8020-' + String(++n).padStart(12, '0'),
+        text,
+        { ref: session },
+        () => {},
+      )
+    ).text;
+  assert.match(await ask('/review'), /coffee/);
+  assert.match(await ask('Replace it'), /Replaced/);
+  assert.match(store.show(original.id).body, /cocoa/);
+  assert.match(await ask('/review'), /No pending/);
+  await store.undo(original.id);
+  assert.match(store.show(original.id).body, /coffee/);
+  await reviewFixture(store);
+  assert.match(await ask('Review my memories'), /coffee/);
+  assert.match(await ask('Dismiss'), /Dismissed/);
+  assert.match(await ask('/review'), /No pending/);
+  assert.match(store.show(original.id).body, /coffee/);
 });

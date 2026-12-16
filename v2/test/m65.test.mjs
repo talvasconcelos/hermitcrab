@@ -189,7 +189,7 @@ if (process.argv[2] === '--m65-child') {
     );
     assert.equal(killed.signal, 'SIGKILL', killed.stderr);
     const storage = await openNodeSqliteStorage(
-      join(root, 'system', 'hermitcrab-v2', 'pi.sqlite'),
+      join(root, 'system', 'hermitcrab', 'pi.sqlite'),
       { prefix: prefixFor('alpha') },
     );
     let submission;

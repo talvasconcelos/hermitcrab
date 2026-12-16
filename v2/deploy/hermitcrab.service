@@ -1,13 +1,13 @@
 # Optional systemd --user unit for the default owner workspace and ~/.local npm prefix.
 # Node 22.19+ must be on the service manager's PATH. Keep gateway.env mode 0600.
 [Unit]
-Description=HermitCrab v2 owner gateway
+Description=HermitCrab owner gateway
 Wants=network-online.target
 After=network-online.target
 
 [Service]
 Type=simple
-EnvironmentFile=-%h/.config/hermitcrab-v2/gateway.env
+EnvironmentFile=-%h/.config/hermitcrab/gateway.env
 ExecStart=%h/.local/bin/hc serve
 Restart=on-failure
 RestartSec=5s

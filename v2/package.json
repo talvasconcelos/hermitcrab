@@ -1,5 +1,5 @@
 {
-  "name": "hermitcrab-v2",
+  "name": "hermitcrab",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -8,7 +8,7 @@
   },
   "files": [
     "dist/",
-    "deploy/hermitcrab-v2.service",
+    "deploy/hermitcrab.service",
     "install.sh"
   ],
   "bundleDependencies": true,

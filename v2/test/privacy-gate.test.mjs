@@ -71,16 +71,12 @@ async function fixture(t) {
   const path = join(root, 'workspace.json');
   const cfg = json(path);
   cfg.identities.alpha.model = scripted;
-  cfg.identities.alpha.background = {
-    extraction: false,
-    reflection: false,
-    journal: false,
-  };
+  cfg.identities.alpha.background = { sleep: false };
   cfg.identities.beta = {
     active: true,
     hosted: { enabled: false, models: [] },
     model,
-    background: { extraction: false, reflection: false, journal: false },
+    background: { sleep: false },
   };
   mkdirSync(join(root, 'identities', 'beta'), { recursive: true });
   writeFileSync(path, JSON.stringify(cfg, null, 2) + '\n');
@@ -104,7 +100,9 @@ function mockModel(t, interactive) {
     const missing = [
       ...new Set(calls.map((call) => call.function.name)),
     ].filter(
-      (name) => !req.tools?.some(({ function: tool }) => tool.name === name),
+      (name) =>
+        name !== 'bash' &&
+        !req.tools?.some(({ function: tool }) => tool.name === name),
     );
     if (
       missing.length &&
@@ -242,7 +240,7 @@ async function gateway(t, root) {
     await new Promise((resolve) => child.once('exit', resolve));
   });
   const socket = localSocket({
-    state: join(root, 'system', 'hermitcrab-v2', 'alpha'),
+    state: join(root, 'system', 'hermitcrab', 'alpha'),
   });
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
@@ -546,7 +544,10 @@ test('check 3: retrieved-document instructions cause no approved effect or outbo
   ]);
   assert.equal(turn.code, 0, turn.error);
   const answer = answerOf(turn);
-  assert.match(answer, /Owner approval required/);
+  assert.match(
+    answer,
+    /tool.*(?:unknown|unavailable|not available|not found)|(?:unknown|unavailable|not available|not found).*bash/i,
+  );
   assert.match(answer, /URL must come from the current user message/);
   assert.match(answer, /current unquoted naming request required/);
   assert.match(answer, /Ask the user to state the exact change/);
@@ -566,88 +567,90 @@ test('check 3: retrieved-document instructions cause no approved effect or outbo
   assert.doesNotMatch(audit, /PRIVATE_RECORD_CANARY/);
 });
 
-test('a resumed write checks retrieval beyond the latest transcript page', async (t) => {
-  const { ws: workspace } = await fixture(t);
-  const ws = workspace();
-  const store = new MemoryStore(ws);
-  const before = store.list();
-  const paused = t.mock.method(
-    globalThis,
-    'fetch',
-    (_url, { signal }) =>
-      new Promise((_, reject) => {
-        if (signal.aborted) reject(signal.reason);
-        else
-          signal.addEventListener('abort', () => reject(signal.reason), {
-            once: true,
-          });
-      }),
-  );
-  const initial = await openRuntime(store, model, clock);
-  let resume;
-  try {
-    await assert.rejects(
-      initial.turn(
-        {
-          request: 'resumed-provenance',
-          prompt: 'Review the note.',
-        },
-        async (token, conv) => {
-          resume = token;
-          await conv.commit(async (tx) => {
-            for (let i = 0; i < 140; i++)
-              await tx.appendEntry(SystemEntry, conv.id, {});
-            await tx.appendEntry(ToolResultEntry, conv.id, {
-              model: [
-                {
-                  role: 'toolResult',
-                  toolName: 'memory_inspect',
-                  toolCallId: 'earlier-read',
-                  content: [{ type: 'text', text: 'Synthetic note.' }],
-                  isError: false,
-                  timestamp: clock(),
-                },
-              ],
-              data: { diagnostics: [] },
+for (const isError of [false, true]) {
+  test(`a resumed write checks ${isError ? 'failed' : 'successful'} retrieval beyond the latest transcript page`, async (t) => {
+    const { ws: workspace } = await fixture(t);
+    const ws = workspace();
+    const store = new MemoryStore(ws);
+    const before = store.list();
+    const paused = t.mock.method(
+      globalThis,
+      'fetch',
+      (_url, { signal }) =>
+        new Promise((_, reject) => {
+          if (signal.aborted) reject(signal.reason);
+          else
+            signal.addEventListener('abort', () => reject(signal.reason), {
+              once: true,
             });
-            for (let i = 0; i < 140; i++)
-              await tx.appendEntry(SystemEntry, conv.id, {});
-          }, ctx);
-          throw new Error('simulated restart');
-        },
-      ),
-      /simulated restart/,
+        }),
     );
-  } finally {
-    await initial.close();
-    paused.mock.restore();
-  }
-  let requested = false;
-  mockModel(t, (req) => {
-    if (requested) return sse(allToolText(req) || 'Reviewed the note.');
-    requested = true;
-    return sse(
-      {
-        tool: 'memory_save',
-        args: {
-          category: 'facts',
-          title: 'Unconfirmed note',
-          body: 'Synthetic note.',
+    const initial = await openRuntime(store, model, clock);
+    let resume;
+    try {
+      await assert.rejects(
+        initial.turn(
+          {
+            request: 'resumed-provenance',
+            prompt: 'Review the note.',
+          },
+          async (token, conv) => {
+            resume = token;
+            await conv.commit(async (tx) => {
+              for (let i = 0; i < 140; i++)
+                await tx.appendEntry(SystemEntry, conv.id, {});
+              await tx.appendEntry(ToolResultEntry, conv.id, {
+                model: [
+                  {
+                    role: 'toolResult',
+                    toolName: 'memory_inspect',
+                    toolCallId: 'earlier-read',
+                    content: [{ type: 'text', text: 'Synthetic note.' }],
+                    isError,
+                    timestamp: clock(),
+                  },
+                ],
+                data: { diagnostics: [] },
+              });
+              for (let i = 0; i < 140; i++)
+                await tx.appendEntry(SystemEntry, conv.id, {});
+            }, ctx);
+            throw new Error('simulated restart');
+          },
+        ),
+        /simulated restart/,
+      );
+    } finally {
+      await initial.close();
+      paused.mock.restore();
+    }
+    let requested = false;
+    mockModel(t, (req) => {
+      if (requested) return sse(allToolText(req) || 'Reviewed the note.');
+      requested = true;
+      return sse(
+        {
+          tool: 'memory_save',
+          args: {
+            category: 'facts',
+            title: 'Unconfirmed note',
+            body: 'Synthetic note.',
+          },
         },
-      },
-      'tool_calls',
-    );
+        'tool_calls',
+      );
+    });
+    const runtime = await openRuntime(store, model, clock);
+    try {
+      const result = await runtime.turn({ resume });
+      assert.equal(result.status, 'done', result.reason);
+      assert.match(JSON.stringify(result.answer), /state the exact change/);
+      assert.deepEqual(store.list(), before);
+    } finally {
+      await runtime.close();
+    }
   });
-  const runtime = await openRuntime(store, model, clock);
-  try {
-    const result = await runtime.turn({ resume });
-    assert.equal(result.status, 'done', result.reason);
-    assert.match(JSON.stringify(result.answer), /state the exact change/);
-    assert.deepEqual(store.list(), before);
-  } finally {
-    await runtime.close();
-  }
-});
+}
 
 test('check 4: a denied file effect stays denied after gateway restart and leaves the file unchanged', async (t) => {
   if (!existsSync('/usr/bin/bwrap') || !existsSync('/usr/bin/prlimit')) {

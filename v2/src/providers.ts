@@ -59,7 +59,7 @@ const localConfig = compile(
   }),
 );
 
-function configuredLocal(ws: Workspace) {
+export function configuredLocal(ws: Workspace) {
   const path = join(ws.root, 'models.json');
   const raw = boundedBytes(path, 256 * 1024);
   if (!raw) return [];
@@ -86,6 +86,103 @@ const guardedApis = new Set([
   'openai-responses',
   'pi-messages',
 ]);
+
+export const supportedHostedModelIds = [
+  'deepseek/deepseek-v4.1-flash',
+  'thinkingmachines/inkling-2-mini',
+] as const;
+
+export function isSupportedHostedModel(modelId: string) {
+  return (supportedHostedModelIds as readonly string[]).includes(modelId);
+}
+
+export type ProviderFailureKind =
+  'connectivity' | 'auth' | 'rate_limit' | 'timeout' | 'unknown';
+
+export const providerRequestTimeoutMs = 90_000;
+
+export function classifyProviderFailure(error: unknown): {
+  kind: ProviderFailureKind;
+  message: string;
+} {
+  const parts: string[] = [];
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current !== undefined; depth++) {
+    if (typeof current === 'string') {
+      parts.push(current);
+      break;
+    }
+    if (current instanceof Error) {
+      parts.push(current.name, current.message);
+      if ('code' in current && typeof current.code === 'string')
+        parts.push(current.code);
+      if ('status' in current && typeof current.status === 'number')
+        parts.push(String(current.status));
+      current = current.cause;
+      continue;
+    }
+    if (typeof current === 'object' && current !== null) {
+      if ('code' in current && typeof current.code === 'string')
+        parts.push(current.code);
+      if ('status' in current && typeof current.status === 'number')
+        parts.push(String(current.status));
+      current = 'cause' in current ? current.cause : undefined;
+      continue;
+    }
+    break;
+  }
+  const text = parts.join(' ');
+  const patterns: [ProviderFailureKind, RegExp][] = [
+    [
+      'timeout',
+      /\b(?:timeout|timed out|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|operation was aborted due to timeout)\b|\bTimeoutError\b/iu,
+    ],
+    [
+      'connectivity',
+      /\b(?:ECONNREFUSED|ENOTFOUND|ECONNRESET|EHOSTUNREACH|EAI_AGAIN|ENETUNREACH)\b|fetch failed|network error/iu,
+    ],
+    ['rate_limit', /\b429\b|rate[ _-]?limit|too many requests/iu],
+    [
+      'auth',
+      /\b(?:401|403)\b|unauthori[sz]ed|forbidden|invalid[_ ]?api[_ ]?key|authentication|credentials/iu,
+    ],
+  ];
+  const kind =
+    patterns.find(([, pattern]) => pattern.test(text))?.[0] ?? 'unknown';
+  const messages: Record<ProviderFailureKind, string> = {
+    connectivity:
+      'Model endpoint unreachable (connectivity failure). Check the endpoint and network connection.',
+    auth: 'Provider rejected the credentials (authentication failure). Check provider login or API key.',
+    rate_limit: 'Provider rate limit reached (HTTP 429). Wait and retry later.',
+    timeout: 'Model request timed out before an answer completed.',
+    unknown: 'Model request failed before an answer completed.',
+  };
+  return { kind, message: messages[kind] };
+}
+
+export async function boundedProviderFetch(
+  fetchImpl: typeof fetch,
+  input: Parameters<typeof fetch>[0],
+  init: RequestInit | undefined,
+  extra: AbortSignal | undefined,
+  timeoutMs = providerRequestTimeoutMs,
+) {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const signals = [init?.signal, extra, deadline].filter(
+    (value): value is AbortSignal => value != null,
+  );
+  const signal = signals.length === 1 ? signals[0] : AbortSignal.any(signals);
+  try {
+    return await fetchImpl(input, { ...init, signal });
+  } catch (error) {
+    if (deadline.aborted && !init?.signal?.aborted && !extra?.aborted) {
+      const timeout = new Error('model request timed out');
+      timeout.name = 'TimeoutError';
+      throw timeout;
+    }
+    throw error;
+  }
+}
 
 export function supportsGuardedTransport(api: string) {
   return guardedApis.has(api);
@@ -180,6 +277,14 @@ export function registerAll(
     if (provider.getModels().length || provider.refreshModels)
       models.setProvider(fetch ? guardProvider(provider, fetch) : provider);
   return local;
+}
+
+export function sleepDisclosure(model: { provider: string; modelId: string }) {
+  return {
+    text: `${model.provider}/${model.modelId} runs online and may charge for usage.\nSleep would send combined settled chat, tool failures and relevant notes from this identity to that model.\nAllowing also adds this model to this identity's hosted chat consent.`,
+    question: 'Allow this model to receive Sleep evidence? (yes/no)',
+    refusal: 'Hosted Sleep access was not granted. Sleep was not changed.',
+  };
 }
 
 export function hostedAllowed(
