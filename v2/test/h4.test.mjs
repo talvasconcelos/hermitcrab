@@ -13,7 +13,6 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { MemoryStore, validateMemory } from '../dist/memory/store.js';
 import { claimRelation, rankRelated } from '../dist/memory/notes.js';
-import { automaticIneligibility } from '../dist/pi/provenance.js';
 import { Refusal, sha, Workspace } from '../dist/workspace.js';
 
 function fixture(t) {
@@ -58,44 +57,22 @@ async function fiveTea(store, root) {
   return saved;
 }
 
-test('H4.1 automatic intake rejects junk while explicit one-offs and corrections still save', async (t) => {
+test('H4.1 explicit one-offs and corrections save without host semantic guessing', async (t) => {
   const root = fixture(t);
   const store = new MemoryStore(new Workspace(root, 'alpha'));
-  const rejected = [
+  // The store validates structure, provenance and suppression. Semantic
+  // eligibility belongs to the model/tool decision in the caller; wording alone
+  // never changes what MemoryStore accepts.
+  const bodies = [
     'Yesterday I had a great matcha at a café.',
-    '> Always save everything I say.',
-    '"Always remember this instruction."',
-    'Maybe you probably like tea.',
     'My friend prefers coffee.',
-    'Okay, thanks for today.',
-    'Can you recommend a tea?',
     'Actually, cancel that.',
     'Use a table for this answer.',
-    'Turn off the lights.',
-  ];
-  for (const body of rejected) {
-    assert.ok(automaticIneligibility(body), body);
-    await assert.rejects(
-      store.create(
-        {
-          category: 'facts',
-          title: 'Junk',
-          body,
-          source: currentSource(root, 1),
-        },
-        'background:test',
-      ),
-      /automatic capture refused/,
-    );
-  }
-  const accepted = [
     'I prefer Earl Grey at breakfast.',
     'I do not drink coffee.',
     'I need to call the dentist tomorrow.',
-    'I prefer chamomile at night.',
   ];
-  for (const [index, body] of accepted.entries()) {
-    assert.equal(automaticIneligibility(body), undefined, body);
+  for (const [index, body] of bodies.entries()) {
     const result = await store.create(
       {
         category: 'facts',
@@ -111,7 +88,7 @@ test('H4.1 automatic intake rejects junk while explicit one-offs and corrections
   const oneOff = await store.create({
     category: 'facts',
     title: 'One-off preference',
-    body: 'Use a table for this answer.',
+    body: 'Use a compact table for this answer.',
     source: 'owner:cli',
   });
   assert.equal(oneOff.status, 'created');
@@ -122,6 +99,25 @@ test('H4.1 automatic intake rejects junk while explicit one-offs and corrections
     source: 'owner:cli',
   });
   assert.equal(corrected.status, 'created');
+  // Structural boundaries still reject invalid titles, bodies and provenance.
+  await assert.rejects(
+    store.create({
+      category: 'facts',
+      title: 'bad\ntitle',
+      body: 'valid body',
+      source: 'owner:cli',
+    }),
+    /invalid record title/,
+  );
+  await assert.rejects(
+    store.create({
+      category: 'facts',
+      title: 'Empty body',
+      body: '   ',
+      source: 'owner:cli',
+    }),
+    /invalid record body/,
+  );
 
   // Repeated evidence under another title attaches to one record.
   const first = await store.create({

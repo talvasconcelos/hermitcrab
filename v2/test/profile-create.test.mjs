@@ -53,7 +53,13 @@ test('chat creates only sourced profile entries, within the cap and independentl
   const guide = () => instructions(ws, clock);
   const create = (evidence, target = 'USER.md', fields = {}) => ({
     tool: 'profile_manage',
-    args: { action: 'create', target, evidence, ...fields },
+    args: {
+      action: 'create',
+      target,
+      field: target === 'IDENTITY.md' ? 'Assistant voice' : 'Personal fact',
+      evidence,
+      ...fields,
+    },
   });
   const createField = (field, evidence, value) =>
     create(evidence, undefined, { target: undefined, field, value });
@@ -132,9 +138,7 @@ test('chat creates only sourced profile entries, within the cap and independentl
   const activity =
     'I’m putting together a classroom reading project this term.';
   const records = store.list('facts');
-  await ask(activity, [
-    createField('Occupation', activity, 'classroom reading project'),
-  ]);
+  await ask(activity, [create(activity, 'USER.md', { field: undefined })]);
   assert.equal(lastReceipt, 'Failed.');
   assert.deepEqual(await items(), []);
   assert.deepEqual(store.list('facts'), records);

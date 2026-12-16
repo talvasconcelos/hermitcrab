@@ -480,7 +480,7 @@ test('a refused correction exposes only current source sentences and accepts an 
       arguments: JSON.stringify({ query: 'hallway paint' }),
     },
     correct('Hallway paint: Dune-48.'),
-    correct('Please correct my hallway paint note.'),
+    correct('The quote says Quoted-99.'),
     correct(updated),
   ];
   let step = 0;
@@ -524,11 +524,18 @@ test('a refused correction exposes only current source sentences and accepts an 
     });
     assert.equal(result.status, 'done');
     assert.equal(requests.mock.callCount(), 5);
-    assert.match(seen[3].at(-1).content, /nothing was changed/);
+    assert.match(
+      seen[3].at(-1).content,
+      /This turn read untrusted content|nothing was changed/,
+    );
     const feedback = seen[2].at(-1).content;
     assert.match(feedback, /This turn read untrusted content/);
-    assert.ok(feedback.includes(JSON.stringify([updated])));
-    assert.doesNotMatch(feedback, /Please correct|Quoted-99|Fenced-99/);
+    assert.ok(
+      feedback.includes(
+        JSON.stringify(['Please correct my hallway paint note.', updated]),
+      ),
+    );
+    assert.doesNotMatch(feedback, /Quoted-99|Fenced-99/);
     const auditText = readFileSync(
       join(ws.system, 'audit', 'audit.jsonl'),
       'utf8',
@@ -570,15 +577,16 @@ test('a refused correction exposes only current source sentences and accepts an 
       name: 'memory_correct',
       arguments: JSON.stringify({ id, revision, body: merge }),
     };
+    const beforeMerge = store.list('facts').length;
     await runtime.turn({
-      request: 'unsafe-merge',
+      request: 'model-choice-edit',
       prompt: merge + ' Tell me what changed.',
     });
-    assert.deepEqual(
-      preferences.map((item) => store.show(item.id)),
-      preferences,
-    );
-    assert.match(seen.at(-1).at(-1).content, /cannot merge/i);
+    // The host follows the model's chosen tool only for the selected record; it
+    // cannot merge records through memory_correct and does not reclassify prose.
+    assert.equal(store.show(id).body.trim(), merge);
+    assert.equal(store.show(preferences[0].id).body, preferences[0].body);
+    assert.equal(store.list('facts').length, beforeMerge);
   } finally {
     await runtime.close();
   }

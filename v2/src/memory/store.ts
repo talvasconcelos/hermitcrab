@@ -49,7 +49,6 @@ import {
 import { Audit } from '../audit.js';
 import { allow } from '../policy.js';
 import { Journal } from '../stores.js';
-import { automaticIneligibility } from '../pi/provenance.js';
 import {
   analyzeClaim,
   canonicalTerm,
@@ -1161,13 +1160,6 @@ export class MemoryStore {
     )
       refuse('invalid fact provenance');
     const category = input.category;
-    const automatic =
-      typeof taskId === 'string' && taskId.startsWith('background:');
-    if (automatic && category !== 'reflections') {
-      const reason = automaticIneligibility(body);
-      if (reason)
-        refuse(`automatic capture refused: ${reason}`, 'capture_ineligible');
-    }
     const { due, priority } = scheduleFields(input.due, input.priority);
     if (
       (due !== undefined || priority !== undefined) &&

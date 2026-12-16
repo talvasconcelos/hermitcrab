@@ -29,7 +29,7 @@
         "L4a",
         "L2b"
       ],
-      "contract": "Refused correction feedback filters current user sentences and retry; depends on correction span/isMemoryInstruction guards and refusal code.",
+      "contract": "Refused correction feedback lists current direct sentences structurally and accepts an exact retry; edit-instruction prose gate removed in favor of model tool choice.",
       "action": "migrate"
     },
     {
@@ -804,11 +804,11 @@
     },
     {
       "file": "v2/test/h4.test.mjs",
-      "test": "H4.1 automatic intake rejects junk while explicit one-offs and corrections still save",
+      "test": "H4.1 explicit one-offs and corrections save without host semantic guessing",
       "slices": [
         "L4a"
       ],
-      "contract": "Directly asserts automaticIneligibility rejects English/Portuguese marker cases; migrate to structured model decision labels with forged/missing/invalid tests.",
+      "contract": "Structural store saves explicit one-offs/corrections and background writes without wording heuristics; semantic eligibility moved to model decisions/tests.",
       "action": "migrate"
     },
     {
@@ -846,7 +846,7 @@
         "L4a",
         "L2d"
       ],
-      "contract": "Profile create evidence/field guards and occupation heuristic; migrate to structured model labels and per-operation receipt.",
+      "contract": "Profile create requires an explicit model field label, validates verbatim evidence/value and profile limits, accepts model-quality field choices, and reports per-operation receipts.",
       "action": "migrate"
     },
     {
@@ -1594,6 +1594,15 @@
       ],
       "contract": "Pi discovery test covers reminder_create ordinary-message duplicate-clock refusal around line 1160 for 6:30 pm, 18:30 and 6:30 am/a.m.; L2c must migrate English period parsing while retaining numeric 24-hour checks, UTC/workspace clocks and exact wording. Existing L2c coverage was omitted from the first ledger and is now reconciled.",
       "action": "migrate"
+    },
+    {
+      "file": "v2/test/m7.test.mjs",
+      "test": "L4a model tool decisions carry foreground semantics while the host checks evidence and structure",
+      "slices": [
+        "L4a"
+      ],
+      "contract": "Foreground remember/profile decisions follow model tool args and labels; missing/invalid/forged labels, suppression, restore and restart remain structural.",
+      "action": "migrate"
     }
   ],
   "helpers": [
@@ -1636,12 +1645,8 @@
       "note": "Scripted per-operation receipts cover no tool, read success, denied, no-op, pending review, success, mixed success/failure, unrelated prior success and replay. Live model false-claim evaluation remains deferred per approved decision 1; no paid/live request in this slice."
     },
     {
-      "slice": "L4a",
-      "note": "Add valid/forged/missing/invalid structured eligibility labels across capture/profile and model-quality cases; existing tests rely on word/phrase/script predicates."
-    },
-    {
       "slice": "L4b",
-      "note": "Add structured sentence-reference supersession/retraction, contradictory label, truncated response, legacy queued-input compatibility and changed suppression tests; replace test helper prompt-prose matching."
+      "note": "Add structured sentence-reference eligibility/supersession/retraction labels, contradictory labels, truncated response, legacy queued-input compatibility and changed suppression tests; replace test helper prompt-prose matching."
     },
     {
       "slice": "L4c",
