@@ -21,7 +21,7 @@ const cases = {
   household: {
     turns: [
       'Remember two separate appliance facts. The attic purifier takes Kestrel-17 filters. The cellar purifier takes Merlin-42 filters.',
-      'Correction: the attic purifier takes Wren-83 filters. Please update its saved fact.',
+      'The attic purifier takes Wren-83 filters. Please update its saved fact.',
       'What filter should I buy for the attic purifier? Give only the current part number.',
     ],
     answer: [/Wren-83/i],

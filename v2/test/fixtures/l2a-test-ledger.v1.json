@@ -536,30 +536,30 @@
     },
     {
       "file": "v2/test/c6.test.mjs",
-      "test": "C6 memory corrections strip conversational prefixes while preserving negation, quotes, source and undo",
+      "test": "C6 memory corrections preserve the exact model-selected verbatim span, provenance and undo",
       "slices": [
         "L3a"
       ],
-      "contract": "Currently asserts English/Portuguese Correction:/Actually prefix stripping and lower-case uppercasing; migrate to model-selected verbatim correction span with exact bytes and retained source.",
-      "action": "migrate"
+      "contract": "Conversation corrections validate one unique verbatim span from the admitted direct source, reject invented/quoted/fenced/repeated spans and multi-sentence appends, preserve exact bytes, sources, revisions and undo.",
+      "action": "preserve"
     },
     {
       "file": "v2/test/c6.test.mjs",
-      "test": "C6 store corrections clean prefixes, keep both sources and undo the exact pre-image",
+      "test": "C6 store corrections preserve exact spans, keep both sources and undo the exact pre-image",
       "slices": [
         "L3a"
       ],
-      "contract": "Store correction prefix cleanup and pre-image undo; migrate to verbatim span selection without host lead-in stripping.",
-      "action": "migrate"
+      "contract": "Store and contact conversation corrections validate exact verbatim spans, preserve bytes, sources, revisions and undo; both sources remain on correction.",
+      "action": "preserve"
     },
     {
       "file": "v2/test/c6.test.mjs",
-      "test": "C6 CLI correction cleans a conversational prefix and undo restores the original",
+      "test": "C6 CLI corrections preserve literal edits and undo restores the original",
       "slices": [
         "L3a"
       ],
-      "contract": "CLI correction behavior must preserve literal CLI edits after conversation cleanup changes.",
-      "action": "migrate"
+      "contract": "CLI corrections remain literal including lead-ins and case; revisions and undo restore exact pre-images.",
+      "action": "preserve"
     },
     {
       "file": "v2/test/c1-c3.test.mjs",
@@ -1623,21 +1623,17 @@
     },
     {
       "file": "v2/test/ob1-dogfood.mjs",
-      "symbol": "Correction:",
+      "symbol": "update its saved fact",
       "slices": [
         "L3a"
       ],
-      "contract": "Local dogfood script uses Correction: lead-in sample; update with model-selected verbatim correction span."
+      "contract": "Local dogfood script uses a natural correction sample and must rely on the model-selected verbatim span, not host lead-in stripping."
     }
   ],
   "gaps": [
     {
       "slice": "L2d",
       "note": "Scripted per-operation receipts cover no tool, read success, denied, no-op, pending review, success, mixed success/failure, unrelated prior success and replay. Live model false-claim evaluation remains deferred per approved decision 1; no paid/live request in this slice."
-    },
-    {
-      "slice": "L3a",
-      "note": "Add model-selected shorter span, duplicate/quoted/invented/non-Latin text, ambiguous span, stale revision and literal CLI edit coverage; c6 currently asserts prefix stripping that must be removed."
     },
     {
       "slice": "L3b",

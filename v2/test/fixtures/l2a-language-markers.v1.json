@@ -9556,16 +9556,6 @@
     },
     {
       "file": "src/pi/runtime.ts",
-      "symbol": "<module>.openRuntime",
-      "kind": "lookup-object",
-      "operation": "object-literal",
-      "field": "writePayloads",
-      "fingerprint": "a19a4ba80889216a",
-      "occurrence": 1,
-      "note": "reviewed protocol tool/schema/status/HTML lookup table"
-    },
-    {
-      "file": "src/pi/runtime.ts",
       "symbol": "<module>.openRuntime.scratchpad",
       "kind": "equality",
       "operation": "===",
@@ -10423,16 +10413,6 @@
       "fingerprint": "c563d9cde3199553",
       "occurrence": 1,
       "note": "reviewed protocol enum/status/configuration/CLI value comparison"
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>.openRuntime",
-      "kind": "lookup-object",
-      "operation": "object-literal",
-      "field": "writePayloads",
-      "fingerprint": "a19a4ba80889216a",
-      "occurrence": 2,
-      "note": "reviewed protocol tool/schema/status/HTML lookup table"
     },
     {
       "file": "src/pi/runtime.ts",
@@ -12161,16 +12141,6 @@
       "operation": "regex",
       "field": "pattern",
       "fingerprint": "d674f7bf4096ca0d",
-      "occurrence": 1,
-      "note": "reviewed path, ID, schema, timestamp, control-character, URL/HTML or Markdown structural pattern"
-    },
-    {
-      "file": "src/records.ts",
-      "symbol": "<module>",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "field": "pattern",
-      "fingerprint": "4745774bb4e58458",
       "occurrence": 1,
       "note": "reviewed path, ID, schema, timestamp, control-character, URL/HTML or Markdown structural pattern"
     },
@@ -14953,55 +14923,59 @@
       "fingerprint": "152e53ac9b82b9c8",
       "occurrence": 1,
       "note": "reviewed Pi entry edit action enum comparison"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime",
+      "kind": "lookup-object",
+      "operation": "object-literal",
+      "field": "writePayloads",
+      "fingerprint": "a2b1ab4db46144c1",
+      "occurrence": 1,
+      "note": "reviewed protocol tool/schema/status/HTML lookup table"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime",
+      "kind": "lookup-object",
+      "operation": "object-literal",
+      "field": "writePayloads",
+      "fingerprint": "a2b1ab4db46144c1",
+      "occurrence": 2,
+      "note": "reviewed protocol tool/schema/status/HTML lookup table"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime",
+      "kind": "lookup-object",
+      "operation": "object-literal",
+      "field": "correctionPayloads",
+      "fingerprint": "549250e5b468bdb3",
+      "occurrence": 1,
+      "note": "reviewed protocol correction tool argument selector map"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.person_profile",
+      "kind": "equality",
+      "operation": "===",
+      "field": "action",
+      "fingerprint": "4db391ac2393820a",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.person_profile",
+      "kind": "equality",
+      "operation": "===",
+      "field": "action",
+      "fingerprint": "4db391ac2393820a",
+      "occurrence": 2,
+      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
     }
   ],
   "violations": [
-    {
-      "file": "src/records.ts",
-      "symbol": "<module>",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "65a75737da3622bd",
-      "occurrence": 1,
-      "preview": "/^[ \\t]*(?:(?:actually|correction|corrected|sorry|i['’]m sorry|i am sorry|sorry about that|my mistake|apologies|wait|no wait|hold on|hang on|i mean|i meant|well|oh|ah|hmm+|um+|uh+|no|nope|yes|yeah|ok|okay)|(?:na verdade|",
-      "slice": "L3a",
-      "category": "correction lead-in prose stripping and capitalization",
-      "input": "Correction body from chat/model tool correction",
-      "decision": "Strip leading discourse markers and re-capitalize first letter before storing correction",
-      "replacement": "Remove correctionPrefix and stripping/capitalization; model selects intended verbatim span from admitted direct source under correction contract; preserve complete source/revision and literal CLI edits.",
-      "tests": [
-        "c6",
-        "c1-c3",
-        "c4-c5",
-        "providers",
-        "m7",
-        "cutover-durable"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/records.ts",
-      "symbol": "<module>.cleanCorrectionBody",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "1485d0b74b9fcf59",
-      "occurrence": 1,
-      "preview": "/^([\\p{L}][\\p{L}\\p{M}]*)/u",
-      "slice": "L3a",
-      "category": "correction lead-in prose stripping and capitalization",
-      "input": "Correction body from chat/model tool correction",
-      "decision": "Strip leading discourse markers and re-capitalize first letter before storing correction",
-      "replacement": "Remove correctionPrefix and stripping/capitalization; model selects intended verbatim span from admitted direct source under correction contract; preserve complete source/revision and literal CLI edits.",
-      "tests": [
-        "c6",
-        "c1-c3",
-        "c4-c5",
-        "providers",
-        "m7",
-        "cutover-durable"
-      ],
-      "autoStructural": "structural-unicode-or-ascii-pattern"
-    },
     {
       "file": "src/background.ts",
       "symbol": "<module>",
@@ -16687,20 +16661,6 @@
       "replacement": "Move semantic eligibility to model structured output; keep only structural length/provenance validation.",
       "tests": [
         "h4",
-        "m7"
-      ]
-    },
-    {
-      "file": "src/records.ts",
-      "symbol": "cleanCorrectionBody",
-      "lines": "514-519",
-      "slice": "L3a",
-      "category": "automatic capitalization after prefix removal",
-      "input": "Correction body",
-      "decision": "Uppercase first letter of a lower-case word after stripping lead-in",
-      "replacement": "No host capitalization; preserve exact model-selected verbatim span.",
-      "tests": [
-        "c6",
         "m7"
       ]
     },

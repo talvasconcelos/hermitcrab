@@ -4,7 +4,6 @@ import { basename, dirname, join, relative } from 'node:path';
 import {
   categories,
   claimsOf,
-  cleanCorrectionBody,
   compose,
   correctedRecord,
   derivedTitle,
@@ -2154,9 +2153,7 @@ export class MemoryStore {
     source?: string,
     chat?: { append: boolean; replace?: string },
     metadata?: { due?: string | null; priority?: string | null },
-    preserveBody = false,
   ) {
-    if (!preserveBody) body = cleanCorrectionBody(body);
     if (!body.trim() || body.length > 32_768 || body.includes('\0'))
       refuse('invalid correction body');
     if (
@@ -2338,7 +2335,6 @@ export class MemoryStore {
     source?: string,
   ) {
     if (!/^[a-f0-9]{8,64}$/u.test(claimId)) refuse('invalid claim ID');
-    text = cleanCorrectionBody(text);
     if (!text.trim() || text.length > 32_768 || /[\u0000\r\n]/u.test(text))
       refuse('invalid correction body');
     if (

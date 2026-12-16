@@ -1195,7 +1195,6 @@ export async function main(
         let body = c;
         let metadata:
           { due?: string | null; priority?: string | null } | undefined;
-        let preserveBody = false;
         if (command === 'correct') {
           const values: string[] = [];
           let due: string | null | undefined;
@@ -1223,7 +1222,6 @@ export async function main(
           if (body === undefined) {
             if (!metadata) refuse(syntax);
             body = store.show(id).body;
-            preserveBody = true;
           }
         }
         const owner = { identity: ws.identity, command, id };
@@ -1237,7 +1235,6 @@ export async function main(
             'owner:cli',
             undefined,
             metadata,
-            preserveBody,
           );
         } else {
           const version = b ? Number(b) : undefined;

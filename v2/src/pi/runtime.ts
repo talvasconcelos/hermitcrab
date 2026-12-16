@@ -58,7 +58,6 @@ import { isTextDocument } from '../channel-transport.js';
 import { memoryCategory, type MemoryStore } from '../memory/store.js';
 import {
   categories,
-  cleanCorrectionBody,
   knowledgeCollections,
   sources,
   stores,
@@ -1113,8 +1112,19 @@ export async function openRuntime(
             )
           : [],
       scratchpad: (args) => (args.action === 'write' ? strings(args.body) : []),
+      person_profile: (args) =>
+        args.action === 'update' ? strings(args.notes) : [],
       profile_manage: (args) =>
         args.action === 'correct' ? strings(args.bullet) : [],
+    };
+    const correctionPayloads: Record<
+      string,
+      (args: Record<string, unknown>) => string[]
+    > = {
+      memory_correct: (args) => strings(args.body, args.append),
+      store_correct: (args) => strings(args.body),
+      person_profile: (args) =>
+        args.action === 'update' ? strings(args.notes) : [],
     };
     const metadataFields: Record<string, string[]> = {
       memory_correct: ['due', 'priority'],
@@ -1173,6 +1183,24 @@ export async function openRuntime(
           'bad_argument',
         );
       const tainted = await retrievedThisTurn(id);
+      const spans = correctionPayloads[name]?.(args) ?? [];
+      if (spans.length) {
+        const direct = directUserText(await admittedText(id));
+        for (const value of spans) {
+          if (!value.trim()) continue;
+          const at = direct.indexOf(value);
+          if (at >= 0 && direct.indexOf(value, at + 1) >= 0)
+            refuse(
+              'That span appears more than once in the current user message. Ask which one the user means or select one unique exact span verbatim from the current user message. Nothing was changed.',
+              'bad_argument',
+            );
+          if (at < 0 && !tainted)
+            refuse(
+              'Select one exact span copied verbatim from the current user message, excluding Markdown quotes and fences. Nothing was changed. If no exact span fits, ask the user for a complete sentence.',
+              'bad_argument',
+            );
+        }
+      }
       if (!tainted) return;
       const normalize = (value: string) =>
         value
@@ -1899,7 +1927,7 @@ export async function openRuntime(
         defineTool({
           name: 'memory_correct',
           description:
-            'Edit one inspected record. Cannot merge. Append only a detail of this fact; save independent facts separately. Use body to replace one paragraph. Preserve unrelated facts. Leading conversational lead-ins are stripped from replacements while quoted wording and negation stay. For a task or goal, also set due and/or priority (p1 high, p2 normal, p3 low); due and body commit atomically. Do not retry unresolved corrections.',
+            'Edit one inspected record. Cannot merge. Append only a detail of this fact; save independent facts separately. Use body to replace one paragraph. Preserve unrelated facts. Copy one unique exact span from current unquoted input, no rewriting; ask if missing/repeated. For a task or goal, also set due and/or priority (p1 high, p2 normal, p3 low); due and body commit atomically. Do not retry unresolved corrections.',
           parameters: obj({
             id: str(),
             revision: str(),
@@ -1971,8 +1999,8 @@ export async function openRuntime(
                   args.replace !== undefined
                 )
                   refuse('replace requires body, not append', 'bad_argument');
-                const preserveBody = body === undefined && append === undefined;
-                const record = preserveBody ? store.show(args.id) : undefined;
+                const metadataOnly = body === undefined && append === undefined;
+                const record = metadataOnly ? store.show(args.id) : undefined;
                 return store.correct(
                   args.id,
                   args.revision,
@@ -1985,7 +2013,6 @@ export async function openRuntime(
                       ? { append: true, replace: args.replace }
                       : undefined,
                   metadata,
-                  preserveBody,
                 );
               },
             ),
@@ -2191,7 +2218,7 @@ export async function openRuntime(
         defineTool({
           name: 'store_correct',
           description:
-            'Replace the Markdown body of a projects or lists record, or the body and/or contact role of a people record, by exact ID and revision from inspection. Leading conversational lead-ins are stripped from the body; quoted wording and negation stay. Do not retry a stale correction.',
+            'Replace the Markdown body of a projects or lists record, or the body and/or contact role of a people record, by exact ID and revision from inspection. Copy one unique exact span from current unquoted input, no rewriting; ask if missing/repeated. Do not retry a stale correction.',
           parameters: obj({
             store: oneOf(['projects', 'lists', 'people']),
             id: str(),
@@ -2223,9 +2250,7 @@ export async function openRuntime(
                   return records.update(
                     args.id,
                     args.revision,
-                    args.body === undefined
-                      ? item.body
-                      : cleanCorrectionBody(args.body),
+                    args.body === undefined ? item.body : args.body,
                     args.role !== undefined ? { role: args.role } : undefined,
                     source,
                   );
@@ -2236,7 +2261,7 @@ export async function openRuntime(
                 return records.update(
                   args.id,
                   args.revision,
-                  cleanCorrectionBody(args.body),
+                  args.body,
                   undefined,
                   source,
                 );
@@ -3002,10 +3027,7 @@ export async function openRuntime(
                     args.notes === undefined
                       ? []
                       : [...body.matchAll(interaction)].map(([line]) => line);
-                  const notes =
-                    args.notes === undefined
-                      ? body
-                      : cleanCorrectionBody(args.notes);
+                  const notes = args.notes === undefined ? body : args.notes;
                   return people.update(
                     args.id,
                     args.revision,

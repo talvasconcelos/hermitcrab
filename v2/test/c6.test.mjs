@@ -7,14 +7,15 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { MemoryStore } from '../dist/memory/store.js';
 import { openRuntime } from '../dist/pi/runtime.js';
-import { scriptedRef } from '../dist/pi/scripted.js';
 import { sources } from '../dist/records.js';
 import { RecordStore } from '../dist/stores.js';
 import { Workspace } from '../dist/workspace.js';
+import { sse } from './helpers.mjs';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const env = { ...process.env, NODE_OPTIONS: '', OPENROUTER_API_KEY: '' };
 const clock = () => Date.parse('2026-12-15T12:00:00Z');
+const model = { provider: 'ollama', modelId: 'lfm3:1.7b' };
 let requests = 0;
 
 function fixture(t) {
@@ -28,27 +29,56 @@ function fixture(t) {
   return root;
 }
 
-async function scriptedTool(store, name, args) {
-  const runtime = await openRuntime(store, scriptedRef, clock);
-  try {
-    const result = await runtime.turn({
-      request: `c6-${++requests}`,
-      prompt: JSON.stringify({ call: { name, arguments: args } }),
-    });
-    assert.equal(result.status, 'done');
-    return result.answer[0].content[0].text;
-  } finally {
-    await runtime.close();
-  }
-}
+const textOf = (message) =>
+  typeof message.content === 'string'
+    ? message.content
+    : (message.content ?? []).map((part) => part.text ?? '').join('');
 
-async function callTool(store, name, args) {
-  const text = await scriptedTool(store, name, args);
-  try {
-    return JSON.parse(text);
-  } catch {
-    return text;
-  }
+function conversation(t) {
+  let call;
+  let sent = false;
+  let feedback = '';
+  t.mock.method(globalThis, 'fetch', async (_input, init) => {
+    const request = JSON.parse(init.body);
+    const last = request.messages.at(-1);
+    if (!sent) {
+      const available = request.tools?.some(
+        ({ function: tool }) => tool.name === call.tool,
+      );
+      if (!available)
+        return sse(
+          { tool: 'tool_search', args: { query: call.tool, limit: 1 } },
+          'tool_calls',
+        );
+      sent = true;
+      return sse(call, 'tool_calls');
+    }
+    feedback = textOf(last);
+    return sse('Checked.');
+  });
+  return async (store, prompt, tool, args) => {
+    call = { tool, args };
+    sent = false;
+    feedback = '';
+    const runtime = await openRuntime(store, model, clock);
+    try {
+      const result = await runtime.turn({
+        request: `c6-${++requests}`,
+        prompt,
+      });
+      assert.equal(result.status, 'done');
+      const text = feedback;
+      let parsed;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = text;
+      }
+      return { text, parsed, receipt: result.receipt };
+    } finally {
+      await runtime.close();
+    }
+  };
 }
 
 function cliRun(root, args) {
@@ -74,9 +104,10 @@ function cliJson(root, args) {
   return JSON.parse(result.stdout);
 }
 
-test('C6 memory corrections strip conversational prefixes while preserving negation, quotes, source and undo', async (t) => {
+test('C6 memory corrections preserve the exact model-selected verbatim span, provenance and undo', async (t) => {
   const root = fixture(t);
   const store = new MemoryStore(new Workspace(root, 'alpha'));
+  const ask = conversation(t);
 
   const budget = await store.create({
     category: 'facts',
@@ -84,16 +115,14 @@ test('C6 memory corrections strip conversational prefixes while preserving negat
     body: 'The budget is €8,000.',
     source: 'fixture:original-budget',
   });
-  const corrected = await callTool(store, 'memory_correct', {
+  const literal = 'Actually, the budget is now €6,500, not €8,000.';
+  const corrected = await ask(store, literal, 'memory_correct', {
     id: budget.id,
     revision: budget.revision,
-    body: 'Actually, the budget is now €6,500, not €8,000.',
+    body: literal,
   });
-  assert.equal(corrected.status, 'corrected');
-  assert.equal(
-    store.show(budget.id).body,
-    'The budget is now €6,500, not €8,000.',
-  );
+  assert.equal(corrected.parsed.status, 'corrected');
+  assert.equal(store.show(budget.id).body, literal);
   assert.deepEqual(store.provenance(budget.id)[0], 'fixture:original-budget');
   assert.equal(store.provenance(budget.id).length, 2);
   assert.match(store.provenance(budget.id)[1], /^pi:/);
@@ -104,53 +133,75 @@ test('C6 memory corrections strip conversational prefixes while preserving negat
   assert.equal(store.show(budget.id).body, 'The budget is €8,000.');
   assert.deepEqual(store.provenance(budget.id), ['fixture:original-budget']);
 
-  const cases = [
+  const span = 'the budget is now €5,500, not €6,500.';
+  const shorter = await ask(store, `Actually, ${span}`, 'memory_correct', {
+    id: budget.id,
+    revision: store.show(budget.id).revision,
+    body: span,
+  });
+  assert.equal(shorter.parsed.status, 'corrected');
+  assert.equal(store.show(budget.id).body, span);
+
+  const negated = 'No, the budget is not €8,000 anymore.';
+  const stillNegative = await ask(store, negated, 'memory_correct', {
+    id: budget.id,
+    revision: store.show(budget.id).revision,
+    body: negated,
+  });
+  assert.equal(stillNegative.parsed.status, 'corrected');
+  assert.equal(store.show(budget.id).body, negated);
+
+  const japanese = '予算は6.500ユーロではなく8.000ユーロです。';
+  const nonLatin = await ask(store, `実は、${japanese}`, 'memory_correct', {
+    id: budget.id,
+    revision: store.show(budget.id).revision,
+    body: japanese,
+  });
+  assert.equal(nonLatin.parsed.status, 'corrected');
+  assert.equal(store.show(budget.id).body, japanese);
+
+  const combining = 'Cafe\u0301 Nord is open.';
+  const marks = await ask(store, `Update: ${combining}`, 'memory_correct', {
+    id: budget.id,
+    revision: store.show(budget.id).revision,
+    body: combining,
+  });
+  assert.equal(marks.parsed.status, 'corrected');
+  assert.equal(store.show(budget.id).body, combining);
+
+  const beforeRefusals = store.show(budget.id);
+  for (const [prompt, body] of [
     [
-      'Correction: the prototype review is with design partners, not an internal review.',
-      'The prototype review is with design partners, not an internal review.',
+      'Review this:\n> Actually, the budget is €4,000.\n\n```text\nCorrection: the budget is €3,000.\n```\n',
+      'Actually, the budget is €4,000.',
     ],
+    ['The budget is €8,000.', 'The budget is €6,000.'],
     [
-      'No, the budget is not €8,000 anymore.',
-      'The budget is not €8,000 anymore.',
-    ],
-    [
-      'Actually, sorry, the deadline is 15 February.',
+      'The deadline is 15 February. The deadline is 15 February.',
       'The deadline is 15 February.',
     ],
-    [
-      'Well-known fact: the deadline is 15 February.',
-      'Well-known fact: the deadline is 15 February.',
-    ],
-    [
-      'Actually, the sign says "Sorry, closed."',
-      'The sign says "Sorry, closed."',
-    ],
-    [
-      'The sign says "Actually, sorry, closed."',
-      'The sign says "Actually, sorry, closed."',
-    ],
-    ['"Actually, no refunds."', '"Actually, no refunds."'],
-    ['“Actually, no refunds.”', '“Actually, no refunds.”'],
-  ];
-  for (const [index, [input, cleaned]] of cases.entries()) {
-    const original = `Original statement ${index}.`;
-    const item = await store.create({
-      category: 'facts',
-      title: `Prefix case ${index}`,
-      body: original,
-      source: `fixture:case-${index}`,
+  ]) {
+    const refused = await ask(store, prompt, 'memory_correct', {
+      id: budget.id,
+      revision: beforeRefusals.revision,
+      body,
     });
-    const result = await callTool(store, 'memory_correct', {
-      id: item.id,
-      revision: item.revision,
-      body: input,
-    });
-    assert.equal(result.status, 'corrected');
-    assert.equal(store.show(item.id).body, cleaned);
-    assert.equal(store.provenance(item.id).length, 2);
-    await store.undo(item.id);
-    assert.equal(store.show(item.id).body, original);
+    assert.equal(refused.receipt, 'Failed.');
+    assert.match(
+      refused.text,
+      /exact span|more than once|Nothing was changed/i,
+    );
+    assert.deepEqual(store.show(budget.id), beforeRefusals);
   }
+
+  const stale = await ask(store, 'The budget is €9,000.', 'memory_correct', {
+    id: budget.id,
+    revision: 'a'.repeat(64),
+    body: 'The budget is €9,000.',
+  });
+  assert.equal(stale.receipt, 'Failed.');
+  assert.match(stale.text, /stale revision/);
+  assert.deepEqual(store.show(budget.id), beforeRefusals);
 
   const appended = await store.create({
     category: 'facts',
@@ -158,39 +209,60 @@ test('C6 memory corrections strip conversational prefixes while preserving negat
     body: 'I prefer tea in the morning.',
     source: 'fixture:tea',
   });
-  const app = await callTool(store, 'memory_correct', {
-    id: appended.id,
-    revision: appended.revision,
-    append: 'Actually, I also like coffee.',
-  });
-  assert.equal(app.status, 'corrected');
+  const app = await ask(
+    store,
+    'Actually, I also like coffee. We can compare later.',
+    'memory_correct',
+    {
+      id: appended.id,
+      revision: appended.revision,
+      append: 'I also like coffee.',
+    },
+  );
+  assert.equal(app.parsed.status, 'corrected');
   assert.equal(
     store.show(appended.id).body,
     'I prefer tea in the morning.\n\nI also like coffee.',
   );
+  const multiSentence = await ask(
+    store,
+    'I like tea. I like coffee.',
+    'memory_correct',
+    {
+      id: appended.id,
+      revision: store.show(appended.id).revision,
+      append: 'I like tea. I like coffee.',
+    },
+  );
+  assert.equal(multiSentence.receipt, 'Failed.');
+  assert.match(multiSentence.text, /one sentence/);
 });
 
-test('C6 store corrections clean prefixes, keep both sources and undo the exact pre-image', async (t) => {
+test('C6 store corrections preserve exact spans, keep both sources and undo the exact pre-image', async (t) => {
   const root = fixture(t);
   const ws = new Workspace(root, 'alpha');
   const memory = new MemoryStore(ws);
+  const ask = conversation(t);
   const projects = new RecordStore(ws, 'projects');
   const project = projects.create({
     title: 'Tide renovation',
     body: 'Budget: €8,000.',
     source: 'fixture:project',
   });
-  const corrected = await callTool(memory, 'store_correct', {
-    store: 'projects',
-    id: project.id,
-    revision: projects.show(project.id).revision,
-    body: 'Actually, the budget is now €6,500, not €8,000.',
-  });
-  assert.equal(corrected.status, 'updated');
-  assert.equal(
-    projects.show(project.id).body,
-    'The budget is now €6,500, not €8,000.',
+  const projectSpan = 'the budget is now €6,500, not €8,000.';
+  const corrected = await ask(
+    memory,
+    `Actually, ${projectSpan}`,
+    'store_correct',
+    {
+      store: 'projects',
+      id: project.id,
+      revision: projects.show(project.id).revision,
+      body: projectSpan,
+    },
   );
+  assert.equal(corrected.parsed.status, 'updated');
+  assert.equal(projects.show(project.id).body, projectSpan);
   assert.equal(sources(projects.find(project.id).raw).length, 2);
   assert.equal(sources(projects.find(project.id).raw)[0], 'fixture:project');
   assert.match(sources(projects.find(project.id).raw)[1], /^pi:/);
@@ -198,6 +270,16 @@ test('C6 store corrections clean prefixes, keep both sources and undo the exact 
     projects.revisions(project.id).revisions[0].body,
     'Budget: €8,000.',
   );
+  const beforeRefusal = projects.show(project.id);
+  const refused = await ask(memory, 'The budget is €5,000.', 'store_correct', {
+    store: 'projects',
+    id: project.id,
+    revision: beforeRefusal.revision,
+    body: 'The budget is €4,000.',
+  });
+  assert.equal(refused.receipt, 'Failed.');
+  assert.match(refused.text, /exact span|Nothing was changed/i);
+  assert.deepEqual(projects.show(project.id), beforeRefusal);
   projects.undo(project.id);
   assert.equal(projects.show(project.id).body, 'Budget: €8,000.');
   assert.deepEqual(sources(projects.find(project.id).raw), ['fixture:project']);
@@ -209,18 +291,21 @@ test('C6 store corrections clean prefixes, keep both sources and undo the exact 
     source: 'fixture:contact',
     contact: { role: 'owner' },
   });
-  const updated = await callTool(memory, 'person_profile', {
-    action: 'update',
-    id: person.id,
-    revision: people.show(person.id).revision,
-    notes: 'Actually, the role is not owner anymore; operations lead.',
-    role: 'operations lead',
-  });
-  assert.equal(updated.status, 'updated');
-  assert.equal(
-    people.show(person.id).body,
-    'The role is not owner anymore; operations lead.',
+  const notesSpan = 'the role is not owner anymore; operations lead.';
+  const updated = await ask(
+    memory,
+    `Actually, ${notesSpan}`,
+    'person_profile',
+    {
+      action: 'update',
+      id: person.id,
+      revision: people.show(person.id).revision,
+      notes: notesSpan,
+      role: 'operations lead',
+    },
   );
+  assert.equal(updated.parsed.status, 'updated');
+  assert.equal(people.show(person.id).body, notesSpan);
   assert.equal(people.show(person.id).role, 'operations lead');
   assert.equal(sources(people.find(person.id).raw).length, 2);
   people.undo(person.id);
@@ -229,7 +314,7 @@ test('C6 store corrections clean prefixes, keep both sources and undo the exact 
   assert.deepEqual(sources(people.find(person.id).raw), ['fixture:contact']);
 });
 
-test('C6 CLI correction cleans a conversational prefix and undo restores the original', (t) => {
+test('C6 CLI corrections preserve literal edits and undo restores the original', (t) => {
   const root = fixture(t);
   const saved = cliJson(root, [
     'save',
@@ -238,24 +323,28 @@ test('C6 CLI correction cleans a conversational prefix and undo restores the ori
     'The deadline is 8 February.',
   ]);
   const shown = cliJson(root, ['show', saved.id]);
+  const literal = 'Actually, the deadline is 15 February.';
   const corrected = cliJson(root, [
     'correct',
     saved.id,
     shown.revision,
-    'Actually, the deadline is 15 February.',
+    literal,
   ]);
   assert.equal(corrected.status, 'corrected');
+  assert.equal(cliJson(root, ['show', saved.id]).body, literal);
+  const lowercase = 'the deadline is 16 February.';
+  const next = cliJson(root, [
+    'correct',
+    saved.id,
+    cliJson(root, ['show', saved.id]).revision,
+    lowercase,
+  ]);
+  assert.equal(next.status, 'corrected');
+  assert.equal(cliJson(root, ['show', saved.id]).body, lowercase);
   assert.equal(
-    cliJson(root, ['show', saved.id]).body,
-    'The deadline is 15 February.',
-  );
-  assert.equal(
-    cliJson(root, ['revisions', saved.id]).revisions[0].body,
-    'The deadline is 8 February.',
+    cliJson(root, ['revisions', saved.id]).revisions.at(-1).body,
+    literal,
   );
   assert.equal(cliJson(root, ['undo', saved.id]).status, 'corrected');
-  assert.equal(
-    cliJson(root, ['show', saved.id]).body,
-    'The deadline is 8 February.',
-  );
+  assert.equal(cliJson(root, ['show', saved.id]).body, literal);
 });
