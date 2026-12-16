@@ -12,8 +12,10 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { MemoryStore } from '../dist/memory/store.js';
 import { Onboarding } from '../dist/onboarding.js';
 import { Workspace } from '../dist/workspace.js';
+import { reviewFixture } from './review-fixture.mjs';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const driver = fileURLToPath(new URL('terminal_workflow.py', import.meta.url));
@@ -102,7 +104,7 @@ async function fixture(t) {
       target: 'USER.md',
       action: 'inspect',
     });
-  return { terminal, profile, profilePath };
+  return { terminal, profile, profilePath, root };
 }
 
 const skipWithoutPython =
@@ -181,5 +183,53 @@ test(
     const [again] = f.terminal();
     assert.match(again, /A_TRANSCRIPT_USER_CANARY/);
     assert.match(again, /No fixture action requested\./);
+  },
+);
+
+test(
+  'real terminal review uses /review grammar, renders choices and cancels',
+  { timeout: 60_000, skip: skipWithoutPython },
+  async (t) => {
+    const f = await fixture(t);
+    const store = new MemoryStore(new Workspace(f.root, 'alpha'));
+    const breakfast = await reviewFixture(store);
+    const frames = f.terminal([
+      { command: '/help', expect: '/review N 1|2|3' },
+      { command: '/review', expect: '/review 1 1 — Replace it' },
+      { command: '/cancel', expect: 'cancelled' },
+      { command: '/review', expect: '/review 1 3 — Dismiss' },
+      { command: '/review 1 3', expect: 'Dismissed' },
+      { command: '/review', expect: 'No pending memory reviews.' },
+    ]);
+    assert.match(frames[2], /coffee/);
+    assert.match(frames[2], /cocoa/);
+    assert.match(frames[2], /\/review 1 2 — Keep both/);
+    assert.match(frames[2], /\/cancel — Cancel/);
+    assert.match(store.show(breakfast.id).body, /coffee/);
+    const lunch = await reviewFixture(store, {
+      title: 'Lunch drink',
+      originalBody: 'I drink water with lunch.',
+      proposalBody: 'I drink juice with lunch.',
+      source: 'owner:lunch',
+    });
+    const replaced = f.terminal([
+      { command: '/review', expect: '/review 1 1 — Replace it' },
+      { command: '/review 1 1', expect: 'Replaced the saved memory.' },
+    ]);
+    assert.match(replaced[1], /juice/);
+    assert.match(replaced[2], /Replaced the saved memory\./);
+    assert.match(store.show(lunch.id).body, /juice/);
+    await reviewFixture(store, {
+      title: 'Dessert drink',
+      originalBody: 'I drink tea after dinner.',
+      proposalBody: 'I drink cocoa after dinner.',
+      source: 'owner:dessert',
+    });
+    const kept = f.terminal([
+      { command: '/review', expect: '/review 1 2 — Keep both' },
+      { command: '/review 1 2', expect: 'Kept both memories.' },
+    ]);
+    assert.match(kept[1], /cocoa/);
+    assert.equal(store.recall('cocoa').length, 1);
   },
 );

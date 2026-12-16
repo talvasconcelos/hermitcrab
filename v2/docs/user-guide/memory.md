@@ -121,14 +121,9 @@ hc show b77b96e6-d6bf-4be7-a974-f334b34e6d62
 
 ## Review a memory suggestion
 
-If Sleep finds a new detail with the same title as a different saved memory, it keeps the suggestion for you to review. In Telegram, Nostr or terminal chat, send `/review` or ask “Do you have any memories I need to review?” The assistant shows the previous and proposed wording in the same chat. Use `/review 2` to see the second suggestion.
+If Sleep finds a new detail with the same title as a different saved memory, it keeps the suggestion for you to review. In Telegram, Nostr or terminal chat, send `/review` to preview the first pending suggestion, or `/review 2` (item 1–100) to preview another. The preview shows the previous and proposed wording and the exact available commands in that chat. Natural-language requests cannot execute a review; the assistant may remind you to use the commands.
 
-Reply directly in that chat within five minutes. Choose one of these replies.
-
-- **Replace it** updates the saved record. This option appears only when there is one matching record in the same category.
-- **Keep both** saves the suggestion separately and keeps the original.
-- **Dismiss** removes the suggestion and leaves your saved memory alone.
-- **/cancel** leaves the suggestion for later.
+Decide in that chat within five minutes with one of the commands shown for the previewed item: `/review N 1` replaces the saved record, `/review N 2` keeps both memories, and `/review N 3` dismisses the suggestion. The first number must match the previewed item. Replace is shown and accepted only when there is one matching record in the same category. `/cancel` leaves the suggestion pending. Bare numbers and former phrases such as “Replace it” do not act.
 
 If the memory changes while you decide, send `/review` again. The review runs locally. You can also inspect the pending list with `hc memory review` in a shell.
 

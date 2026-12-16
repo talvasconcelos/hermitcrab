@@ -222,6 +222,8 @@ These are typed in the bound Telegram or Nostr private chat. Reply quoting and f
 | `/start` | Confirm the route and show a short connection guide plus the command list. |
 | `/help` | Show the available chat commands. |
 | `/memory [PHRASE]` | List up to five saved facts with a source hint; a phrase narrows the list. |
+| `/review [N]` | Preview pending memory suggestion N (1–100) and its exact decision commands. |
+| `/review N 1\|2\|3` | Replace, keep both or dismiss the previewed suggestion; N must match the preview. |
 | `/forget PHRASE` | Review a single matching fact and print a `/confirm` command valid for five minutes. |
 | `/confirm CODE` | Execute the reviewed forget action. An edited fact needs a fresh review. |
 | `/cancel` | Cancel a pending memory action. |
