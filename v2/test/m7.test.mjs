@@ -68,6 +68,11 @@ const sleepReply = (envelope) =>
       lesson: null,
       journal: null,
       ...envelope,
+      facts: (envelope.facts ?? []).map((fact) =>
+        fact && typeof fact === 'object' && !('decision' in fact)
+          ? { ...fact, decision: 'store' }
+          : fact,
+      ),
     }),
   );
 const sentenceRef = (evidence, text) => {
@@ -2643,7 +2648,7 @@ test('daily review promotes sourced preferences and preserves owner changes thro
     if (call === 1) return sleepReply({});
     const ref = sentenceRef(evidence, extra);
     return sleepReply({
-      facts: ref ? [{ ...ref, profile: 'USER.md' }] : [],
+      facts: ref ? [{ ...ref, decision: 'store', profile: 'USER.md' }] : [],
     });
   });
   const store = () => new MemoryStore(new Workspace(f.root, 'alpha'));
@@ -2887,7 +2892,7 @@ test('Sleep reviews a settled correction, copies missed facts and recalls one fo
           topic: 'Cedar workshop',
           text: learned,
         },
-        facts: [factRef],
+        facts: [{ ...factRef, decision: 'store' }],
       });
     }
     context = system;

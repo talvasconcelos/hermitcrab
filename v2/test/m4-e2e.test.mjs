@@ -123,6 +123,7 @@ function mockProvider(path) {
             facts.push({
               turn: turn.turn,
               sentence: cell.sentence,
+              decision: 'store',
               ...(cell.text === planned ? { profile: 'USER.md' } : {}),
             });
             if (!lesson)

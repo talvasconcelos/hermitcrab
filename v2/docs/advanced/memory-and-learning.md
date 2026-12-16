@@ -175,9 +175,14 @@ reflection and journal settings and pending batches remain read-only for rollbac
 
 ### What one Sleep response may propose
 
-- **Facts and corrections**: complete supplied user sentences only. The host copies
-  the exact original sentence locally, applies existing automatic eligibility and
-  claim-deduplication checks, and records provenance.
+- **Facts and corrections**: the model selects surviving complete supplied user
+  sentences and labels each entry `store` or `retract`. Supersession and retraction
+  use optional `supersedes`/`retracts` references to earlier admitted sentences.
+  The host validates the labels, positive bounds, temporal order, uniqueness,
+  contradictions, direct source, authorization, revisions and suppression before
+  applying; missing or invalid decisions are rejected without writing. Retraction
+  writes nothing, superseded earlier proposals are omitted, and the host copies
+  the exact original sentence locally with provenance and claim deduplication.
 - **Topic merges** cover 2–12 notes connected by supplied pairs. Sleep rejects
   overlapping proposals before writing. The host composes or validates each
   retained claim verbatim, refuses paraphrases, keeps originals on ambiguity, and

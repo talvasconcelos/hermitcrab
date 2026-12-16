@@ -100,8 +100,8 @@ test('S5 truncation and repeated failures carry oldest evidence forward without 
     return sse(
       JSON.stringify({
         facts: [
-          { turn: 1, sentence: 1 },
-          { turn: 2, sentence: 1 },
+          { turn: 1, sentence: 1, decision: 'store' },
+          { turn: 2, sentence: 1, decision: 'store' },
         ],
         merges: [],
         lesson: null,

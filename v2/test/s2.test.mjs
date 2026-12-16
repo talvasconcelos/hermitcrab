@@ -153,7 +153,7 @@ test('S2 status reports applied changes, usage and next eligibility', async (t) 
   t.mock.method(globalThis, 'fetch', async () =>
     sse(
       JSON.stringify({
-        facts: [{ turn: 1, sentence: 1 }],
+        facts: [{ turn: 1, sentence: 1, decision: 'store' }],
         merges: [],
         lesson: null,
         journal: null,

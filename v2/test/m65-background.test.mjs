@@ -34,7 +34,7 @@ import { MemoryStore } from '../dist/memory/store.js';
 import { openRuntime, prefixFor } from '../dist/pi/runtime.js';
 import { scriptedRef } from '../dist/pi/scripted.js';
 import { Refusal, sha, Workspace } from '../dist/workspace.js';
-import { sse } from './helpers.mjs';
+import { isSleepRequest, sse } from './helpers.mjs';
 
 const now = Date.parse('2026-11-20T12:00:00Z');
 const clock = () => now;
@@ -496,7 +496,13 @@ test('named Sleep uses its exact route after restart and never falls back from l
           delta: {
             role: 'assistant',
             content: JSON.stringify({
-              facts: [{ turn: turn.turn, sentence: sentence.sentence }],
+              facts: [
+                {
+                  turn: turn.turn,
+                  sentence: sentence.sentence,
+                  decision: 'store',
+                },
+              ],
               merges: [],
               lesson: null,
               journal: null,
@@ -643,7 +649,13 @@ test('Sleep retains complete English and CJK evidence without admitting fragment
         const sentence = turn.sentences.find((row) => row.text === evidence);
         const content = JSON.stringify({
           facts: sentence
-            ? [{ turn: turn.turn, sentence: sentence.sentence }]
+            ? [
+                {
+                  turn: turn.turn,
+                  sentence: sentence.sentence,
+                  decision: 'store',
+                },
+              ]
             : [],
           merges: [],
           lesson: null,
@@ -680,12 +692,9 @@ test('Sleep waits for 30 idle minutes and uses one attempt per local day for nea
   let calls = 0;
   let fetched = [];
   t.mock.method(globalThis, 'fetch', async (_url, init) => {
-    const { messages } = JSON.parse(init.body);
-    const sleep = messages.some(
-      (message) =>
-        message.role === 'system' &&
-        JSON.stringify(message).includes('Return only one compact JSON object'),
-    );
+    const payload = JSON.parse(init.body);
+    const { messages } = payload;
+    const sleep = isSleepRequest(payload);
     let content = 'Understood.';
     if (sleep) {
       calls++;
@@ -700,7 +709,11 @@ test('Sleep waits for 30 idle minutes and uses one attempt per local day for nea
       for (const turn of evidence.turns)
         for (const sentence of turn.sentences)
           if (sentence.text.startsWith('I regularly visit library'))
-            facts.push({ turn: turn.turn, sentence: sentence.sentence });
+            facts.push({
+              turn: turn.turn,
+              sentence: sentence.sentence,
+              decision: 'store',
+            });
       content = JSON.stringify({
         facts,
         merges: [],
@@ -908,12 +921,9 @@ test('a due reminder and a queued chat stay responsive around one Sleep request'
   }, 5000);
   t.after(() => clearTimeout(deadline));
   t.mock.method(globalThis, 'fetch', async (_url, init) => {
-    const { messages } = JSON.parse(init.body);
-    const sleep = messages.some(
-      (message) =>
-        message.role === 'system' &&
-        JSON.stringify(message).includes('Return only one compact JSON object'),
-    );
+    const payload = JSON.parse(init.body);
+    const { messages } = payload;
+    const sleep = isSleepRequest(payload);
     let answer = 'Chat answered.';
     if (sleep) {
       slept++;

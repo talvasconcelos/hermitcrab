@@ -71,7 +71,7 @@ Learning happens in several places, and none of them is a guarantee that every d
 - **Sleep.** If enabled, one bounded Sleep pass after 30 idle minutes proposes grounded facts, reversible merges, at most one behaviour lesson, supported profile promotions and a partial-day journal from settled conversation, tool failures and relevant notes. It is off until you explicitly choose a model with `hc config set background.sleep`; hosted Sleep requires separate consent for that combined evidence. See [Configuration](../advanced/configuration.md) and [Advanced memory and learning](../advanced/memory-and-learning.md).
 - **Explicit stores.** Knowledge, contacts, lists, projects and reminders are created only when you ask or use the matching tool.
 
-The assistant is instructed to skip questions, one-off instructions, quotations, another person's details and sensitive information. It also checks whether you explicitly asked for a reminder before deciding that a request should create only a reminder.
+The assistant is instructed to skip questions, one-off instructions, quotations, another person's details and sensitive information, and to route a reminder-only request to the reminder tool. The host validates provenance, structure, permissions, revisions and suppression rather than interpreting wording.
 
 ## What it does not necessarily remember
 

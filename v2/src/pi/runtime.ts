@@ -124,7 +124,6 @@ import {
 } from './suppression.js';
 import {
   directUserText,
-  durableClaimExclusions,
   resolvedSentence,
   searchTerms,
   sourceSentence,
@@ -236,6 +235,8 @@ function receiptMutation(tool: string, args: unknown) {
     );
   return true;
 }
+const durableClaimExclusions =
+  "Exclude questions, one-off instructions, quotations, another person's details, and sensitive information. A sentence that cancels, withdraws, or apologizes for a previous statement is not a durable claim. Exclude anecdotes and transient requests; keep standing preferences, routines and commitments.";
 const receiptLabels: Record<ReceiptOutcome, string> = {
   saved: 'Saved',
   updated: 'Updated',
