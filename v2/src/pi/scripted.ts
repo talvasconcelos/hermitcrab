@@ -69,11 +69,33 @@ export function scriptedProvider() {
       .slice(start + 1)
       .filter((m) => m.role === 'toolResult');
     let result = results.at(-1);
-    const sleep = context.messages.some(
-      (message) =>
-        message.role === 'system' &&
-        JSON.stringify(message).includes('Return only one compact JSON object'),
-    );
+    const inputText =
+      input?.role === 'user'
+        ? typeof input.content === 'string'
+          ? input.content
+          : input.content
+              .filter((c) => c.type === 'text')
+              .map((c) => c.text)
+              .join('')
+        : '';
+    let sleepEvidence: { turns?: { turn: number; day: string }[] } | undefined;
+    try {
+      const parsed: unknown = JSON.parse(inputText);
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        !Array.isArray(parsed) &&
+        Array.isArray((parsed as { turns?: unknown }).turns) &&
+        Array.isArray((parsed as { notes?: unknown }).notes) &&
+        Array.isArray((parsed as { pairs?: unknown }).pairs)
+      )
+        sleepEvidence = parsed as typeof sleepEvidence;
+    } catch {
+      /* Not a Sleep evidence payload. */
+    }
+    const sleep =
+      sleepEvidence !== undefined &&
+      getCurrentTools(context.messages).length === 0;
     let command: {
       id?: string;
       body?: string;
@@ -83,14 +105,7 @@ export function scriptedProvider() {
       call?: Omit<ToolCall, 'type' | 'id'>;
     } = {};
     if (input?.role === 'user') {
-      const parsed = parseFixtureInput(
-        typeof input.content === 'string'
-          ? input.content
-          : input.content
-              .filter((c) => c.type === 'text')
-              .map((c) => c.text)
-              .join(''),
-      );
+      const parsed = parseFixtureInput(inputText);
       command = (parsed?.command ?? {}) as typeof command;
       if (parsed?.source && command.call) {
         const args = command.call.arguments as Record<string, unknown>;
@@ -110,20 +125,7 @@ export function scriptedProvider() {
       { type: 'text', text: 'No fixture action requested.' },
     ];
     if (sleep && input?.role === 'user') {
-      const raw =
-        typeof input.content === 'string'
-          ? input.content
-          : input.content
-              .filter((c) => c.type === 'text')
-              .map((c) => c.text)
-              .join('');
-      let evidence: { turns?: { turn: number; day: string }[] } = {};
-      try {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') evidence = parsed;
-      } catch {
-        /* Invalid evidence gets an empty envelope. */
-      }
+      const evidence = sleepEvidence ?? {};
       const turns = Array.isArray(evidence.turns) ? evidence.turns : [];
       const day = turns[0]?.day;
       const labels = turns

@@ -34,14 +34,14 @@
     },
     {
       "file": "v2/test/s1c.test.mjs",
-      "test": "S1c keeps instruction and suppression denials intact",
+      "test": "S1c keeps structured decision and suppression denials intact",
       "slices": [
         "L4a",
         "L4b",
         "L2e",
         "L2b"
       ],
-      "contract": "Sleep rejected outcomes capture_ineligible/instruction/suppression denials; migrate to structured decisions and typed refusal codes.",
+      "contract": "Missing structured decisions and forgotten suppression are rejected with typed outcome reasons rather than wording heuristics.",
       "action": "migrate"
     },
     {
@@ -53,7 +53,7 @@
         "L2b",
         "L5b"
       ],
-      "contract": "Stored Nora Sleep proposal replay and outcome reasons; preserve legacy fixtures separately from new scripted structured decisions.",
+      "contract": "Recorded legacy outputs stay immutable; structured scripted decisions carry eligibility/supersession labels, profiles null/absent/invalid and superseded earlier proposals.",
       "action": "migrate"
     },
     {
@@ -103,7 +103,7 @@
         "L2b",
         "L3b"
       ],
-      "contract": "Sleep outcomes including capture_ineligible and memoryReviewChat review dismissal now use /review 1 3 numeric choice and typed outcomes.",
+      "contract": "Sleep outcome ledger/status with structured decisions; invalid decision labels reject instead of stale semantic capture predicates.",
       "action": "preserve"
     },
     {
@@ -1603,6 +1603,33 @@
       ],
       "contract": "Foreground remember/profile decisions follow model tool args and labels; missing/invalid/forged labels, suppression, restore and restart remain structural.",
       "action": "migrate"
+    },
+    {
+      "file": "v2/test/s1c.test.mjs",
+      "test": "S1c recorded legacy proposals stay immutable and missing decisions are rejected",
+      "slices": [
+        "L4b"
+      ],
+      "contract": "Recorded legacy responses remain unchanged compatibility fixtures; missing decision labels reject effects without writing.",
+      "action": "migrate"
+    },
+    {
+      "file": "v2/test/s1c.test.mjs",
+      "test": "S1c validates structured eligibility, supersession, retraction and contradictory labels",
+      "slices": [
+        "L4b"
+      ],
+      "contract": "Structured Sleep decisions validate positive labels, temporal order, contradictions, mixed batches and retraction/supersession outcomes.",
+      "action": "migrate"
+    },
+    {
+      "file": "v2/test/s1c.test.mjs",
+      "test": "S1c resumes a pending admission pinned to the legacy instruction hash",
+      "slices": [
+        "L4b"
+      ],
+      "contract": "Legacy pending Sleep admission prompt hash remains readable while new schema is enforced on replay.",
+      "action": "migrate"
     }
   ],
   "helpers": [
@@ -1612,7 +1639,7 @@
       "slices": [
         "L4b"
       ],
-      "contract": "Test helper identifies Sleep requests by matching prompt prose; replace with a structured request seam or explicit test marker when L4b changes Sleep prompt/contract."
+      "contract": "Test helper identifies Sleep structurally by tool-free evidence shape (turns/notes/pairs), not prompt prose."
     },
     {
       "file": "v2/test/review-fixture.mjs",
@@ -1643,10 +1670,6 @@
     {
       "slice": "L2d",
       "note": "Scripted per-operation receipts cover no tool, read success, denied, no-op, pending review, success, mixed success/failure, unrelated prior success and replay. Live model false-claim evaluation remains deferred per approved decision 1; no paid/live request in this slice."
-    },
-    {
-      "slice": "L4b",
-      "note": "Add structured sentence-reference eligibility/supersession/retraction labels, contradictory labels, truncated response, legacy queued-input compatibility and changed suppression tests; replace test helper prompt-prose matching."
     },
     {
       "slice": "L4c",

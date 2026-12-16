@@ -10,12 +10,16 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { runSleep } from '../dist/background.js';
+import {
+  legacySleepInstructions,
+  prepareSleep,
+  runSleep,
+} from '../dist/background.js';
 import { FileCredentialStore } from '../dist/auth.js';
 import { MemoryStore } from '../dist/memory/store.js';
 import { openRuntime } from '../dist/pi/runtime.js';
 import { scriptedRef } from '../dist/pi/scripted.js';
-import { Refusal, Workspace } from '../dist/workspace.js';
+import { Refusal, sha, Workspace } from '../dist/workspace.js';
 import { sse } from './helpers.mjs';
 
 const clock = () => Date.parse('2026-12-15T20:00:00Z');
@@ -54,18 +58,97 @@ const ANSWERS = {
   dF5: '{"facts":[{"turn":2,"sentence":1},{"turn":2,"sentence":3},{"turn":3,"sentence":1,"profile":"USER.md"},{"turn":3,"sentence":2}],"merges":[{"notes":[2,3],"title":"Nora\'s identity","claims":[{"note":2,"text":"I am Nora, a 31-year-old freelance product designer in Lisbon."},{"note":3,"text":"I am Nora, a 31-year-old freelance product designer in Lisbon."}]}],"lesson":{"turn":3,"sentence":2,"topic":"Budget correction","text":"User corrected the budget from \u20ac8,000 to \u20ac6,500."},"journal":{"day":"2026-12-15","turns":[1,2,3,4],"text":"User Nora set assistant name to Pip, requested concise bullet replies, and discussed a home-office renovation: initial budget \u20ac8,000 corrected to \u20ac6,500, contractor Marta Silva, cork flooring, deadline 15 February, weekly Friday reviews. Reminder and profile save attempts failed."}}',
 };
 
+const structuredFacts = {
+  iF2: [
+    { turn: 2, sentence: 1, decision: 'store', profile: 'IDENTITY.md' },
+    { turn: 2, sentence: 2, decision: 'store' },
+    { turn: 2, sentence: 3, decision: 'store' },
+    { turn: 3, sentence: 1, decision: 'store' },
+    {
+      turn: 3,
+      sentence: 2,
+      decision: 'store',
+      supersedes: [{ turn: 2, sentence: 3 }],
+    },
+  ],
+  iB4: [{ turn: 3, sentence: 2, decision: 'store' }],
+  iB5: [
+    { turn: 2, sentence: 1, decision: 'store', profile: 'IDENTITY.md' },
+    { turn: 3, sentence: 2, decision: 'store' },
+  ],
+  dF3: [
+    { turn: 2, sentence: 3, decision: 'store' },
+    { turn: 3, sentence: 1, decision: 'store' },
+    {
+      turn: 3,
+      sentence: 2,
+      decision: 'store',
+      supersedes: [{ turn: 2, sentence: 3 }],
+    },
+  ],
+  dF4: [
+    { turn: 2, sentence: 1, decision: 'store', profile: 'IDENTITY.md' },
+    { turn: 2, sentence: 3, decision: 'store' },
+    { turn: 3, sentence: 1, decision: 'store' },
+    {
+      turn: 3,
+      sentence: 2,
+      decision: 'store',
+      supersedes: [{ turn: 2, sentence: 3 }],
+    },
+  ],
+  dF: [
+    { turn: 2, sentence: 1, decision: 'store', profile: 'IDENTITY.md' },
+    { turn: 2, sentence: 3, decision: 'store' },
+    { turn: 3, sentence: 1, decision: 'store' },
+    {
+      turn: 3,
+      sentence: 2,
+      decision: 'store',
+      supersedes: [{ turn: 2, sentence: 3 }],
+    },
+  ],
+  dF2: [
+    { turn: 2, sentence: 1, decision: 'store' },
+    { turn: 2, sentence: 3, decision: 'store' },
+    { turn: 3, sentence: 1, decision: 'store' },
+    {
+      turn: 3,
+      sentence: 2,
+      decision: 'store',
+      supersedes: [{ turn: 2, sentence: 3 }],
+    },
+  ],
+  dF5: [
+    { turn: 2, sentence: 1, decision: 'store' },
+    { turn: 2, sentence: 3, decision: 'store' },
+    { turn: 3, sentence: 1, decision: 'store' },
+    {
+      turn: 3,
+      sentence: 2,
+      decision: 'store',
+      supersedes: [{ turn: 2, sentence: 3 }],
+    },
+  ],
+};
+// Recorded responses remain immutable compatibility fixtures; new scripted
+// decisions supply explicit eligibility and relation labels above.
+const structuredAnswer = (name) => {
+  const value = JSON.parse(ANSWERS[name]);
+  value.facts = structuredFacts[name];
+  return JSON.stringify(value);
+};
+
 const CASES = {
   iF2: {
     facts: [
       ['applied'],
-      ['rejected', 'capture_ineligible'],
-      ['rejected', 'capture_ineligible'],
+      ['applied'],
+      ['rejected', 'superseded'],
+      ['applied'],
       ['applied'],
     ],
-    profiles: {
-      'profile:0': ['applied'],
-      'profile:1': ['rejected', 'fact_unavailable'],
-    },
+    profiles: { 'profile:0': ['applied'] },
     identity: true,
   },
   iB4: {
@@ -79,52 +162,28 @@ const CASES = {
     identity: true,
   },
   dF3: {
-    facts: [
-      ['rejected', 'superseded'],
-      ['rejected', 'capture_ineligible'],
-      ['applied'],
-    ],
+    facts: [['rejected', 'superseded'], ['applied'], ['applied']],
     profiles: {},
     identity: false,
   },
   dF4: {
-    facts: [
-      ['applied'],
-      ['rejected', 'superseded'],
-      ['rejected', 'capture_ineligible'],
-      ['applied'],
-    ],
+    facts: [['applied'], ['rejected', 'superseded'], ['applied'], ['applied']],
     profiles: { 'profile:0': ['applied'] },
     identity: true,
   },
   dF: {
-    facts: [
-      ['applied'],
-      ['rejected', 'superseded'],
-      ['rejected', 'capture_ineligible'],
-      ['applied'],
-    ],
+    facts: [['applied'], ['rejected', 'superseded'], ['applied'], ['applied']],
     profiles: { 'profile:0': ['applied'] },
     identity: true,
   },
   dF2: {
-    facts: [
-      ['applied'],
-      ['rejected', 'superseded'],
-      ['rejected', 'capture_ineligible'],
-      ['applied'],
-    ],
-    profiles: { 'profile:2': ['rejected', 'fact_unavailable'] },
+    facts: [['applied'], ['rejected', 'superseded'], ['applied'], ['applied']],
+    profiles: {},
     identity: false,
   },
   dF5: {
-    facts: [
-      ['applied'],
-      ['rejected', 'superseded'],
-      ['rejected', 'capture_ineligible'],
-      ['applied'],
-    ],
-    profiles: { 'profile:2': ['rejected', 'fact_unavailable'] },
+    facts: [['applied'], ['rejected', 'superseded'], ['applied'], ['applied']],
+    profiles: {},
     identity: false,
   },
 };
@@ -195,7 +254,7 @@ test('S1c replays the stored Nora proposals with null, absent and invalid profil
     sse(answer, 'stop', model.modelId),
   );
   for (const [name, expected] of Object.entries(CASES)) {
-    answer = ANSWERS[name];
+    answer = structuredAnswer(name);
     const ws = await fixture(t);
     const store = new MemoryStore(ws);
     for (const [index, prompt] of TURNS.entries())
@@ -273,6 +332,30 @@ test('S1c replays the stored Nora proposals with null, absent and invalid profil
   }
 });
 
+test('S1c recorded legacy proposals stay immutable and missing decisions are rejected', async (t) => {
+  const ws = await fixture(t);
+  const store = new MemoryStore(ws);
+  for (const [index, prompt] of TURNS.entries())
+    await seedTurn(store, prompt, `s1c-legacy-${index}`);
+  seedNotes(ws);
+  let answer = '';
+  t.mock.method(globalThis, 'fetch', async () =>
+    sse(answer, 'stop', model.modelId),
+  );
+  answer = ANSWERS.dF3;
+  const result = await runSleep(store, clock, () => model);
+  assert.equal(result.status, 'complete');
+  assert.deepEqual(
+    [0, 1, 2].map((index) => result.outcomes[`fact:${index}`]),
+    Array.from({ length: 3 }, () => ({
+      status: 'rejected',
+      reason: 'missing_decision',
+    })),
+  );
+  const bodies = store.list('facts').map((row) => store.show(row.id).body);
+  assert.ok(!bodies.some((body) => body.includes('€6,500')));
+});
+
 test('S1c accepts absent and null profiles consistently and rejects arbitrary targets', async (t) => {
   const ws = await fixture(t);
   const store = new MemoryStore(ws);
@@ -288,11 +371,11 @@ test('S1c accepts absent and null profiles consistently and rejects arbitrary ta
   const before = profiles(ws);
   const answer = JSON.stringify({
     facts: [
-      { turn: 1, sentence: 1 },
-      { turn: 2, sentence: 1, profile: null },
-      { turn: 3, sentence: 1, profile: 'AGENTS.md' },
-      { turn: 4, sentence: 1, profile: 'SOUL.md' },
-      { turn: 5, sentence: 1, profile: true },
+      { turn: 1, sentence: 1, decision: 'store' },
+      { turn: 2, sentence: 1, decision: 'store', profile: null },
+      { turn: 3, sentence: 1, decision: 'store', profile: 'AGENTS.md' },
+      { turn: 4, sentence: 1, decision: 'store', profile: 'SOUL.md' },
+      { turn: 5, sentence: 1, decision: 'store', profile: true },
     ],
     merges: [],
     lesson: null,
@@ -324,7 +407,7 @@ test('S1c accepts absent and null profiles consistently and rejects arbitrary ta
   assert.deepEqual(profiles(ws), before);
 });
 
-test('S1c keeps instruction and suppression denials intact', async (t) => {
+test('S1c keeps structured decision and suppression denials intact', async (t) => {
   const ws = await fixture(t);
   const store = new MemoryStore(ws);
   await seedTurn(store, 'Please remember my budget is €9,000.', 'instruction');
@@ -340,7 +423,7 @@ test('S1c keeps instruction and suppression denials intact', async (t) => {
   const result = await runSleep(store, clock, () => model);
   assert.equal(result.status, 'complete');
   assert.equal(result.outcomes['fact:0'].status, 'rejected');
-  assert.equal(result.outcomes['fact:0'].reason, 'capture_ineligible');
+  assert.equal(result.outcomes['fact:0'].reason, 'missing_decision');
   assert.equal(store.list('facts').length, 0);
 
   const suppressedWs = await fixture(t);
@@ -362,7 +445,7 @@ test('S1c keeps instruction and suppression denials intact', async (t) => {
     calls++;
     return sse(
       JSON.stringify({
-        facts: [{ turn: 1, sentence: 1 }],
+        facts: [{ turn: 1, sentence: 1, decision: 'store' }],
         merges: [],
         lesson: null,
         journal: null,
@@ -375,6 +458,226 @@ test('S1c keeps instruction and suppression denials intact', async (t) => {
   assert.equal(denied.status, 'unchanged');
   assert.equal(calls, 0);
   assert.equal(suppressed.list('facts').length, 0);
+});
+
+test('S1c validates structured eligibility, supersession, retraction and contradictory labels', async (t) => {
+  let answer = '';
+  t.mock.method(globalThis, 'fetch', async () =>
+    sse(answer, 'stop', model.modelId),
+  );
+  const prompts = [
+    'I live in Berlin. I like coffee.',
+    'I live in Lisbon. Forget the coffee.',
+  ];
+  const runCase = async (facts) => {
+    const ws = await fixture(t);
+    const store = new MemoryStore(ws);
+    for (const [index, prompt] of prompts.entries())
+      await seedTurn(store, prompt, `structured-${index}`);
+    answer = JSON.stringify({
+      facts,
+      merges: [],
+      lesson: null,
+      journal: null,
+    });
+    const result = await runSleep(store, clock, () => model);
+    return { result, store };
+  };
+  const bodies = (store) =>
+    store.list('facts').map((row) => store.show(row.id).body.trim());
+
+  // Supersession rejects the earlier selected fact and stores only the survivor.
+  let { result, store } = await runCase([
+    { turn: 1, sentence: 1, decision: 'store' },
+    {
+      turn: 2,
+      sentence: 1,
+      decision: 'store',
+      supersedes: [{ turn: 1, sentence: 1 }],
+    },
+  ]);
+  assert.deepEqual(result.outcomes['fact:0'], {
+    status: 'rejected',
+    reason: 'superseded',
+  });
+  assert.equal(result.outcomes['fact:1'].status, 'applied');
+  assert.deepEqual(bodies(store), ['I live in Lisbon.']);
+
+  // A structured retraction writes nothing for that utterance and is consumed.
+  ({ result, store } = await runCase([
+    { turn: 1, sentence: 1, decision: 'store' },
+    {
+      turn: 2,
+      sentence: 2,
+      decision: 'retract',
+      retracts: [{ turn: 1, sentence: 2 }],
+    },
+  ]));
+  assert.equal(result.outcomes['fact:0'].status, 'applied');
+  assert.deepEqual(result.outcomes['fact:1'], {
+    status: 'unchanged',
+    reason: 'retracted',
+  });
+  assert.deepEqual(bodies(store), ['I live in Berlin.']);
+
+  for (const [label, facts, reason, expectedKeys] of [
+    [
+      'missing decision',
+      [{ turn: 1, sentence: 1 }],
+      'missing_decision',
+      ['fact:0'],
+    ],
+    [
+      'invalid decision',
+      [{ turn: 1, sentence: 1, decision: 'maybe' }],
+      'invalid_decision',
+      ['fact:0'],
+    ],
+    [
+      'out-of-window sentence',
+      [{ turn: 1, sentence: 99, decision: 'store' }],
+      'unknown_label',
+      ['fact:0'],
+    ],
+    [
+      'out-of-window relation target',
+      [
+        {
+          turn: 2,
+          sentence: 1,
+          decision: 'store',
+          supersedes: [{ turn: 3, sentence: 1 }],
+        },
+      ],
+      'unknown_label',
+      ['fact:0'],
+    ],
+    [
+      'reverse temporal order',
+      [
+        {
+          turn: 1,
+          sentence: 1,
+          decision: 'store',
+          supersedes: [{ turn: 2, sentence: 1 }],
+        },
+      ],
+      'invalid_order',
+      ['fact:0'],
+    ],
+    [
+      'contradictory decisions',
+      [
+        {
+          turn: 2,
+          sentence: 1,
+          decision: 'store',
+          supersedes: [{ turn: 1, sentence: 1 }],
+        },
+        {
+          turn: 2,
+          sentence: 1,
+          decision: 'store',
+          retracts: [{ turn: 1, sentence: 1 }],
+        },
+      ],
+      'contradictory_decision',
+      ['fact:0', 'fact:1'],
+    ],
+  ]) {
+    ({ result, store } = await runCase(facts));
+    for (const key of expectedKeys) {
+      assert.equal(result.outcomes[key]?.status, 'rejected', label);
+      assert.equal(result.outcomes[key]?.reason, reason, label);
+    }
+    assert.deepEqual(bodies(store), [], label);
+  }
+
+  // Mixed valid/invalid entries keep the valid effect and omit the unsafe one.
+  ({ result, store } = await runCase([
+    { turn: 1, sentence: 1, decision: 'store' },
+    { turn: 2, sentence: 1, decision: 'skip' },
+  ]));
+  assert.equal(result.outcomes['fact:0'].status, 'applied');
+  assert.equal(result.outcomes['fact:1'].status, 'rejected');
+  assert.equal(result.outcomes['fact:1'].reason, 'invalid_decision');
+  assert.deepEqual(bodies(store), ['I live in Berlin.']);
+});
+
+test('S1c resumes a pending admission pinned to the legacy instruction hash', async (t) => {
+  const ws = await fixture(t);
+  const store = new MemoryStore(ws);
+  await seedTurn(
+    store,
+    'I prefer oolong at breakfast every morning.',
+    'legacy-pending',
+  );
+  const plan = await prepareSleep(store);
+  assert.ok(plan.prompt);
+  const day = '2026-12-15';
+  const admission = {
+    version: 1,
+    workspace: ws.binding.workspace,
+    identity: ws.identity,
+    timezone: 'UTC',
+    day,
+    window: `sleep:${day}`,
+    request: `sleep:${day}`,
+    model,
+    instructions: sha(legacySleepInstructions),
+    input: sha(plan.prompt),
+    prompt: plan.prompt,
+    suppression: plan.suppression,
+    turns: plan.turns.map((turn) => ({
+      key: turn.key,
+      revision: turn.revision,
+      day: turn.day,
+      conversationId: turn.conversationId,
+      entryId: turn.entryId,
+      answerId: turn.answerId,
+    })),
+    notes: plan.notes.map((note) => ({
+      id: note.id,
+      revision: note.revision,
+    })),
+    pairs: plan.pairs.map((pair) => ({
+      key: pair.key,
+      notes: pair.notes,
+    })),
+    status: 'admitted',
+    outcomes: {},
+    attempts: 0,
+    createdAt: new Date(clock()).toISOString(),
+  };
+  mkdirSync(join(ws.state, 'sleep', 'admissions'), { recursive: true });
+  writeFileSync(
+    join(ws.state, 'sleep', 'admissions', `${day}.json`),
+    JSON.stringify(admission) + '\n',
+  );
+  t.mock.method(globalThis, 'fetch', async () =>
+    sse(
+      JSON.stringify({
+        facts: [{ turn: 1, sentence: 1 }],
+        merges: [],
+        lesson: null,
+        journal: null,
+      }),
+      'stop',
+      model.modelId,
+    ),
+  );
+  const result = await runSleep(store, clock, () => model, {
+    authorize: () => {},
+  });
+  assert.equal(result.status, 'complete');
+  assert.equal(result.outcomes['fact:0'].status, 'rejected');
+  assert.equal(result.outcomes['fact:0'].reason, 'missing_decision');
+  assert.equal(store.list('facts').length, 0);
+  const stored = JSON.parse(
+    readFileSync(join(ws.state, 'sleep', 'admissions', `${day}.json`), 'utf8'),
+  );
+  assert.equal(stored.instructions, sha(legacySleepInstructions));
+  assert.equal(stored.status, 'complete');
 });
 
 test('S1c tags Sleep store refusals and maps outcomes by code, not message text', async (t) => {
@@ -481,11 +784,6 @@ test('S1c tags Sleep store refusals and maps outcomes by code, not message text'
       { status: 'rejected', reason: 'unsupported_proposal' },
     ],
     [
-      'capture_ineligible',
-      'opaque message',
-      { status: 'rejected', reason: 'capture_ineligible' },
-    ],
-    [
       'refused',
       'consent authorized suppression forgotten stale revision verbatim automatic capture refused',
       { status: 'unresolved', reason: 'store_refused' },
@@ -503,7 +801,7 @@ test('S1c tags Sleep store refusals and maps outcomes by code, not message text'
       throw new Refusal(message, code);
     };
     answer = JSON.stringify({
-      facts: [{ turn: 1, sentence: 1, profile: null }],
+      facts: [{ turn: 1, sentence: 1, decision: 'store', profile: null }],
       merges: [],
       lesson: null,
       journal: null,
@@ -528,7 +826,7 @@ test('S1c tags Sleep store refusals and maps outcomes by code, not message text'
     throw new Error('suppressed stale revision verbatim');
   };
   answer = JSON.stringify({
-    facts: [{ turn: 1, sentence: 1, profile: null }],
+    facts: [{ turn: 1, sentence: 1, decision: 'store', profile: null }],
     merges: [],
     lesson: null,
     journal: null,

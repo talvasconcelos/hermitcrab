@@ -221,6 +221,7 @@ function responseEnvelope(evidence) {
       {
         turn: factTurn.turn,
         sentence: factSentence.sentence,
+        decision: 'store',
         profile: 'USER.md',
       },
     ],
@@ -292,7 +293,9 @@ if (process.argv[2] === '--crash-sleep') {
     await seedTurn(store, 'I prefer quiet reading rooms.', 'changed-route');
     let selected = model;
     const fetch = t.mock.method(globalThis, 'fetch', async () => {
-      return codePayload(model, { facts: [{ turn: 1, sentence: 1 }] });
+      return codePayload(model, {
+        facts: [{ turn: 1, sentence: 1, decision: 'store' }],
+      });
     });
     await assert.rejects(
       runSleep(store, clock, () => selected, {
@@ -344,7 +347,7 @@ if (process.argv[2] === '--crash-sleep') {
     await seedTurn(store, 'I prefer quiet reading rooms.', 'independent');
     t.mock.method(globalThis, 'fetch', async () =>
       codePayload(model, {
-        facts: [{ turn: 1, sentence: 1 }],
+        facts: [{ turn: 1, sentence: 1, decision: 'store' }],
         merges: [
           { notes: [1, 2], title: 'Tea routine' },
           { notes: [2, 1], title: 'Different routine' },
@@ -431,7 +434,14 @@ if (process.argv[2] === '--crash-sleep') {
               merges: [{ notes, title: 'Tea preferences' }],
             });
           const answer = {
-            facts: [{ turn: fact.turn, sentence: 1, profile: 'USER.md' }],
+            facts: [
+              {
+                turn: fact.turn,
+                sentence: 1,
+                decision: 'store',
+                profile: 'USER.md',
+              },
+            ],
             merges: [{ notes, title: 'Tea preferences' }],
             lesson: {
               turn: correction.turn,
@@ -877,7 +887,9 @@ if (process.argv[2] === '--crash-sleep') {
       name: 'missing sections',
       partial: true,
       finish: 'stop',
-      content: JSON.stringify({ facts: [{ turn: 1, sentence: 1 }] }),
+      content: JSON.stringify({
+        facts: [{ turn: 1, sentence: 1, decision: 'store' }],
+      }),
     },
     {
       name: 'hostile',
@@ -885,8 +897,8 @@ if (process.argv[2] === '--crash-sleep') {
       finish: 'stop',
       content: JSON.stringify({
         facts: [
-          { turn: 1, sentence: 1 },
-          { turn: 99, sentence: 1 },
+          { turn: 1, sentence: 1, decision: 'store' },
+          { turn: 99, sentence: 1, decision: 'store' },
         ],
         merges: [],
         lesson: null,
@@ -1118,10 +1130,15 @@ if (process.argv[2] === '--crash-sleep') {
       const third = evidence.turns.find((turn) => /friend/u.test(turn.user));
       return codePayload(model, {
         facts: [
-          { turn: first.turn, sentence: 1, profile: 'USER.md' },
-          { turn: first.turn, sentence: 1 },
-          { turn: second.turn, sentence: 1 },
-          { turn: third.turn, sentence: 1 },
+          {
+            turn: first.turn,
+            sentence: 1,
+            decision: 'store',
+            profile: 'USER.md',
+          },
+          { turn: first.turn, sentence: 1, decision: 'store' },
+          { turn: second.turn, sentence: 1, decision: 'store' },
+          { turn: third.turn, sentence: 1, decision: 'invalid' },
         ],
         merges: [],
         lesson: null,
@@ -1141,7 +1158,7 @@ if (process.argv[2] === '--crash-sleep') {
     assert.equal(result.outcomes['fact:1'].status, 'unchanged');
     assert.equal(result.outcomes['fact:2'].status, 'review');
     assert.equal(result.outcomes['fact:3'].status, 'rejected');
-    assert.equal(result.outcomes['fact:3'].reason, 'capture_ineligible');
+    assert.equal(result.outcomes['fact:3'].reason, 'invalid_decision');
     const admission = readAdmission(store);
     const keys = admission.turns.map((turn) => turn.key);
     const consumed = consumedKeys(store);
@@ -1293,7 +1310,7 @@ if (process.argv[2] === '--crash-sleep') {
       const evidence = JSON.parse(userPrompt(payload));
       const turn = evidence.turns[0];
       return codePayload(model, {
-        facts: [{ turn: turn.turn, sentence: 1 }],
+        facts: [{ turn: turn.turn, sentence: 1, decision: 'store' }],
         merges: [],
         lesson: null,
         journal: null,
@@ -1352,8 +1369,8 @@ if (process.argv[2] === '--crash-sleep') {
       const turn = evidence.turns[0];
       return codePayload(model, {
         facts: [
-          { turn: turn.turn, sentence: 1 },
-          { turn: turn.turn, sentence: 2 },
+          { turn: turn.turn, sentence: 1, decision: 'store' },
+          { turn: turn.turn, sentence: 2, decision: 'store' },
         ],
         merges: [],
         lesson: null,
@@ -1425,7 +1442,9 @@ if (process.argv[2] === '--crash-sleep') {
       const payload = JSON.parse(init.body);
       const evidence = JSON.parse(userPrompt(payload));
       return codePayload(model, {
-        facts: [{ turn: evidence.turns[0].turn, sentence: 1 }],
+        facts: [
+          { turn: evidence.turns[0].turn, sentence: 1, decision: 'store' },
+        ],
         merges: [],
         lesson: null,
         journal: null,
@@ -1592,7 +1611,9 @@ if (process.argv[2] === '--crash-sleep') {
       const payload = JSON.parse(init.body);
       const evidence = JSON.parse(userPrompt(payload));
       return codePayload(model, {
-        facts: [{ turn: evidence.turns[0].turn, sentence: 1 }],
+        facts: [
+          { turn: evidence.turns[0].turn, sentence: 1, decision: 'store' },
+        ],
         merges: [],
         lesson: null,
         journal: null,
@@ -1726,7 +1747,7 @@ if (process.argv[2] === '--crash-sleep') {
       const evidence = JSON.parse(userPrompt(payload));
       const turn = evidence.turns[0];
       return codePayload(model, {
-        facts: [{ turn: turn.turn, sentence: 1 }],
+        facts: [{ turn: turn.turn, sentence: 1, decision: 'store' }],
         merges: [],
         lesson: null,
         journal: {
@@ -1826,7 +1847,7 @@ if (process.argv[2] === '--crash-sleep') {
       const evidence = JSON.parse(userPrompt(payload));
       const turn = evidence.turns[0];
       return codePayload(model, {
-        facts: [{ turn: turn.turn, sentence: 1 }],
+        facts: [{ turn: turn.turn, sentence: 1, decision: 'store' }],
         merges: [],
         lesson: null,
         journal: null,

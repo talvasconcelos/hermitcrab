@@ -47,14 +47,31 @@ export const sse = (
     { headers: { 'content-type': 'text/event-stream' } },
   );
 
-/** Whether a provider request is the Sleep system prompt. */
-export const isSleepRequest = (request) =>
-  request.messages.some(
-    (message) =>
-      message.role === 'system' &&
-      typeof message.content === 'string' &&
-      message.content.includes('Return only one compact JSON object'),
-  );
+/** Whether a provider request is the tool-free Sleep evidence pass. */
+export const isSleepRequest = (request) => {
+  if ((request.tools?.length ?? 0) > 0) return false;
+  const last = request.messages.findLast((message) => message.role === 'user');
+  if (!last) return false;
+  const raw =
+    typeof last.content === 'string'
+      ? last.content
+      : last.content
+          .filter((part) => part.type === 'text')
+          .map((part) => part.text)
+          .join('');
+  try {
+    const value = JSON.parse(raw);
+    return (
+      value !== null &&
+      typeof value === 'object' &&
+      Array.isArray(value.turns) &&
+      Array.isArray(value.notes) &&
+      Array.isArray(value.pairs)
+    );
+  } catch {
+    return false;
+  }
+};
 
 /** One `hc` CLI invocation against a disposable workspace. */
 export const cliRun =
