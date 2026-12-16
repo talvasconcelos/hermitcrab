@@ -647,7 +647,11 @@ test('destination removal after claim prevents outbound delivery; due reminder u
     { clock: () => now },
   );
   assert.equal(replyTo, '123');
-  assert.equal(JSON.parse(reply).status, 'active');
+  assert.ok(reply.endsWith('\n\nSaved.'));
+  assert.equal(
+    JSON.parse(reply.slice(0, -'\n\nSaved.'.length)).status,
+    'active',
+  );
   const sent = await host(ws, [], {
     clock: () => now + 6000,
     ready: async () => {
@@ -3382,7 +3386,7 @@ test('phone turns can save a sourced profile and finish a task without an extra 
   );
   assert.deepEqual(
     result.sends.map(({ text }) => text),
-    ['Done.', 'Done.'],
+    ['Done.\n\nSaved.', 'Done.\n\nUpdated.'],
   );
   assert.match(
     readFileSync(join(ws.identityRoot, 'USER.md'), 'utf8'),

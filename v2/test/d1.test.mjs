@@ -79,7 +79,7 @@ async function turn(store, prompt) {
   }
 }
 
-test('D1 reproduces both historical save notices when no write succeeded', async (t) => {
+test('D1 accepts unsupported save claims with no notice and receipts refused writes', async (t) => {
   const store = fixture(t);
   const baseline = store.list('facts').length;
   const replies = new Map([
@@ -106,14 +106,17 @@ test('D1 reproduces both historical save notices when no write succeeded', async
     assert.ok(reply);
     return reply(request);
   });
-  for (const prompt of replies.keys()) {
-    const result = await turn(store, prompt);
-    assert.equal(result.status, 'done');
-    assert.match(
-      result.warning ?? '',
-      /claims a save, but no memory or profile write succeeded/,
-    );
-  }
+  const unsupported = await turn(
+    store,
+    'Please remember that I prefer tea with breakfast.',
+  );
+  assert.equal(unsupported.status, 'done');
+  assert.equal(unsupported.warning, undefined);
+  assert.equal(unsupported.receipt, undefined);
+  const refused = await turn(store, 'I prefer tea with breakfast.');
+  assert.equal(refused.status, 'done');
+  assert.equal(refused.warning, undefined);
+  assert.equal(refused.receipt, 'Failed.');
   assert.equal(store.list('facts').length, baseline);
 });
 
@@ -164,7 +167,7 @@ test('D1 suppresses summary and negated save wording without a write', async (t)
   assert.equal(store.list('facts').length, baseline);
 });
 
-test('D1 warns on unsupported current writes in mixed replies', async (t) => {
+test('D1 accepts mixed unsupported save wording without prose warnings', async (t) => {
   const store = fixture(t);
   const baseline = store.list('facts').length;
   const replies = new Map([
@@ -191,16 +194,13 @@ test('D1 warns on unsupported current writes in mixed replies', async (t) => {
   for (const prompt of replies.keys()) {
     const result = await turn(store, prompt);
     assert.equal(result.status, 'done');
-    assert.match(
-      result.warning ?? '',
-      /claims a save, but no memory or profile write succeeded/,
-      prompt,
-    );
+    assert.equal(result.warning, undefined, prompt);
+    assert.equal(result.receipt, undefined, prompt);
   }
   assert.equal(store.list('facts').length, baseline);
 });
 
-test('D1 verifies successful writes and honest denied writes without a notice', async (t) => {
+test('D1 verifies successful writes and honest denied writes with receipts', async (t) => {
   const store = fixture(t);
   const baseline = store.list('facts').length;
   const rememberPrompt = 'I prefer tea with breakfast.';
@@ -245,6 +245,7 @@ test('D1 verifies successful writes and honest denied writes without a notice', 
   const first = await turn(store, rememberPrompt);
   assert.equal(first.status, 'done');
   assert.equal(first.warning, undefined);
+  assert.equal(first.receipt, 'Saved.');
   assert.equal(store.list('facts').length, baseline + 1);
   assert.ok(
     store
@@ -254,6 +255,7 @@ test('D1 verifies successful writes and honest denied writes without a notice', 
   const second = await turn(store, savePrompt);
   assert.equal(second.status, 'done');
   assert.equal(second.warning, undefined);
+  assert.equal(second.receipt, 'Saved.');
   assert.equal(store.list('facts').length, baseline + 2);
   assert.ok(
     store
@@ -265,6 +267,7 @@ test('D1 verifies successful writes and honest denied writes without a notice', 
   const third = await turn(store, deniedPrompt);
   assert.equal(third.status, 'done');
   assert.equal(third.warning, undefined);
+  assert.equal(third.receipt, 'Failed.');
   assert.match(refusal ?? '', /current user sentence required/);
   assert.equal(store.list('facts').length, baseline + 2);
   assert.ok(!store.recall('cocoa').length);

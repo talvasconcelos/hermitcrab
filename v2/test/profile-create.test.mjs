@@ -82,7 +82,7 @@ test('chat creates only sourced profile entries, within the cap and independentl
   assert.match(guide().turn, /Ask at most one natural question/);
   onboarding.control('reset');
 
-  let plan, results, sent, reply, system;
+  let plan, results, sent, reply, system, lastReceipt;
   t.mock.method(globalThis, 'fetch', async (input, init) => {
     assert.equal(String(input), 'http://localhost:11434/v1/chat/completions');
     const request = JSON.parse(init.body);
@@ -117,6 +117,7 @@ test('chat creates only sourced profile entries, within the cap and independentl
       });
       assert.equal(turn.status, 'done');
       assert.equal(results.length, calls.length);
+      lastReceipt = turn.receipt;
       const text = turn.answer
         .flatMap(({ content }) => content)
         .map(({ text }) => text)
@@ -134,6 +135,7 @@ test('chat creates only sourced profile entries, within the cap and independentl
   await ask(activity, [
     createField('Occupation', activity, 'classroom reading project'),
   ]);
+  assert.equal(lastReceipt, 'Failed.');
   assert.deepEqual(await items(), []);
   assert.deepEqual(store.list('facts'), records);
   assert.deepEqual(await items('USER.md', new Onboarding(beta, clock)), []);
@@ -146,6 +148,7 @@ test('chat creates only sourced profile entries, within the cap and independentl
   const personal = ['- Name: Leonor Vale', '- Occupation: ceramista'];
   for (const result of await ask(`Olá! ${fact}`, [nameEntry, occupationEntry]))
     assert.match(result, /"status":"created"/);
+  assert.equal(lastReceipt, 'Saved 2.');
   assert.deepEqual(await items(), personal);
   assert.doesNotMatch(readFileSync(userPath, 'utf8'), /Chamo-me/);
   assert.match(guide().fixed, /Name: Leonor Vale/);
@@ -163,10 +166,12 @@ test('chat creates only sourced profile entries, within the cap and independentl
     assert.match(source.refs[0], /^pi:.*:alpha:\d+:\d+$/);
   }
   assert.match((await ask(fact, [nameEntry]))[0], /"status":"unchanged"/);
+  assert.equal(lastReceipt, 'Unchanged.');
   assert.match(
     (await ask(fact, [createField('Name', fact, 'Another name')]))[0],
     /value verbatim/,
   );
+  assert.equal(lastReceipt, 'Failed.');
   const nameEdit = { target: 'USER.md', id: original.items[0].id };
   const current = await inspectPerson();
   await onboarding.profile({
@@ -204,6 +209,7 @@ test('chat creates only sourced profile entries, within the cap and independentl
   assert.match(system, /never guess a time zone conversion/i);
   assert.match(system, /check reminder_list/i);
   assert.match(denied, /current user message as profile evidence/);
+  assert.equal(lastReceipt, 'Failed.');
   for (const [prompt, evidence] of [
     [fact, undefined],
     ['What did I say?', fact],
@@ -233,6 +239,7 @@ test('chat creates only sourced profile entries, within the cap and independentl
     (await ask(style, [createField('Assistant voice', style)]))[0],
     /"status":"created"/,
   );
+  assert.equal(lastReceipt, 'Saved.');
   assert.match(system, /use profile_manage with action create/);
   assert.match(
     system,
@@ -271,6 +278,7 @@ test('chat creates only sourced profile entries, within the cap and independentl
   const extra = 'I teach astronomy.';
   const partial = (await ask(extra, [create(extra)]))[0];
   assert.match(partial, /profile limit reached.*Source fact saved/);
+  assert.equal(lastReceipt, 'Failed.');
   assert.ok(
     store.list('facts').some(({ id }) => store.show(id).body.trim() === extra),
   );
@@ -304,6 +312,7 @@ test('chat creates only sourced profile entries, within the cap and independentl
     [],
     'As aprovações são dadas pelo operador no terminal.',
   );
+  assert.equal(lastReceipt, undefined);
   assert.match(
     system,
     /For permission or approval changes, skip profile and memory writes/,

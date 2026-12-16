@@ -1228,7 +1228,12 @@ test('a cut-off local answer is reported as incomplete once and keeps its tool e
     }),
   );
   assert.match(partial.text, /A fixture answer that ran out of room/);
-  assert.match(partial.text, /This answer is incomplete/);
+  assert.equal(
+    partial.text.match(/This answer is incomplete/g)?.length,
+    1,
+    'incomplete notice appears once',
+  );
+  assert.match(partial.text, /Saved\./);
   assert.deepEqual(
     JSON.parse(run(root, ['reminder', 'list', '--json']).stdout).map(
       ({ title }) => title,
@@ -2445,6 +2450,11 @@ test('requested scheduled work reads fresh scoped state after restart and runs o
         `00000000-0000-4000-8000-${String(id).padStart(12, '0')}`,
         JSON.stringify({ call: { name, arguments: args } }),
       );
+    const replyJson = (turn) => {
+      const suffix = turn.receipt ? `\n\n${turn.receipt}` : '';
+      assert.ok(turn.text.endsWith(suffix));
+      return JSON.parse(turn.text.slice(0, turn.text.length - suffix.length));
+    };
     const body = JSON.stringify({
       call: { name: 'whats_left', arguments: {} },
     });
@@ -2461,7 +2471,8 @@ test('requested scheduled work reads fresh scoped state after restart and runs o
       kind: 'every',
       seconds: 3600,
     });
-    const row = JSON.parse(scheduled.text);
+    const row = replyJson(scheduled);
+    assert.equal(scheduled.receipt, 'Saved.');
     assert.deepEqual(row.scheduled_action, model);
     assert.equal(row.next_due_at, new Date(now + 3_600_000).toISOString());
     const reminder = await call(3, 'reminder_create', {
@@ -2470,26 +2481,26 @@ test('requested scheduled work reads fresh scoped state after restart and runs o
       kind: 'every',
       seconds: 3600,
     });
-    assert.equal(JSON.parse(reminder.text).scheduled_action, undefined);
+    assert.equal(replyJson(reminder).scheduled_action, undefined);
+    assert.equal(reminder.receipt, 'Saved.');
     for (const [id, action, status] of [
       [4, 'pause', 'paused'],
       [6, 'cancel', 'cancelled'],
     ]) {
-      const pending = JSON.parse(
-        (
-          await call(id, 'schedule_action', {
-            title: `Should never run: ${action}`,
-            body,
-            kind: 'at',
-            at: row.next_due_at,
-          })
-        ).text,
+      const pending = replyJson(
+        await call(id, 'schedule_action', {
+          title: `Should never run: ${action}`,
+          body,
+          kind: 'at',
+          at: row.next_due_at,
+        }),
       );
       const changed = await call(id + 1, 'reminder_change', {
         id: pending.id,
         action,
       });
-      assert.equal(JSON.parse(changed.text).status, status);
+      assert.equal(replyJson(changed).status, status);
+      assert.equal(changed.receipt, 'Updated.');
     }
     const forbidden = await call(8, 'schedule_action', {
       title: 'Attempt to save a task',
@@ -2506,7 +2517,7 @@ test('requested scheduled work reads fresh scoped state after restart and runs o
       kind: 'at',
       at: row.next_due_at,
     });
-    assert.deepEqual(JSON.parse(forbidden.text).scheduled_action, model);
+    assert.deepEqual(replyJson(forbidden).scheduled_action, model);
   } finally {
     connection.close();
     await stop();
@@ -2584,38 +2595,37 @@ test('background delegation and contact follow-ups use the authorized chat deliv
       `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`,
       JSON.stringify({ call: { name, arguments: args } }),
     );
+  const replyJson = (turn) => {
+    const suffix = turn.receipt ? `\n\n${turn.receipt}` : '';
+    assert.ok(turn.text.endsWith(suffix));
+    return JSON.parse(turn.text.slice(0, turn.text.length - suffix.length));
+  };
   for (const tool of ['person_profile', 'subagent']) {
     const reply = await request('tool_search', { query: tool, limit: 1 });
     assert.match(reply.text, new RegExp(tool));
   }
-  const person = JSON.parse(
-    (
-      await request('person_profile', {
-        action: 'create',
-        name: 'Linden lead',
-        notes: 'Synthetic contact.',
-      })
-    ).text,
-  );
-  const scheduled = JSON.parse(
-    (
-      await request('person_profile', {
-        action: 'follow_up',
-        id: person.id,
-        kind: 'at',
-        at: new Date(now).toISOString(),
-        summary: 'Ask about agenda bullets.',
-      })
-    ).text,
-  );
+  const created = await request('person_profile', {
+    action: 'create',
+    name: 'Linden lead',
+    notes: 'Synthetic contact.',
+  });
+  assert.equal(created.receipt, 'Saved.');
+  const person = replyJson(created);
+  const followUp = await request('person_profile', {
+    action: 'follow_up',
+    id: person.id,
+    kind: 'at',
+    at: new Date(now).toISOString(),
+    summary: 'Ask about agenda bullets.',
+  });
+  assert.equal(followUp.receipt, 'Saved.');
+  const scheduled = replyJson(followUp);
   assert.equal(scheduled.person_id, person.id);
-  const delegated = JSON.parse(
-    (
-      await request('subagent', {
-        background: true,
-        task: JSON.stringify({ call: { name: 'whats_left', arguments: {} } }),
-      })
-    ).text,
+  const delegated = replyJson(
+    await request('subagent', {
+      background: true,
+      task: JSON.stringify({ call: { name: 'whats_left', arguments: {} } }),
+    }),
   );
   assert.equal(delegated.delegated, true);
   for (let i = 0; i < 100 && messages.length < 2; i++) await sleep(20);

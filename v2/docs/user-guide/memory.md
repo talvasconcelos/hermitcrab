@@ -32,6 +32,8 @@ It:   I've saved both.
 
 *Example conversation. The assistant's exact wording will vary.*
 
+The host adds a short receipt line such as `Saved.`, `Updated.`, `Unchanged.`, `Pending review.` or `Failed.` after a storage operation, based on the confirmed result. A reply with no operation has no host receipt.
+
 The assistant may save a fact on its own when you state something lasting, and it may ask whether a detail is worth keeping. You can also be explicit about what kind of record you want:
 
 - "Save that as a task due Friday." — a task with a due date.

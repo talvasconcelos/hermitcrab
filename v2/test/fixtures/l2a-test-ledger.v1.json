@@ -138,7 +138,7 @@
     },
     {
       "file": "v2/test/d1.test.mjs",
-      "test": "D1 reproduces both historical save notices when no write succeeded",
+      "test": "D1 accepts unsupported save claims with no notice and receipts refused writes",
       "slices": [
         "L2d"
       ],
@@ -156,7 +156,7 @@
     },
     {
       "file": "v2/test/d1.test.mjs",
-      "test": "D1 warns on unsupported current writes in mixed replies",
+      "test": "D1 accepts mixed unsupported save wording without prose warnings",
       "slices": [
         "L2d"
       ],
@@ -165,7 +165,7 @@
     },
     {
       "file": "v2/test/d1.test.mjs",
-      "test": "D1 verifies successful writes and honest denied writes without a notice",
+      "test": "D1 verifies successful writes and honest denied writes with receipts",
       "slices": [
         "L2d"
       ],
@@ -174,7 +174,7 @@
     },
     {
       "file": "v2/test/m7.test.mjs",
-      "test": "a reply claiming a save with no successful write gets a host notice",
+      "test": "a reply claiming a save with no successful write gets no host receipt",
       "slices": [
         "L2d"
       ],
@@ -183,7 +183,7 @@
     },
     {
       "file": "v2/test/m7.test.mjs",
-      "test": "a refused remember followed by a save claim gets a host notice",
+      "test": "a refused remember followed by a save claim gets a failed host receipt",
       "slices": [
         "L2d",
         "L4a"
@@ -193,7 +193,7 @@
     },
     {
       "file": "v2/test/m7.test.mjs",
-      "test": "a successful remember suppresses the save-claim notice",
+      "test": "a successful remember returns a saved host receipt",
       "slices": [
         "L2d"
       ],
@@ -1633,7 +1633,7 @@
   "gaps": [
     {
       "slice": "L2d",
-      "note": "L2a adds no live model false-claim evaluation; add authorized model tests later per approved decision 1 and verify mixed/no-op/pending-review/replay receipts without prose heuristics."
+      "note": "Scripted per-operation receipts cover no tool, read success, denied, no-op, pending review, success, mixed success/failure, unrelated prior success and replay. Live model false-claim evaluation remains deferred per approved decision 1; no paid/live request in this slice."
     },
     {
       "slice": "L2e",

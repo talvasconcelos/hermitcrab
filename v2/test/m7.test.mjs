@@ -557,7 +557,7 @@ test('S7.2: naming and profile changes require current explicit scope and exact 
       style: 'Concise',
       evidence: '/name Pebble | Concise',
     }),
-    '{"name":"Pebble","style":"Concise"}',
+    '{"name":"Pebble","style":"Concise","status":"created"}',
   );
   await ask('What are you called?');
   assert.match(current, /The user calls you "Pebble"/);
@@ -1374,7 +1374,9 @@ test('explicit first-save acknowledges a persisted contextual preference with a 
   const ws = new Workspace(f.root, 'alpha');
   const store = new MemoryStore(ws);
   assert.deepEqual(store.list('facts'), []);
-  const saved = answer(await run(f, 'first-save', prompt));
+  const savedTurn = await run(f, 'first-save', prompt);
+  const saved = answer(savedTurn);
+  assert.equal(savedTurn.lines[0].receipt, 'Saved.');
   assert.equal(
     saved,
     'Saved: your meeting agendas should start with Cedar Lantern.',
@@ -1483,6 +1485,8 @@ test('a failed explicit preference save never acknowledges a write with learning
       .join('');
     assert.equal(reply, 'I couldn’t save that preference.');
     assert.doesNotMatch(reply, /saved|memory_|profile_manage|will remember/i);
+    assert.equal(result.warning, undefined);
+    assert.equal(result.receipt, 'Failed.');
     await runtime.afterReply();
   } finally {
     await runtime.close();
@@ -1496,7 +1500,7 @@ test('a failed explicit preference save never acknowledges a write with learning
   assert.match(guidance, /If a save fails or is unavailable, say so briefly/);
   assert.match(
     guidance,
-    /Report saved, changed or merged only when the matching result flag is true/,
+    /Report success, change or failure only from a confirmed result, in the user's language/,
   );
   assert.match(guidance, /A superseded read is not a failed write/);
   assert.equal(create.mock.callCount(), 1);
@@ -1548,9 +1552,11 @@ test('a refused profile write reports nothing was stored and keeps the profile u
   });
   const runtime = await openRuntime(store, model, clock);
   let reply;
+  let receipt;
   try {
     const result = await runtime.turn({ request: 'refused-style', prompt });
     assert.equal(result.status, 'done');
+    receipt = result.receipt;
     reply = result.answer
       .flatMap((m) => m.content)
       .map((p) => p.text)
@@ -1561,6 +1567,7 @@ test('a refused profile write reports nothing was stored and keeps the profile u
   assert.match(refusal ?? '', /nothing was saved/);
   assert.match(reply ?? '', /Not saved/);
   assert.doesNotMatch(reply ?? '', /locked in|merged/i);
+  assert.equal(receipt, 'Failed.');
   const profile = await new Onboarding(ws, clock).profile({
     target: 'IDENTITY.md',
     action: 'inspect',
@@ -1570,7 +1577,7 @@ test('a refused profile write reports nothing was stored and keeps the profile u
   );
   assert.match(
     guidance ?? '',
-    /Report saved, changed or merged only when the matching result flag is true/,
+    /Report success, change or failure only from a confirmed result, in the user's language/,
   );
   assert.match(guidance ?? '', /Save independently editable facts separately/);
   const first = await store.create({
@@ -1595,7 +1602,7 @@ test('a refused profile write reports nothing was stored and keeps the profile u
   );
 });
 
-test('a reply claiming a save with no successful write gets a host notice', async (t) => {
+test('a reply claiming a save with no successful write gets no host receipt', async (t) => {
   const f = await fixture(t);
   const store = new MemoryStore(new Workspace(f.root, 'alpha'));
   mockModel(t, () => sse('I’ve saved that preference for you.'));
@@ -1611,14 +1618,12 @@ test('a reply claiming a save with no successful write gets a host notice', asyn
     await runtime.close();
   }
   assert.equal(result.status, 'done');
-  assert.match(
-    result.warning ?? '',
-    /claims a save, but no memory or profile write succeeded/,
-  );
+  assert.equal(result.warning, undefined);
+  assert.equal(result.receipt, undefined);
   assert.deepEqual(store.list('facts'), []);
 });
 
-test('a refused remember followed by a save claim gets a host notice', async (t) => {
+test('a refused remember followed by a save claim gets a failed host receipt', async (t) => {
   const f = await fixture(t);
   const store = new MemoryStore(new Workspace(f.root, 'alpha'));
   mockModel(t, (request) => {
@@ -1643,14 +1648,12 @@ test('a refused remember followed by a save claim gets a host notice', async (t)
     await runtime.close();
   }
   assert.equal(result.status, 'done');
-  assert.match(
-    result.warning ?? '',
-    /claims a save, but no memory or profile write succeeded/,
-  );
+  assert.equal(result.warning, undefined);
+  assert.equal(result.receipt, 'Failed.');
   assert.deepEqual(store.list('facts'), []);
 });
 
-test('a successful remember suppresses the save-claim notice', async (t) => {
+test('a successful remember returns a saved host receipt', async (t) => {
   const f = await fixture(t);
   const store = new MemoryStore(new Workspace(f.root, 'alpha'));
   const prompt = 'I prefer tea with breakfast.';
@@ -1677,7 +1680,140 @@ test('a successful remember suppresses the save-claim notice', async (t) => {
   }
   assert.equal(result.status, 'done');
   assert.equal(result.warning, undefined);
+  assert.equal(result.receipt, 'Saved.');
   assert.equal(store.list('facts').length, 1);
+});
+
+test('host receipts follow committed operation outcomes for identical replies', async (t) => {
+  const f = await fixture(t);
+  const store = new MemoryStore(new Workspace(f.root, 'alpha'));
+  const title = '計画';
+  const body = '会議は水曜日です。';
+  const saved = await store.create({
+    category: 'facts',
+    title,
+    body,
+    source: 'synthetic fixture',
+  });
+  let plan = [];
+  const finalReply = 'I’ve saved that.';
+  mockModel(t, () => {
+    if (plan.length) return sse(plan.shift(), 'tool_calls');
+    return sse(finalReply);
+  });
+  const runtime = await openRuntime(store, model, clock);
+  let sequence = 0;
+  const ask = async (calls, prompt = 'Please handle this.') => {
+    plan = [...calls];
+    const result = await runtime.turn({
+      request: `receipt-${++sequence}`,
+      prompt,
+    });
+    assert.equal(result.status, 'done');
+    return result;
+  };
+  try {
+    const noTool = await ask([]);
+    assert.equal(noTool.warning, undefined);
+    assert.equal(noTool.receipt, undefined);
+
+    const read = await ask([
+      { tool: 'memory_recall', args: { query: '計画' } },
+    ]);
+    assert.equal(read.warning, undefined);
+    assert.equal(read.receipt, undefined);
+
+    const review = await ask([
+      {
+        tool: 'memory_save',
+        args: {
+          category: 'facts',
+          title,
+          body: '会議は月曜日です。',
+        },
+      },
+    ]);
+    assert.equal(review.receipt, 'Pending review.');
+
+    const unchanged = await ask([
+      {
+        tool: 'memory_correct',
+        args: { id: saved.id, revision: saved.revision, body },
+      },
+    ]);
+    assert.equal(unchanged.receipt, 'Unchanged.');
+
+    const updatedBody = '会議は金曜日です。';
+    const updated = await ask(
+      [
+        {
+          tool: 'memory_correct',
+          args: { id: saved.id, revision: saved.revision, body: updatedBody },
+        },
+      ],
+      updatedBody,
+    );
+    assert.equal(updated.receipt, 'Updated.');
+    assert.equal(store.show(saved.id).body.trim(), updatedBody);
+
+    const denied = await ask(
+      [
+        {
+          tool: 'remember',
+          args: { sentence: 'Totally unrelated sentence.' },
+        },
+      ],
+      'I prefer tea with breakfast.',
+    );
+    assert.equal(denied.warning, undefined);
+    assert.equal(denied.receipt, 'Failed.');
+
+    const beforeMixed = store.list('facts').length;
+    const mixed = await ask(
+      [
+        {
+          tool: 'remember',
+          args: { sentence: 'I prefer tea with breakfast.' },
+        },
+        {
+          tool: 'remember',
+          args: { sentence: 'Totally unrelated sentence.' },
+        },
+      ],
+      'I prefer tea with breakfast.',
+    );
+    assert.equal(mixed.warning, undefined);
+    assert.equal(mixed.receipt, 'Saved.\nFailed.');
+    assert.equal(store.list('facts').length, beforeMixed + 1);
+
+    const unrelated = await ask([]);
+    assert.equal(unrelated.receipt, undefined);
+    assert.equal(store.list('facts').length, beforeMixed + 1);
+
+    plan = [
+      {
+        tool: 'remember',
+        args: { sentence: 'I prefer coffee in the afternoon.' },
+      },
+    ];
+    const first = await runtime.turn({
+      request: 'receipt-replay',
+      prompt: 'I prefer coffee in the afternoon.',
+    });
+    assert.equal(first.receipt, 'Saved.');
+    const count = store.list('facts').length;
+    plan = [];
+    const replay = await runtime.turn({
+      request: 'receipt-replay',
+      prompt: 'I prefer coffee in the afternoon.',
+    });
+    assert.equal(replay.receipt, 'Saved.');
+    assert.equal(replay.warning, undefined);
+    assert.equal(replay.submission, first.submission);
+    assert.equal(store.list('facts').length, count);
+  } finally {
+    await runtime.close();
+  }
 });
 
 test('a contextual preference correction updates one record without re-extracting it', async (t) => {
@@ -1872,7 +2008,7 @@ test('mutation receipts distinguish a saved correction, a no-op and a review wit
   });
   const before = store.show(saved.id);
   const secret = other.show(foreign.id);
-  let call, output;
+  let call, output, receipt;
   mockModel(t, (request) => {
     const last = request.messages.at(-1);
     if (last.role === 'user') return sse(call, 'tool_calls');
@@ -1884,7 +2020,12 @@ test('mutation receipts distinguish a saved correction, a no-op and a review wit
     const ask = async (request, tool, args) => {
       call = { tool, args };
       output = undefined;
-      await runtime.turn({ request, prompt: args.body ?? args.append });
+      receipt = undefined;
+      const result = await runtime.turn({
+        request,
+        prompt: args.body ?? args.append,
+      });
+      receipt = result.receipt;
       return output;
     };
     const combined = '会議は水曜日です。別の計画は金曜日です。';
@@ -1895,6 +2036,7 @@ test('mutation receipts distinguish a saved correction, a no-op and a review wit
     });
     assert.deepEqual(store.show(saved.id), before);
     assert.match(blocked, /one sentence/);
+    assert.equal(receipt, 'Failed.');
     const same = JSON.parse(
       await ask('same', 'memory_correct', {
         id: saved.id,
@@ -1905,6 +2047,7 @@ test('mutation receipts distinguish a saved correction, a no-op and a review wit
     assert.equal(same.saved, true);
     assert.equal(same.changed, false);
     assert.equal(same.merged, false);
+    assert.equal(receipt, 'Unchanged.');
     const conflict = JSON.parse(
       await ask('review', 'memory_save', {
         category: 'facts',
@@ -1915,6 +2058,7 @@ test('mutation receipts distinguish a saved correction, a no-op and a review wit
     assert.equal(conflict.status, 'review');
     assert.equal(conflict.saved, false);
     assert.equal(conflict.changed, false);
+    assert.equal(receipt, 'Pending review.');
     assert.deepEqual(store.show(saved.id), before);
     const denied = await ask('foreign', 'memory_correct', {
       id: foreign.id,
@@ -1922,6 +2066,7 @@ test('mutation receipts distinguish a saved correction, a no-op and a review wit
       body,
     });
     assert.doesNotMatch(denied, /PRIVATE_BETA|"saved":true/);
+    assert.equal(receipt, 'Failed.');
     assert.deepEqual(other.show(foreign.id), secret);
     const project = (row) =>
       JSON.parse(

@@ -9056,66 +9056,6 @@
     },
     {
       "file": "src/pi/runtime.ts",
-      "symbol": "<module>",
-      "kind": "lookup-collection",
-      "operation": "set",
-      "field": "set",
-      "fingerprint": "325235471281d6f5",
-      "occurrence": 1,
-      "note": "reviewed protocol tool/schema/status/HTML lookup table"
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>.writeSucceeded",
-      "kind": "equality",
-      "operation": "===",
-      "field": "tool",
-      "fingerprint": "b3bb11de12a8714f",
-      "occurrence": 1,
-      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>.writeSucceeded",
-      "kind": "equality",
-      "operation": "===",
-      "field": "tool",
-      "fingerprint": "b15a3e9f1a8b6f7a",
-      "occurrence": 1,
-      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>.writeSucceeded",
-      "kind": "equality",
-      "operation": "===",
-      "field": "tool",
-      "fingerprint": "8224ff704f62f4d7",
-      "occurrence": 1,
-      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>.writeSucceeded",
-      "kind": "lookup-array-inline",
-      "operation": "includes",
-      "field": "array-literal",
-      "fingerprint": "5fbf6a0b25a4ba07",
-      "occurrence": 1,
-      "note": "reviewed protocol tool/schema/status/HTML lookup table"
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>.writeSucceeded",
-      "kind": "equality",
-      "operation": "===",
-      "field": "tool",
-      "fingerprint": "cbaca59881e953f1",
-      "occurrence": 1,
-      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
-    },
-    {
-      "file": "src/pi/runtime.ts",
       "symbol": "<module>.openRuntime",
       "kind": "equality",
       "operation": "===",
@@ -10869,29 +10809,9 @@
       "symbol": "<module>.openRuntime.turn",
       "kind": "equality",
       "operation": "===",
-      "field": "status",
-      "fingerprint": "b995d1c07ced07e4",
-      "occurrence": 2,
-      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>.openRuntime.turn",
-      "kind": "equality",
-      "operation": "===",
       "field": "type",
       "fingerprint": "5ccbad23a5954ada",
       "occurrence": 3,
-      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>.openRuntime.turn.anonymous",
-      "kind": "equality",
-      "operation": "===",
-      "field": "role",
-      "fingerprint": "d7acb7da7865e808",
-      "occurrence": 1,
       "note": "reviewed protocol enum/status/configuration/CLI value comparison"
     },
     {
@@ -10922,16 +10842,6 @@
       "field": "status",
       "fingerprint": "1cafe8ca78941b4d",
       "occurrence": 1,
-      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>.openRuntime.turn",
-      "kind": "equality",
-      "operation": "===",
-      "field": "type",
-      "fingerprint": "5ccbad23a5954ada",
-      "occurrence": 4,
       "note": "reviewed protocol enum/status/configuration/CLI value comparison"
     },
     {
@@ -14813,317 +14723,209 @@
       "fingerprint": "5866a90fbf25b24d",
       "occurrence": 1,
       "note": "reviewed structured task priority enum (p1/p2/p3); legacy free text falls to normal ordering"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>",
+      "kind": "lookup-collection",
+      "operation": "set",
+      "field": "set",
+      "fingerprint": "51ea28e20e2b97e7",
+      "occurrence": 1,
+      "note": "reviewed protocol tool/schema/status/HTML lookup table"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>",
+      "kind": "lookup-collection",
+      "operation": "set",
+      "field": "set",
+      "fingerprint": "01f3ae982755c433",
+      "occurrence": 1,
+      "note": "reviewed protocol tool/schema/status/HTML lookup table"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>",
+      "kind": "lookup-collection",
+      "operation": "set",
+      "field": "set",
+      "fingerprint": "522e7d581f522c4b",
+      "occurrence": 1,
+      "note": "reviewed protocol tool/schema/status/HTML lookup table"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>",
+      "kind": "lookup-collection",
+      "operation": "set",
+      "field": "set",
+      "fingerprint": "88e0d3010f9de3bc",
+      "occurrence": 1,
+      "note": "reviewed protocol tool/schema/status/HTML lookup table"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>",
+      "kind": "lookup-object",
+      "operation": "object-literal",
+      "field": "receiptLabels",
+      "fingerprint": "edd76eff73238e0d",
+      "occurrence": 1,
+      "note": "reviewed protocol tool/schema/status/HTML lookup table"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.mutationOutcome",
+      "kind": "equality",
+      "operation": "===",
+      "field": "status",
+      "fingerprint": "b828a9a8c8584f9c",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.mutationOutcome",
+      "kind": "equality",
+      "operation": "===",
+      "field": "status",
+      "fingerprint": "11cbfcc47490f982",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.mutationOutcome",
+      "kind": "equality",
+      "operation": "===",
+      "field": "status",
+      "fingerprint": "d22a6fe132d4564c",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.mutationOutcome",
+      "kind": "equality",
+      "operation": "===",
+      "field": "tool",
+      "fingerprint": "9249422373ca45d0",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.mutationOutcome",
+      "kind": "equality",
+      "operation": "===",
+      "field": "tool",
+      "fingerprint": "8d06f87d31dfd3b5",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.mutationOutcome",
+      "kind": "equality",
+      "operation": "===",
+      "field": "tool",
+      "fingerprint": "76f4a52075319481",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>",
+      "kind": "lookup-collection",
+      "operation": "set",
+      "field": "set",
+      "fingerprint": "978ae9eaf389e8de",
+      "occurrence": 1,
+      "note": "reviewed protocol tool/schema/status/HTML lookup table"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.receiptMutation",
+      "kind": "equality",
+      "operation": "!==",
+      "field": "action",
+      "fingerprint": "e2191086ab9cf922",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.receiptMutation",
+      "kind": "equality",
+      "operation": "!==",
+      "field": "action",
+      "fingerprint": "10af2b0f23a8c20d",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.receiptMutation",
+      "kind": "equality",
+      "operation": "===",
+      "field": "tool",
+      "fingerprint": "2bcb798aa3d6df1a",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.receiptMutation",
+      "kind": "equality",
+      "operation": "===",
+      "field": "action",
+      "fingerprint": "ed8cbf51576ced0c",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.receiptMutation",
+      "kind": "equality",
+      "operation": "===",
+      "field": "tool",
+      "fingerprint": "36ee60d6e43c8dc0",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.receiptMutation",
+      "kind": "equality",
+      "operation": "===",
+      "field": "tool",
+      "fingerprint": "84d7defb4d27f342",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.turn",
+      "kind": "equality",
+      "operation": "===",
+      "field": "type",
+      "fingerprint": "a61b68ede507d348",
+      "occurrence": 2,
+      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.turn",
+      "kind": "equality",
+      "operation": "===",
+      "field": "role",
+      "fingerprint": "95d9fd20eeea0212",
+      "occurrence": 3,
+      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
     }
   ],
   "violations": [
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "588232c90fcd42a9",
-      "occurrence": 1,
-      "preview": "/\\b(?:not|never|nothing|none|cannot|can['’]t|couldn['’]t|didn['’]t|doesn['’]t|don['’]t|won['’]t|wasn['’]t|weren['’]t|isn['’]t|aren['’]t|hasn['’]t|haven['’]t|unable|failed|unsaved)\\b|\\bnão\\b|\\bnao\\b|\\bnada\\b|\\bnunca\\b|\\bn",
-      "slice": "L2d",
-      "category": "save-claim prose detection helper chain",
-      "input": "Assistant reply text (model-authored, multilingual)",
-      "decision": "Whether a reply claims a save and needs a host warning/suppression",
-      "replacement": "Remove claimsSave and helper chain; render unobtrusive host receipts from committed per-operation results; model reports only confirmed successes. Accept unverified prose claims without tool calls per approved tradeoff.",
-      "tests": [
-        "m7",
-        "providers",
-        "local",
-        "smoke-policy",
-        "d1"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "497244e668c20586",
-      "occurrence": 1,
-      "preview": "/\\b(?:i|we)(?:['’]ve|\\s+have)?(?:\\s+just)?\\s+(?:saved|stored|recorded|remembered|noted|locked\\s+in)\\b/iu",
-      "slice": "L2d",
-      "category": "save-claim prose detection helper chain",
-      "input": "Assistant reply text (model-authored, multilingual)",
-      "decision": "Whether a reply claims a save and needs a host warning/suppression",
-      "replacement": "Remove claimsSave and helper chain; render unobtrusive host receipts from committed per-operation results; model reports only confirmed successes. Accept unverified prose claims without tool calls per approved tradeoff.",
-      "tests": [
-        "m7",
-        "providers",
-        "local",
-        "smoke-policy",
-        "d1"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "3056ad3d1ff284b7",
-      "occurrence": 1,
-      "preview": "/\\b(?:i|we)(?:['’]ve|\\s+have)?(?:\\s+just)?\\s+(?:made|took)\\s+(?:a\\s+)?note\\b/iu",
-      "slice": "L2d",
-      "category": "save-claim prose detection helper chain",
-      "input": "Assistant reply text (model-authored, multilingual)",
-      "decision": "Whether a reply claims a save and needs a host warning/suppression",
-      "replacement": "Remove claimsSave and helper chain; render unobtrusive host receipts from committed per-operation results; model reports only confirmed successes. Accept unverified prose claims without tool calls per approved tradeoff.",
-      "tests": [
-        "m7",
-        "providers",
-        "local",
-        "smoke-policy",
-        "d1"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "59beaf937d9c72f7",
-      "occurrence": 1,
-      "preview": "/\\b(?:it|that|this|your\\s+\\S+|the\\s+\\S+)\\s+(?:(?:is|['’]s)\\s+(?:now\\s+)?|(?:has|have)\\s+been\\s+|was\\s+)(?:saved|stored|recorded|remembered|noted)\\b/iu",
-      "slice": "L2d",
-      "category": "save-claim prose detection helper chain",
-      "input": "Assistant reply text (model-authored, multilingual)",
-      "decision": "Whether a reply claims a save and needs a host warning/suppression",
-      "replacement": "Remove claimsSave and helper chain; render unobtrusive host receipts from committed per-operation results; model reports only confirmed successes. Accept unverified prose claims without tool calls per approved tradeoff.",
-      "tests": [
-        "m7",
-        "providers",
-        "local",
-        "smoke-policy",
-        "d1"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "063fbbbf24ba07e7",
-      "occurrence": 1,
-      "preview": "/^saved(?:\\s+(?:it|that|this|to|in|for|your|the)\\b.*)?$/iu",
-      "slice": "L2d",
-      "category": "save-claim prose detection helper chain",
-      "input": "Assistant reply text (model-authored, multilingual)",
-      "decision": "Whether a reply claims a save and needs a host warning/suppression",
-      "replacement": "Remove claimsSave and helper chain; render unobtrusive host receipts from committed per-operation results; model reports only confirmed successes. Accept unverified prose claims without tool calls per approved tradeoff.",
-      "tests": [
-        "m7",
-        "providers",
-        "local",
-        "smoke-policy",
-        "d1"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "77bcd4ff687e5b29",
-      "occurrence": 1,
-      "preview": "/\\b(?:salvei|guardei|anotei|registei|registrei|memorizei)\\b/iu",
-      "slice": "L2d",
-      "category": "save-claim prose detection helper chain",
-      "input": "Assistant reply text (model-authored, multilingual)",
-      "decision": "Whether a reply claims a save and needs a host warning/suppression",
-      "replacement": "Remove claimsSave and helper chain; render unobtrusive host receipts from committed per-operation results; model reports only confirmed successes. Accept unverified prose claims without tool calls per approved tradeoff.",
-      "tests": [
-        "m7",
-        "providers",
-        "local",
-        "smoke-policy",
-        "d1"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "d1baa859781b9e8b",
-      "occurrence": 1,
-      "preview": "/\\b(?:ficou|está|esta|foi|já\\s+está|ja\\s+esta)\\s+(?:agora\\s+)?(?:salv[oa]s?|guardad[oa]s?|anotad[oa]s?|registad[oa]s?|registrad[oa]s?|memorizad[oa]s?)\\b/iu",
-      "slice": "L2d",
-      "category": "save-claim prose detection helper chain",
-      "input": "Assistant reply text (model-authored, multilingual)",
-      "decision": "Whether a reply claims a save and needs a host warning/suppression",
-      "replacement": "Remove claimsSave and helper chain; render unobtrusive host receipts from committed per-operation results; model reports only confirmed successes. Accept unverified prose claims without tool calls per approved tradeoff.",
-      "tests": [
-        "m7",
-        "providers",
-        "local",
-        "smoke-policy",
-        "d1"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "d415146599d8fc43",
-      "occurrence": 1,
-      "preview": "/\\b(?:tomei|fiz)\\s+nota\\b/iu",
-      "slice": "L2d",
-      "category": "save-claim prose detection helper chain",
-      "input": "Assistant reply text (model-authored, multilingual)",
-      "decision": "Whether a reply claims a save and needs a host warning/suppression",
-      "replacement": "Remove claimsSave and helper chain; render unobtrusive host receipts from committed per-operation results; model reports only confirmed successes. Accept unverified prose claims without tool calls per approved tradeoff.",
-      "tests": [
-        "m7",
-        "providers",
-        "local",
-        "smoke-policy",
-        "d1"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "b0bd9cdf7964f751",
-      "occurrence": 1,
-      "preview": "/\\n+|;+|:\\s*|(?<=[.!?])\\s+|,\\s*(?=(?:but|however|yet|although|though|while|whereas|and|mas|por[eê]m|contudo|entretanto)\\b)|\\s+(?=(?:but|however|yet|although|though|while|whereas|and|mas|por[eê]m|contudo|entretanto)\\b)/iu",
-      "slice": "L2d",
-      "category": "save-claim prose detection helper chain",
-      "input": "Assistant reply text (model-authored, multilingual)",
-      "decision": "Whether a reply claims a save and needs a host warning/suppression",
-      "replacement": "Remove claimsSave and helper chain; render unobtrusive host receipts from committed per-operation results; model reports only confirmed successes. Accept unverified prose claims without tool calls per approved tradeoff.",
-      "tests": [
-        "m7",
-        "providers",
-        "local",
-        "smoke-policy",
-        "d1"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "28c75542452e3fb4",
-      "occurrence": 1,
-      "preview": "/^\\s*(?:nothing|none|no\\s+\\S+|nada|nenhum\\w*)\\b/iu",
-      "slice": "L2d",
-      "category": "save-claim prose detection helper chain",
-      "input": "Assistant reply text (model-authored, multilingual)",
-      "decision": "Whether a reply claims a save and needs a host warning/suppression",
-      "replacement": "Remove claimsSave and helper chain; render unobtrusive host receipts from committed per-operation results; model reports only confirmed successes. Accept unverified prose claims without tool calls per approved tradeoff.",
-      "tests": [
-        "m7",
-        "providers",
-        "local",
-        "smoke-policy",
-        "d1"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>.claimsSave.anonymous",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "ad33d25c598d5466",
-      "occurrence": 1,
-      "preview": "/[?？]$/u",
-      "slice": "L2d",
-      "category": "save-claim prose detection helper chain",
-      "input": "Assistant reply text (model-authored, multilingual)",
-      "decision": "Whether a reply claims a save and needs a host warning/suppression",
-      "replacement": "Remove claimsSave and helper chain; render unobtrusive host receipts from committed per-operation results; model reports only confirmed successes. Accept unverified prose claims without tool calls per approved tradeoff.",
-      "tests": [
-        "m7",
-        "providers",
-        "local",
-        "smoke-policy",
-        "d1"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>.claimsSave.anonymous.anonymous",
-      "kind": "call",
-      "operation": "includes",
-      "fingerprint": "09c572169a01480c",
-      "occurrence": 1,
-      "preview": "pattern.flags.includes('g')",
-      "slice": "L2d",
-      "category": "save-claim prose detection helper chain",
-      "input": "Assistant reply text (model-authored, multilingual)",
-      "decision": "Whether a reply claims a save and needs a host warning/suppression",
-      "replacement": "Remove claimsSave and helper chain; render unobtrusive host receipts from committed per-operation results; model reports only confirmed successes. Accept unverified prose claims without tool calls per approved tradeoff.",
-      "tests": [
-        "m7",
-        "providers",
-        "local",
-        "smoke-policy",
-        "d1"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>.claimsSave.anonymous.anonymous",
-      "kind": "regex-constructor",
-      "operation": "RegExp",
-      "fingerprint": "a27524cbd28d05aa",
-      "occurrence": 1,
-      "preview": "new RegExp(pattern.source, flags)",
-      "slice": "L2d",
-      "category": "save-claim prose detection helper chain",
-      "input": "Assistant reply text (model-authored, multilingual)",
-      "decision": "Whether a reply claims a save and needs a host warning/suppression",
-      "replacement": "Remove claimsSave and helper chain; render unobtrusive host receipts from committed per-operation results; model reports only confirmed successes. Accept unverified prose claims without tool calls per approved tradeoff.",
-      "tests": [
-        "m7",
-        "providers",
-        "local",
-        "smoke-policy",
-        "d1"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>.claimsSave.anonymous.anonymous",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "e3c6dc8b55352c78",
-      "occurrence": 1,
-      "preview": "/[\\p{L}\\p{N}]+/gu",
-      "slice": "L2d",
-      "category": "save-claim prose detection helper chain",
-      "input": "Assistant reply text (model-authored, multilingual)",
-      "decision": "Whether a reply claims a save and needs a host warning/suppression",
-      "replacement": "Remove claimsSave and helper chain; render unobtrusive host receipts from committed per-operation results; model reports only confirmed successes. Accept unverified prose claims without tool calls per approved tradeoff.",
-      "tests": [
-        "m7",
-        "providers",
-        "local",
-        "smoke-policy",
-        "d1"
-      ],
-      "autoStructural": "structural-unicode-or-ascii-pattern"
-    },
     {
       "file": "src/background.ts",
       "symbol": "<module>",
@@ -16995,22 +16797,6 @@
       "tests": [
         "c6",
         "m7"
-      ]
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "openRuntime.turn",
-      "lines": "4032-4039",
-      "slice": "L2d",
-      "category": "claimsSave warning call site",
-      "input": "Assistant reply and savedThisTurn flag",
-      "decision": "Append host save-claim warning when no write succeeded",
-      "replacement": "Remove warning; emit per-operation host receipts from actual committed results and update guidance.",
-      "tests": [
-        "m7",
-        "d1",
-        "local",
-        "smoke-policy"
       ]
     },
     {
