@@ -41,7 +41,7 @@ Sleep is off for every fresh identity. It resolves its model in this order:
 2. `--default`, which follows the effective chat model when Sleep is admitted.
 3. `--off` (the default), which disables Sleep.
 
-Sleep runs at most once per identity per local day after 30 idle minutes, makes at most one model request, and keeps an admitted route pinned until it finishes or is refused. Hosted use requires separate combined-evidence and cost disclosure and consent for the combined chat, tool failures and relevant notes. Interactive `hc config set background.sleep` and `hc settings` ask yes/no; headless direct config requires `--yes`, which prints the disclosure and proceeds. Decline leaves Sleep unchanged. `--off` and local models do not prompt. Legacy `background.extraction`, `background.reflection` and `background.journal` keys stay readable for rollback but are inert and never enable Sleep. See [Automation](automation.md).
+Sleep runs at most once per identity per local day after 30 idle minutes, makes at most one model request, and keeps an admitted route pinned until it finishes or is refused. Hosted use requires separate combined-evidence and cost disclosure and consent for the combined chat, tool failures and relevant notes. Interactive `hc config set background.sleep` and `hc settings` present numbered choices (`1. Yes`, `2. No`; default No); headless direct config requires `--yes`, which prints the disclosure and proceeds. Choosing No or pressing Enter leaves Sleep unchanged. `--off` and local models do not prompt. Legacy `background.extraction`, `background.reflection` and `background.journal` keys stay readable for rollback but are inert and never enable Sleep. See [Automation](automation.md).
 
 ### Hosted-data consent
 

@@ -1630,7 +1630,19 @@ test('deferred Telegram authentication denies mismatched bot delivery and recove
     );
     assert.equal(sends, 0);
     assert.equal(checks, mismatch ? 1 : 2);
-    if (!mismatch) assert.match(adapter.status(), /connected/);
+    if (!mismatch)
+      assert.deepEqual(adapter.status(), {
+        channel: 'telegram',
+        state: 'connected',
+      });
+    else
+      assert.deepEqual(
+        {
+          channel: adapter.status().channel,
+          state: adapter.status().state,
+        },
+        { channel: 'telegram', state: 'disabled' },
+      );
   }
 });
 
@@ -1659,14 +1671,19 @@ test('Telegram local status reports a polling outage and clears it on recovery',
       accept: assert.fail,
       warn: () => {
         outage = adapter.status();
-        assert.match(outage, /polling unavailable/);
+        assert.equal(outage.state, 'unavailable');
+        assert.match(outage.detail, /polling unavailable/);
       },
     },
     stop.signal,
   );
   assert.equal(polls, 2);
-  assert.match(outage, /polling unavailable/);
-  assert.equal(adapter.status(), 'Telegram connected');
+  assert.equal(outage.state, 'unavailable');
+  assert.match(outage.detail, /polling unavailable/);
+  assert.deepEqual(adapter.status(), {
+    channel: 'telegram',
+    state: 'connected',
+  });
 });
 
 const fileModel = { provider: 'ollama', modelId: 'lfm3:1.7b' };

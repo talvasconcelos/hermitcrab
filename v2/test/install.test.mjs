@@ -310,7 +310,7 @@ test('standalone Linux package installs offline, completes setup and starts/stop
   };`,
   );
   env.NODE_OPTIONS = `--import=${new URL('file://' + guard).href}`;
-  ok(run('setup', hc, ['setup'], { input: '1\n\nyes\n1\n' }));
+  ok(run('setup', hc, ['setup'], { input: '1\n\n1\n1\n' }));
   ok(run('gateway start', hc, ['gateway', 'start', '--json']));
   const status = JSON.parse(
     ok(run('gateway status', hc, ['gateway', 'status', '--json'])).stdout,

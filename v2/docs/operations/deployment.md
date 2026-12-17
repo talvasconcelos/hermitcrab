@@ -58,10 +58,10 @@ Typical output in a non-interactive context:
 
 ```text
 Installed HermitCrab. Run:
-  /home/you/.local/bin/hc setup
-  /home/you/.local/bin/hc chat
+  /home/<user>/.local/bin/hc setup
+  /home/<user>/.local/bin/hc chat
 
-Add /home/you/.local/bin to PATH to run hc from any directory.
+Add /home/<user>/.local/bin to PATH to run hc from any directory.
 ```
 
 The installer does not install a service, start a daemon, edit your shell profile or touch an existing workspace. Reinstalling replaces only the program under the prefix. Two optional variables change the install:
@@ -99,7 +99,7 @@ hc gateway start
 Expected output (JSON is always used for this command):
 
 ```json
-{"running":true,"socket":"/home/you/.hermitcrab/system/hermitcrab/owner/gateway/local.sock","pid":1234,"transports":[]}
+{"running":true,"socket":"/home/<user>/.hermitcrab/system/hermitcrab/owner/gateway/local.sock","pid":1234,"transports":[]}
 ```
 
 When Nostr is configured the JSON also includes `nostrPubkey`; `transports` lists remote channel state. A detached gateway keeps running after you close the shell, but it does not survive a reboot and nothing restarts it after a crash. See [Gateway](gateway.md) for status and stop commands.
@@ -296,7 +296,7 @@ OnUnitActiveSec=5min
 WantedBy=timers.target
 ```
 
-Enable it with `systemctl --user daemon-reload` and `systemctl --user enable --now hermitcrab-probe.timer`, then wire the timer unit's failure into your alerting with `OnFailure=` or your monitoring's systemd check. If you rely on a remote channel, extend the probe to match its transport string, for example `grep -q 'Telegram connected'`; only do that when Telegram is configured. For safe evidence, use [Diagnostics](diagnostics.md).
+Enable it with `systemctl --user daemon-reload` and `systemctl --user enable --now hermitcrab-probe.timer`, then wire the timer unit's failure into your alerting with `OnFailure=` or your monitoring's systemd check. If you rely on a remote channel, extend the probe to match its structured transport state, for example `grep -q '"channel":"telegram","state":"connected"'`; only do that when Telegram is configured. For safe evidence, use [Diagnostics](diagnostics.md).
 
 ### Keep audit evidence
 

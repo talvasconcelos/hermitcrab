@@ -139,6 +139,13 @@ export async function setup(
         matches = fuzzyFilter(choices, answer, ({ label }) => label);
       }
     };
+    const confirm = async (question: string, defaultYes = false) => {
+      process.stderr.write(`${question}\n  1. Yes\n  2. No\n`);
+      const choice = await ask('Choose 1 or 2', defaultYes ? '1' : '2');
+      if (choice === '1') return true;
+      if (choice === '2') return false;
+      refuse('choose 1 or 2');
+    };
     const consent = async (
       model: { provider: string; modelId: string },
       purpose: 'chat' | 'sleep' = 'chat',
@@ -154,12 +161,9 @@ export async function setup(
           : `\n${model.provider}/${model.modelId} runs online and may charge for usage.\nConversation data and relevant workspace context would leave this computer. Learning during chat uses the chat model separately from Sleep.\n`,
       );
       if (
-        (await ask(
-          sleep
-            ? sleep.question
-            : 'Allow this model to receive that data? (yes/no)',
-          'no',
-        )) !== 'yes'
+        !(await confirm(
+          sleep ? sleep.question : 'Allow this model to receive that data?',
+        ))
       )
         refuse(
           sleep
@@ -326,10 +330,9 @@ export async function setup(
             );
             if (!loopback(baseUrl)) refuse('enter an HTTP(S) loopback URL');
             if (
-              (await ask(
-                'Does this server run models locally without forwarding to a cloud service? (yes/no)',
-                'no',
-              )) !== 'yes'
+              !(await confirm(
+                'Does this server run models locally without forwarding to a cloud service?',
+              ))
             )
               refuse(
                 'No local model selected. Use an offline server or choose an online provider in setup.',
@@ -542,10 +545,9 @@ export async function setup(
                 'Creating a Nostr account requires a private interactive terminal without --json.',
               );
             if (
-              (await ask(
-                'Only continue on a private, unrecorded screen. Show your new secret now? (yes/no)',
-                'no',
-              )) !== 'yes'
+              !(await confirm(
+                'Only continue on a private, unrecorded screen. Show your new secret now?',
+              ))
             )
               refuse('Nostr setup cancelled.');
             const key = generateSecretKey();
@@ -558,10 +560,7 @@ export async function setup(
             } finally {
               key.fill(0);
             }
-            if (
-              (await ask('Have you saved your private key? (yes/no)', 'no')) !==
-              'yes'
-            )
+            if (!(await confirm('Have you saved your private key?')))
               refuse(
                 'Nostr setup cancelled. To resume with this account, enter its public key.',
               );
@@ -583,12 +582,11 @@ export async function setup(
           );
           const relay = custom ? relayURL(custom) : undefined;
           const defaults = relay
-            ? await ask(
-                'Also use the default relays (relay.damus.io, nos.lol, relay.primal.net, relay.nostr.com)? (yes/no)',
-                'yes',
+            ? await confirm(
+                'Also use the default relays (relay.damus.io, nos.lol, relay.primal.net, relay.nostr.com)?',
+                true,
               )
-            : 'yes';
-          if (!['yes', 'no'].includes(defaults)) refuse('answer yes or no');
+            : true;
           const row = { identity: ws.identity, command: 'setup.nostr' };
           options.trail.record('owner.attempt', row);
           nostrPubkey = provisionNostrKey(ws);
@@ -599,7 +597,7 @@ export async function setup(
             relays: [
               ...new Set([
                 ...(relay ? [relay] : []),
-                ...(defaults === 'yes' ? defaultNostrRelays.map(relayURL) : []),
+                ...(defaults ? defaultNostrRelays.map(relayURL) : []),
               ]),
             ],
           };

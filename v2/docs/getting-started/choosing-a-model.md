@@ -112,7 +112,7 @@ Learning during chat uses the chat model separately from Sleep.
 Sleep is configured separately and stays off until you select its model; hosted Sleep asks separately before sending combined chat, tool failures and relevant notes.
 ```
 
-Then it asks: `Allow this model to receive that data? (yes/no)`. Answering `no` leaves no model selected. Answering `yes` records consent for that exact provider and model, which you can inspect with `hc config show` and revoke with:
+Then it presents `Allow this model to receive that data?` with numbered choices `1. Yes` and `2. No`. Choosing `2`, pressing Enter for the default, or entering anything else leaves no model selected. Choosing `1` records consent for that exact provider and model, which you can inspect with `hc config show` and revoke with:
 
 ```sh
 hc config set hosted off

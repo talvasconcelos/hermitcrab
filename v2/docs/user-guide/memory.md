@@ -79,7 +79,7 @@ Memory is a set of records, not a recording of everything. Important limits:
 
 - A detail you mentioned but never saved is not memory. The assistant can search earlier chat when you ask, but it does not automatically carry every message forward.
 - `/memory` in a channel lists saved facts, not tasks, decisions, goals, knowledge or contacts. Use the local commands for the full picture.
-- Recall is keyword-based. A record written in different words can be missed; ask with a distinctive word from the saved text.
+- Recall ranks by lexical overlap with the query, not semantics. A record written in different words can be missed; ask with a distinctive word from the saved text.
 - Only a bounded slice of records is inserted into each turn. Many saved records can exist without all of them being relevant to a given answer.
 - Forgotten records are excluded from recall and prompts, but they are not erased from transcripts, backups or provider logs.
 - Malformed Markdown or ambiguous duplicate IDs are reported as errors instead of being guessed around. Fix the file before relying on memory.
@@ -97,7 +97,7 @@ Locally, use these commands:
 | --- | --- |
 | `hc list` | Every memory record with its category, status, due date and ID |
 | `hc list facts` | One category: `facts`, `decisions`, `goals`, `tasks` or `reflections` |
-| `hc recall QUERY` | Ranked keyword matches with excerpts and record IDs |
+| `hc recall QUERY` | Ranked lexical matches with excerpts and record IDs |
 | `hc recall QUERY CATEGORY` | The same search restricted to one category |
 | `hc show ID` | One record's title, category, ID and body |
 | `hc whats-left` | Outstanding tasks, active goals, checklists, project follow-ups and reminders |
@@ -341,7 +341,7 @@ If you are unsure which surface saved something, `hc list facts` shows the categ
 
 The assistant usually finds a relevant record when you ask with distinctive words. It can still miss for ordinary technical reasons:
 
-- **Wording.** Recall is keyword-based, not semantic. "My morning drink" may miss a record saved as "oolong tea"; use a word from the saved text.
+- **Wording.** Recall is lexical, not semantic. "My morning drink" may miss a record saved as "oolong tea"; use a word from the saved text.
 - **Budget.** Only a bounded number of records and bytes are inserted into a turn. A large memory can contain the answer without putting it in front of the model.
 - **Suppression.** A forgotten record and anything matching its fingerprint are excluded from recall. `hc restore ID` is required to bring it back.
 - **Damaged files.** A malformed frontmatter block, a missing `id:` or a duplicate ID makes the affected read fail loudly. Check `hc list` and repair the file.

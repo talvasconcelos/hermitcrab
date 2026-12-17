@@ -912,7 +912,7 @@
       "slices": [
         "L6a"
       ],
-      "contract": "Prompt/guidance optional instruction handling; update guidance examples with L4/L6 changes.",
+      "contract": "Prompt/guidance optional instruction handling and loading warnings remain structural; guidance examples reconciled for L4/L6 without word rules.",
       "action": "migrate"
     },
     {
@@ -921,7 +921,7 @@
       "slices": [
         "L6a"
       ],
-      "contract": "Profile/identity prompt files; update guidance/docs wording without changing schema keys.",
+      "contract": "Profile/identity files and prompt baseline verified without schema-key or fallback changes during L4/L6 reconciliation.",
       "action": "migrate"
     },
     {
@@ -1414,7 +1414,7 @@
         "L5a",
         "L6a"
       ],
-      "contract": "Prompt memory recall and baseline text; update prompt examples/guidance and verify recall bounds.",
+      "contract": "Prompt memory recall and behavioral baseline verified within bounds after neutral retrieval and L6 guidance reconciliation.",
       "action": "migrate"
     },
     {
@@ -1470,7 +1470,7 @@
       "slices": [
         "L6a"
       ],
-      "contract": "Setup local-server answer uses yes/no prose; replace with numbered choice/flag preserving consent/defaults. Needs owner UX choice.",
+      "contract": "Setup local-server safety uses numbered choice 1 Yes / 2 No (default 2); accepts only 1, preserves explicit confirmation and reuses/resumes configuration.",
       "action": "migrate"
     },
     {
@@ -1479,7 +1479,7 @@
       "slices": [
         "L6a"
       ],
-      "contract": "PTY bare setup driver writes yes to yes/no local-server question; update with approved structured choice.",
+      "contract": "PTY bare setup driver waits for Choose 1 or 2 and sends 1; full first-run setup and first reply remain intact.",
       "action": "migrate"
     },
     {
@@ -1488,7 +1488,7 @@
       "slices": [
         "L6a"
       ],
-      "contract": "Setup interactive path; keep no-model routing while updating consent prompt protocol.",
+      "contract": "Setup interactive path keeps no-model routing and uses the numbered local-server confirmation protocol.",
       "action": "migrate"
     },
     {
@@ -1497,7 +1497,7 @@
       "slices": [
         "L6a"
       ],
-      "contract": "Hosted setup consent reads yes/no prose; migrate to numbered choice/flag preserving explicit consent and credential isolation.",
+      "contract": "Hosted setup consent uses numbered choices 1 Yes / 2 No (default 2); only 1 records exact provider/model consent and preserves credential isolation; prose input is refused.",
       "action": "migrate"
     },
     {
@@ -1506,7 +1506,7 @@
       "slices": [
         "L6a"
       ],
-      "contract": "Nostr secret-display and key-backup confirmations use yes/no prose; migrate while preserving cancel/private screen.",
+      "contract": "Nostr secret-display and key-backup confirmations use numbered choices 1 Yes / 2 No (default 2) with private TTY and cancellation preserved.",
       "action": "migrate"
     },
     {
@@ -1515,7 +1515,7 @@
       "slices": [
         "L6a"
       ],
-      "contract": "Relay defaults confirmation uses yes/no prose; migrate to structured choice.",
+      "contract": "Relay defaults confirmation uses numbered choices 1 Yes / 2 No with default 1; relay list and bindings unchanged.",
       "action": "migrate"
     },
     {
@@ -1524,7 +1524,7 @@
       "slices": [
         "L6a"
       ],
-      "contract": "Local-server safety confirmation and Sleep disclosure use yes input; migrate consent protocol preserving guards.",
+      "contract": "Local-server safety confirmation and Sleep disclosure use numbered choices 1 Yes / 2 No; settings preserve existing providers and chat default.",
       "action": "migrate"
     },
     {
@@ -1533,7 +1533,7 @@
       "slices": [
         "L6a"
       ],
-      "contract": "Gateway status transports strings; align with structured transport state if terminal status parsing changes.",
+      "contract": "Gateway status transports are structured channel/state/detail objects; outage state unavailable and detail are asserted while local chat and due reminders continue.",
       "action": "migrate"
     },
     {
@@ -1544,7 +1544,7 @@
         "L2e",
         "L4b"
       ],
-      "contract": "TTY Sleep disclosure reads yes/no prose; migrate to approved confirmation while preserving --yes headless and disclosure text.",
+      "contract": "TTY Sleep disclosure renders numbered choices 1 Yes / 2 No, refuses prose input, accepts only 1; --yes headless path and shared disclosure text preserved.",
       "action": "migrate"
     },
     {
@@ -1555,7 +1555,7 @@
         "L2e",
         "L4b"
       ],
-      "contract": "Wizard/direct config both read yes/no prose; preserve single shared disclosure.",
+      "contract": "Wizard and direct config both render the same single Sleep disclosure and numbered choices; wizard accepts only 1 and direct --yes remains headless.",
       "action": "migrate"
     },
     {
@@ -1565,7 +1565,7 @@
         "L3b",
         "L6a"
       ],
-      "contract": "Asserts Telegram command menu commands list including /review; update command help/menu with L3b review grammar.",
+      "contract": "Telegram command menu includes the /review grammar; bot validation, update ordering/dedup and plain-text splitting preserved.",
       "action": "migrate"
     },
     {
@@ -1574,7 +1574,7 @@
       "slices": [
         "L6a"
       ],
-      "contract": "Adapter status strings connected/unavailable; align with structured transport status contract if changed.",
+      "contract": "Adapter status returns structured channel/state/detail objects: unavailable with polling detail during outage, connected after recovery.",
       "action": "migrate"
     },
     {
@@ -1583,7 +1583,7 @@
       "slices": [
         "L6a"
       ],
-      "contract": "Adapter status connected assertions; align with structured transport status contract if changed.",
+      "contract": "Adapter status returns disabled for bot identity mismatch and connected after successful deferred authentication; unverified sends stay denied.",
       "action": "migrate"
     },
     {
@@ -1732,11 +1732,11 @@
     },
     {
       "file": "v2/test/pty_driver.py",
-      "symbol": "wait_for(\"yes/no\")",
+      "symbol": "wait_for(\"Choose 1 or 2\")",
       "slices": [
         "L6a"
       ],
-      "contract": "Writes yes after yes/no prompt for local-server confirmation; update with approved structured setup confirmation."
+      "contract": "Writes 1 after the numbered local-server confirmation prompt; keeps PTY setup driver aligned with the L6a confirmation protocol."
     },
     {
       "file": "v2/test/ob1-dogfood.mjs",
@@ -1751,10 +1751,6 @@
     {
       "slice": "L2d",
       "note": "Scripted per-operation receipts cover no tool, read success, denied, no-op, pending review, success, mixed success/failure, unrelated prior success and replay. Live model false-claim evaluation remains deferred per approved decision 1; no paid/live request in this slice."
-    },
-    {
-      "slice": "L6a",
-      "note": "Owner UX decision needed for setup/operator yes-no confirmations and terminal transport status prose. Update prompts/help/user docs for /review grammar, structured priorities, receipts and retired marker wording; no live semantic evaluation in L2a."
     }
   ]
 }

@@ -149,9 +149,10 @@ output at 2,048 tokens, and elapsed time at 90 seconds.
 If the model is hosted, that combined evidence leaves the machine. Selecting a
 hosted Sleep model requires separate combined-evidence and cost disclosure and
 consent for the combined chat, tool failures and relevant notes; `hc settings` and
-interactive `hc config set background.sleep` ask yes/no, and headless direct config
-requires `--yes` (which prints the disclosure). Decline leaves Sleep and consent
-unchanged; confirming adds the model to hosted consent, while `hc config set hosted off`
+interactive `hc config set background.sleep` ask a numbered choice (`1. Yes`,
+`2. No`; default No), and headless direct config requires `--yes` (which prints
+the disclosure). Choosing No or pressing Enter leaves Sleep and consent
+unchanged; choosing Yes adds the model to hosted consent, while `hc config set hosted off`
 revokes it immediately. See the destination with `hc status`:
 
 ```sh

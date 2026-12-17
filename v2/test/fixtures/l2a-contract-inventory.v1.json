@@ -456,7 +456,7 @@
         "model prompt/instructions",
         "operator human/json"
       ],
-      "replay": "No new state; help/prompt examples separated from authorization grammar; setup/operator consent prompts change only after owner UX decision.",
+      "replay": "No new persistent state; numbered choices (1 Yes / 2 No; default No) authorize setup/operator consent, gateway transports carry structured channel/state/detail and terminal renders only degraded detail; help/prompt examples stay separate from authorization grammar.",
       "renderers": [
         "terminal help/status",
         "Telegram command menu",
@@ -473,7 +473,7 @@
         "m72-profiles",
         "terminal-cutover"
       ],
-      "notes": "Remove retired marker phrases, update docs/prompts, resolve setup/operator yes-no and transport status prose; owner UX choice required before changing consent/status contracts."
+      "notes": "L6a reconciled setup/operator consent to numbered choices, replaced terminal transport prose matching with typed transport state, and updated docs/help/guidance; no live semantic evaluation."
     }
   ],
   "schemaReview": [

@@ -15313,168 +15313,58 @@
       "fingerprint": "39ade65953447a40",
       "occurrence": 1,
       "note": "reviewed structured relation schema enum field"
-    }
-  ],
-  "violations": [
+    },
     {
       "file": "src/operator.ts",
       "symbol": "<module>.operator",
       "kind": "equality",
       "operation": "!==",
-      "fingerprint": "2702ac37cfaf172a",
+      "field": "choice",
+      "fingerprint": "57ab18d69644d98f",
       "occurrence": 1,
-      "preview": "line.value.trim().toLowerCase() !== 'yes'",
-      "slice": "L6a",
-      "category": "terminal yes-word Sleep consent confirmation (new finding)",
-      "input": "Interactive terminal line",
-      "decision": "Accept hosted Sleep disclosure only when input equals yes",
-      "replacement": "Replace prose yes/no gate with approved structured confirmation (numbered choice or explicit --yes/flag); preserve explicit consent and disclosure. Needs owner UX choice before changing consent flow.",
-      "tests": [
-        "s3",
-        "operator"
-      ],
-      "autoStructural": null
+      "note": "reviewed numeric confirmation choice from interactive terminal prompt"
     },
     {
       "file": "src/setup.ts",
-      "symbol": "<module>.setup.consent",
-      "kind": "equality",
-      "operation": "!==",
-      "fingerprint": "902d0170c1723033",
-      "occurrence": 1,
-      "preview": "(await ask( sleep ? sleep.question : 'Allow this model to receive that data? (yes/no)', 'no', )) !== 'yes'",
-      "slice": "L6a",
-      "category": "setup yes/no confirmation prompts (new finding)",
-      "input": "Interactive terminal answers",
-      "decision": "Accept yes/no for hosted consent, local-server confirmation, Nostr secret display, key backup confirmation and default relays",
-      "replacement": "Replace prose yes/no parsing with numbered choices or explicit protocol flag while preserving consent, cancel and safety prompts. Needs owner UX choice before changing setup flow.",
-      "tests": [
-        "s3",
-        "setup",
-        "m6-admission"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/setup.ts",
-      "symbol": "<module>.setup",
-      "kind": "equality",
-      "operation": "!==",
-      "fingerprint": "cef1e11ab5192af6",
-      "occurrence": 1,
-      "preview": "(await ask( 'Does this server run models locally without forwarding to a cloud service? (yes/no)', 'no', )) !== 'yes'",
-      "slice": "L6a",
-      "category": "setup yes/no confirmation prompts (new finding)",
-      "input": "Interactive terminal answers",
-      "decision": "Accept yes/no for hosted consent, local-server confirmation, Nostr secret display, key backup confirmation and default relays",
-      "replacement": "Replace prose yes/no parsing with numbered choices or explicit protocol flag while preserving consent, cancel and safety prompts. Needs owner UX choice before changing setup flow.",
-      "tests": [
-        "s3",
-        "setup",
-        "m6-admission"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/setup.ts",
-      "symbol": "<module>.setup",
-      "kind": "equality",
-      "operation": "!==",
-      "fingerprint": "55a753d313397b0d",
-      "occurrence": 1,
-      "preview": "(await ask( 'Only continue on a private, unrecorded screen. Show your new secret now? (yes/no)', 'no', )) !== 'yes'",
-      "slice": "L6a",
-      "category": "setup yes/no confirmation prompts (new finding)",
-      "input": "Interactive terminal answers",
-      "decision": "Accept yes/no for hosted consent, local-server confirmation, Nostr secret display, key backup confirmation and default relays",
-      "replacement": "Replace prose yes/no parsing with numbered choices or explicit protocol flag while preserving consent, cancel and safety prompts. Needs owner UX choice before changing setup flow.",
-      "tests": [
-        "s3",
-        "setup",
-        "m6-admission"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/setup.ts",
-      "symbol": "<module>.setup",
-      "kind": "equality",
-      "operation": "!==",
-      "fingerprint": "b9eb83f987e6f4b7",
-      "occurrence": 1,
-      "preview": "(await ask('Have you saved your private key? (yes/no)', 'no')) !== 'yes'",
-      "slice": "L6a",
-      "category": "setup yes/no confirmation prompts (new finding)",
-      "input": "Interactive terminal answers",
-      "decision": "Accept yes/no for hosted consent, local-server confirmation, Nostr secret display, key backup confirmation and default relays",
-      "replacement": "Replace prose yes/no parsing with numbered choices or explicit protocol flag while preserving consent, cancel and safety prompts. Needs owner UX choice before changing setup flow.",
-      "tests": [
-        "s3",
-        "setup",
-        "m6-admission"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/setup.ts",
-      "symbol": "<module>.setup",
-      "kind": "lookup-array-inline",
-      "operation": "includes",
-      "fingerprint": "3c1f79b8c4ec346e",
-      "occurrence": 1,
-      "preview": "['yes', 'no'].includes(defaults)",
-      "slice": "L6a",
-      "category": "setup yes/no confirmation prompts (new finding)",
-      "input": "Interactive terminal answers",
-      "decision": "Accept yes/no for hosted consent, local-server confirmation, Nostr secret display, key backup confirmation and default relays",
-      "replacement": "Replace prose yes/no parsing with numbered choices or explicit protocol flag while preserving consent, cancel and safety prompts. Needs owner UX choice before changing setup flow.",
-      "tests": [
-        "s3",
-        "setup",
-        "m6-admission"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/setup.ts",
-      "symbol": "<module>.setup",
+      "symbol": "<module>.setup.confirm",
       "kind": "equality",
       "operation": "===",
-      "fingerprint": "7df8ba67edf1d429",
+      "field": "choice",
+      "fingerprint": "10464ecdcc19fa46",
       "occurrence": 1,
-      "preview": "defaults === 'yes'",
-      "slice": "L6a",
-      "category": "setup yes/no confirmation prompts (new finding)",
-      "input": "Interactive terminal answers",
-      "decision": "Accept yes/no for hosted consent, local-server confirmation, Nostr secret display, key backup confirmation and default relays",
-      "replacement": "Replace prose yes/no parsing with numbered choices or explicit protocol flag while preserving consent, cancel and safety prompts. Needs owner UX choice before changing setup flow.",
-      "tests": [
-        "s3",
-        "setup",
-        "m6-admission"
-      ],
-      "autoStructural": null
+      "note": "reviewed numeric confirmation choice from interactive terminal prompt"
+    },
+    {
+      "file": "src/setup.ts",
+      "symbol": "<module>.setup.confirm",
+      "kind": "equality",
+      "operation": "===",
+      "field": "choice",
+      "fingerprint": "5a58e9962692992c",
+      "occurrence": 1,
+      "note": "reviewed numeric confirmation choice from interactive terminal prompt"
     },
     {
       "file": "src/terminal.ts",
       "symbol": "<module>.interactiveChat.refreshStatus",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "cdd85da89cae6e5c",
+      "kind": "equality",
+      "operation": "===",
+      "field": "state",
+      "fingerprint": "1a83f685014c2fca",
       "occurrence": 1,
-      "preview": "/connected|configured$/u",
-      "slice": "L6a",
-      "category": "transport status prose match (new finding)",
-      "input": "Gateway status transport lines",
-      "decision": "Suppress connected/configured status lines from warning display",
-      "replacement": "Carry structured transport state/status codes from gateway to terminal; never match generated status prose. New finding in L2a.",
-      "tests": [
-        "local",
-        "terminal-cutover",
-        "m6-admission"
-      ],
-      "autoStructural": null
+      "note": "reviewed typed transport state enum from gateway status"
+    },
+    {
+      "file": "src/terminal.ts",
+      "symbol": "<module>.interactiveChat.refreshStatus",
+      "kind": "equality",
+      "operation": "===",
+      "field": "state",
+      "fingerprint": "9b09e9b1a1bae060",
+      "occurrence": 1,
+      "note": "reviewed typed transport state enum from gateway status"
     }
   ],
+  "violations": [],
   "manualViolations": []
 }

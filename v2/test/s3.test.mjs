@@ -187,11 +187,13 @@ test('S3 direct config prints the Sleep disclosure and supports --yes headless',
   const declined = runTty(
     root,
     ['config', 'set', 'background.sleep', 'hosted-a'],
-    { input: 'no\n' },
+    { input: '2\n' },
   );
   assert.equal(declined.status, 1);
   assert.ok(declined.stderr.includes(disclosure), declined.stderr);
   assert.match(declined.stderr, /Allow this model to receive Sleep evidence/);
+  assert.match(declined.stderr, /1\. Yes/);
+  assert.match(declined.stderr, /2\. No/);
   config = configOf(root);
   assert.equal(config.identities.alpha.background, undefined);
   assert.deepEqual(config.identities.alpha.hosted, {
@@ -199,10 +201,19 @@ test('S3 direct config prints the Sleep disclosure and supports --yes headless',
     models: [],
   });
 
-  const accepted = runTty(
+  const prose = runTty(
     root,
     ['config', 'set', 'background.sleep', 'hosted-a'],
     { input: 'yes\n' },
+  );
+  assert.equal(prose.status, 1);
+  assert.match(prose.stderr, /choose 1 or 2/i);
+  assert.equal(configOf(root).identities.alpha.background, undefined);
+
+  const accepted = runTty(
+    root,
+    ['config', 'set', 'background.sleep', 'hosted-a'],
+    { input: '1\n' },
   );
   assert.equal(accepted.status, 0, accepted.stderr);
   assert.ok(accepted.stdout.includes(disclosure), accepted.stdout);
@@ -263,11 +274,13 @@ test('S3 wizard and direct config reuse the same Sleep disclosure', async (t) =>
     'Sleep would send combined settled chat, tool failures and relevant notes from this identity to that model.\n' +
     "Allowing also adds this model to this identity's hosted chat consent.";
   const declined = runCli(root, ['settings'], {
-    input: 'memory\nhosted-a\nno\n',
+    input: 'memory\nhosted-a\n2\n',
   });
   assert.equal(declined.status, 1);
   assert.ok(declined.stderr.includes(disclosure), declined.stderr);
   assert.match(declined.stderr, /Allow this model to receive Sleep evidence/);
+  assert.match(declined.stderr, /1\. Yes/);
+  assert.match(declined.stderr, /2\. No/);
   let config = configOf(root);
   assert.equal(config.identities.alpha.background, undefined);
   assert.deepEqual(config.identities.alpha.hosted, {
@@ -276,10 +289,12 @@ test('S3 wizard and direct config reuse the same Sleep disclosure', async (t) =>
   });
 
   const accepted = runCli(root, ['settings'], {
-    input: 'memory\nhosted-a\nyes\n',
+    input: 'memory\nhosted-a\n1\n',
   });
   assert.equal(accepted.status, 0, accepted.stderr);
   assert.ok(accepted.stderr.includes(disclosure), accepted.stderr);
+  assert.match(accepted.stderr, /1\. Yes/);
+  assert.match(accepted.stderr, /2\. No/);
   assert.equal(
     (accepted.stderr.match(/Allow this model to receive Sleep evidence/g) ?? [])
       .length,

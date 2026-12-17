@@ -168,7 +168,7 @@ hc config set background.sleep --default
 - A **named model** pins Sleep to that model.
 - `--default` follows the effective chat model when Sleep is admitted.
 - `--off` disables Sleep (the default for fresh and existing identities).
-- A hosted Sleep target shows a separate combined-evidence and cost disclosure in the setup wizard and in direct config. An interactive terminal asks yes/no; decline leaves Sleep and consent unchanged. Headless/non-TTY direct config refuses unless `--yes` is passed (which prints the disclosure and proceeds). Confirming adds that model to the identity's hosted consent, and `hc status` marks the destination local or online. `--off` and local models do not prompt.
+- A hosted Sleep target shows a separate combined-evidence and cost disclosure in the setup wizard and in direct config. An interactive terminal presents numbered choices (`1. Yes`, `2. No`; default No); choosing No or pressing Enter leaves Sleep and consent unchanged. Headless/non-TTY direct config refuses unless `--yes` is passed (which prints the disclosure and proceeds). Choosing Yes adds that model to the identity's hosted consent, and `hc status` marks the destination local or online. `--off` and local models do not prompt.
 
 An admitted Sleep request keeps its model until it completes or is refused when the route changed. A local pinned model never silently falls back to a hosted model if it fails; the run fails and saves nothing. Legacy extraction/reflection/journal settings are inert.
 

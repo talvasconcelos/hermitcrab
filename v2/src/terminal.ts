@@ -21,7 +21,7 @@ import {
   initTheme,
 } from '@earendil-works/pi-coding-agent';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
-import type { LocalConversationStatus } from './channel.js';
+import type { LocalConversationStatus, TransportStatus } from './channel.js';
 import {
   LocalRequestError,
   type LocalConnection,
@@ -216,9 +216,12 @@ export async function interactiveChat(
     const event = await conn.command('status', target.ref ? [target.ref] : []);
     applyStatus(event.value as LocalConversationStatus);
     const transports =
-      (event.value as { transports?: string[] }).transports ?? [];
-    for (const line of transports)
-      if (!/connected|configured$/u.test(line)) add(line);
+      (event.value as { transports?: TransportStatus[] }).transports ?? [];
+    for (const transport of transports) {
+      if (transport.state === 'connected' || transport.state === 'configured')
+        continue;
+      add(transport.detail ?? `${transport.channel} ${transport.state}`);
+    }
   };
   const loadTranscript = async () => {
     if (!target.ref) return;

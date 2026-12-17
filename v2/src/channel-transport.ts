@@ -31,7 +31,7 @@ import {
   stat,
   type Workspace,
 } from './workspace.js';
-import type { Channel, ChannelIO } from './channel.js';
+import type { Channel, ChannelIO, TransportStatus } from './channel.js';
 
 export const gatewayCommands = [
   { command: 'start', description: 'Get started with HermitCrab' },
@@ -167,17 +167,21 @@ export async function telegram(
   let verified = false;
   let unavailable =
     'Telegram unavailable: verifying bot identity; retrying automatically.';
+  let unavailableState: TransportStatus['state'] = 'unavailable';
   const authenticate = async () => {
     const bot = await call('getMe', {});
     verified =
       object(bot) && String(bot.id) === config.botId && bot.is_bot === true;
     if (verified) unavailable = '';
-    else if (object(bot))
+    else if (object(bot)) {
+      unavailableState = 'disabled';
       unavailable =
         'Telegram disabled: bot identity mismatch; check credentials and restart the gateway.';
-    else
+    } else {
+      unavailableState = 'unavailable';
       unavailable =
         'Telegram unavailable: bot authentication could not reach the service; retrying automatically.';
+    }
     return verified;
   };
   if (verifyAtStartup && !(await authenticate()))
@@ -185,7 +189,14 @@ export async function telegram(
   return {
     name: 'telegram',
     account: config.botId,
-    status: () => unavailable || 'Telegram connected',
+    status: () =>
+      unavailable
+        ? {
+            channel: 'telegram',
+            state: unavailableState,
+            detail: unavailable,
+          }
+        : { channel: 'telegram', state: 'connected' },
     async listen(io, stop) {
       let offset = io.cursor();
       let registered = false;
@@ -222,6 +233,7 @@ export async function telegram(
           stop,
         );
         if (!Array.isArray(rows)) {
+          unavailableState = 'unavailable';
           unavailable =
             'Telegram polling unavailable (check network and competing webhook/poller); retrying automatically.';
           if (!stop.aborted) io.warn(unavailable, 'telegram_poll_failed');
