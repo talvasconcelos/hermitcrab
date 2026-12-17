@@ -5236,16 +5236,6 @@
     },
     {
       "file": "src/memory/notes.ts",
-      "symbol": "<module>.terms",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "field": "pattern",
-      "fingerprint": "ba59c627ab8f7fbb",
-      "occurrence": 1,
-      "note": "reviewed path, ID, schema, timestamp, control-character, URL/HTML or Markdown structural pattern"
-    },
-    {
-      "file": "src/memory/notes.ts",
       "symbol": "<module>.composeClaimsBody.anonymous",
       "kind": "regex-literal",
       "operation": "regex",
@@ -5543,16 +5533,6 @@
       "fingerprint": "82c23a75c8c5c3ee",
       "occurrence": 1,
       "note": "reviewed filesystem, Markdown, CLI/chat command, URL/HTML or schema protocol operation"
-    },
-    {
-      "file": "src/memory/store.ts",
-      "symbol": "MemoryStore.anonymous",
-      "kind": "equality",
-      "operation": "===",
-      "field": "category",
-      "fingerprint": "bfcaad1f16fc49ac",
-      "occurrence": 1,
-      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
     },
     {
       "file": "src/memory/store.ts",
@@ -15338,187 +15318,6 @@
   "violations": [
     {
       "file": "src/memory/notes.ts",
-      "symbol": "<module>",
-      "kind": "lookup-object",
-      "operation": "object-literal",
-      "fingerprint": "eb4f23e5fb2ec267",
-      "occurrence": 1,
-      "preview": "{ zero: '0', one: '1', two: '2', three: '3', four: '4', five: '5', six: '6', seven: '7', eight: '8', nine: '9', ten: '10', eleven: '11', twelve: '12', thirteen: '13', fourteen: '14', fifteen: '15', sixteen: '16', sevente",
-      "slice": "L5a",
-      "category": "recall number words, exercise synonyms and stopword list",
-      "input": "Recall query, record title/body, claim tokens, ranking candidate terms",
-      "decision": "Normalize synonymous exercise forms, map number words, drop stopwords for recall ranking",
-      "replacement": "Use Unicode segmentation/normalization, exact keys and bounded BM25 with deterministic ties; accept bounded model-supplied local query variants at existing recall seams; keep no-model path; never use lossy normalization for evidence/suppression/IDs.",
-      "tests": [
-        "r1",
-        "r2-r3",
-        "h4",
-        "m1",
-        "m7",
-        "parity"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/memory/notes.ts",
-      "symbol": "<module>.normalizeRecallText",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "c4a1b3fe39015362",
-      "occurrence": 1,
-      "preview": "/\\bwork(?:s|ed|ing)?[\\s-]+out\\b/gu",
-      "slice": "L5a",
-      "category": "recall number words, exercise synonyms and stopword list",
-      "input": "Recall query, record title/body, claim tokens, ranking candidate terms",
-      "decision": "Normalize synonymous exercise forms, map number words, drop stopwords for recall ranking",
-      "replacement": "Use Unicode segmentation/normalization, exact keys and bounded BM25 with deterministic ties; accept bounded model-supplied local query variants at existing recall seams; keep no-model path; never use lossy normalization for evidence/suppression/IDs.",
-      "tests": [
-        "r1",
-        "r2-r3",
-        "h4",
-        "m1",
-        "m7",
-        "parity"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/memory/notes.ts",
-      "symbol": "<module>.normalizeRecallText",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "dc75d436a3bac3ab",
-      "occurrence": 1,
-      "preview": "/\\bworkouts\\b/gu",
-      "slice": "L5a",
-      "category": "recall number words, exercise synonyms and stopword list",
-      "input": "Recall query, record title/body, claim tokens, ranking candidate terms",
-      "decision": "Normalize synonymous exercise forms, map number words, drop stopwords for recall ranking",
-      "replacement": "Use Unicode segmentation/normalization, exact keys and bounded BM25 with deterministic ties; accept bounded model-supplied local query variants at existing recall seams; keep no-model path; never use lossy normalization for evidence/suppression/IDs.",
-      "tests": [
-        "r1",
-        "r2-r3",
-        "h4",
-        "m1",
-        "m7",
-        "parity"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/memory/notes.ts",
-      "symbol": "<module>.normalizeRecallText",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "fingerprint": "c369e8941ffdce40",
-      "occurrence": 1,
-      "preview": "/\\bexercis(?:e|es|ed|ing)\\b/gu",
-      "slice": "L5a",
-      "category": "recall number words, exercise synonyms and stopword list",
-      "input": "Recall query, record title/body, claim tokens, ranking candidate terms",
-      "decision": "Normalize synonymous exercise forms, map number words, drop stopwords for recall ranking",
-      "replacement": "Use Unicode segmentation/normalization, exact keys and bounded BM25 with deterministic ties; accept bounded model-supplied local query variants at existing recall seams; keep no-model path; never use lossy normalization for evidence/suppression/IDs.",
-      "tests": [
-        "r1",
-        "r2-r3",
-        "h4",
-        "m1",
-        "m7",
-        "parity"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/memory/notes.ts",
-      "symbol": "<module>",
-      "kind": "lookup-collection",
-      "operation": "set",
-      "fingerprint": "32d9670a5fee4d7f",
-      "occurrence": 1,
-      "preview": "new Set([ 'a', 'an', 'and', 'are', 'as', 'at', 'be', 'but', 'by', 'do', 'for', 'from', 'i', 'im', 'in', 'is', 'it', 'my', 'of', 'on', 'or', 'the', 'this', 'that', 'to', 'we', 'what', 'with', 'you', 'your', 'where', 'when",
-      "slice": "L5a",
-      "category": "recall number words, exercise synonyms and stopword list",
-      "input": "Recall query, record title/body, claim tokens, ranking candidate terms",
-      "decision": "Normalize synonymous exercise forms, map number words, drop stopwords for recall ranking",
-      "replacement": "Use Unicode segmentation/normalization, exact keys and bounded BM25 with deterministic ties; accept bounded model-supplied local query variants at existing recall seams; keep no-model path; never use lossy normalization for evidence/suppression/IDs.",
-      "tests": [
-        "r1",
-        "r2-r3",
-        "h4",
-        "m1",
-        "m7",
-        "parity"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/memory/store.ts",
-      "symbol": "MemoryStore.anonymous",
-      "kind": "call",
-      "operation": "endsWith",
-      "fingerprint": "4a01f2acfe2254d0",
-      "occurrence": 1,
-      "preview": "query.trimEnd().endsWith('?')",
-      "slice": "L5a",
-      "category": "retrieval question-mark and subject-based personal penalty",
-      "input": "Recall query and record body",
-      "decision": "Use question punctuation and analyzeClaim subject to drop other-person records for first-person queries",
-      "replacement": "Remove subject-based retrieval penalties and question heuristic; use structured model query variants and neutral BM25/exact retrieval; freeze benchmark checks wrong-person top hits and leakage. New finding in L2a.",
-      "tests": [
-        "r1",
-        "r2-r3",
-        "h4",
-        "m1",
-        "m7"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/memory/store.ts",
-      "symbol": "MemoryStore.anonymous",
-      "kind": "equality",
-      "operation": "===",
-      "fingerprint": "2090482cba4de16e",
-      "occurrence": 1,
-      "preview": "analyzeClaim(query).subject === 'first'",
-      "slice": "L5a",
-      "category": "retrieval question-mark and subject-based personal penalty",
-      "input": "Recall query and record body",
-      "decision": "Use question punctuation and analyzeClaim subject to drop other-person records for first-person queries",
-      "replacement": "Remove subject-based retrieval penalties and question heuristic; use structured model query variants and neutral BM25/exact retrieval; freeze benchmark checks wrong-person top hits and leakage. New finding in L2a.",
-      "tests": [
-        "r1",
-        "r2-r3",
-        "h4",
-        "m1",
-        "m7"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/memory/store.ts",
-      "symbol": "MemoryStore.anonymous",
-      "kind": "equality",
-      "operation": "===",
-      "fingerprint": "f05d1ebeea9b6d5f",
-      "occurrence": 1,
-      "preview": "analyzeClaim(body).subject === 'other'",
-      "slice": "L5a",
-      "category": "retrieval question-mark and subject-based personal penalty",
-      "input": "Recall query and record body",
-      "decision": "Use question punctuation and analyzeClaim subject to drop other-person records for first-person queries",
-      "replacement": "Remove subject-based retrieval penalties and question heuristic; use structured model query variants and neutral BM25/exact retrieval; freeze benchmark checks wrong-person top hits and leakage. New finding in L2a.",
-      "tests": [
-        "r1",
-        "r2-r3",
-        "h4",
-        "m1",
-        "m7"
-      ],
-      "autoStructural": null
-    },
-    {
-      "file": "src/memory/notes.ts",
       "symbol": "<module>.equivalenceKey",
       "kind": "regex-literal",
       "operation": "regex",
@@ -16095,21 +15894,5 @@
       "autoStructural": null
     }
   ],
-  "manualViolations": [
-    {
-      "file": "src/background.ts",
-      "symbol": "prepareSleep",
-      "lines": "470-496",
-      "slice": "L5a",
-      "category": "Sleep evidence candidate selection consumes retrieval stopwords/rankRelated",
-      "input": "Sleep turn text, note titles/bodies and relevance candidates",
-      "decision": "Select note pairs and relevant notes using informativeTerms/rankRelated",
-      "replacement": "Use neutral retrieval/BM25 contract from L5a while preserving egress bounds and no unauthorized exposure.",
-      "tests": [
-        "h10",
-        "m65-background",
-        "s1c"
-      ]
-    }
-  ]
+  "manualViolations": []
 }

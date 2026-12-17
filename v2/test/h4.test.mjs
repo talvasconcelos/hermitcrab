@@ -194,7 +194,7 @@ test('H4.1 explicit one-offs and corrections save without host semantic guessing
   assert.equal(replay.id, taskA.id);
 });
 
-test('H4.2 local candidate selection bounds hits and excludes low-overlap distractors', async (t) => {
+test('H4.2 local candidate selection bounds hits and ranks relevant notes ahead of low-overlap distractors', async (t) => {
   const root = fixture(t);
   const store = new MemoryStore(new Workspace(root, 'alpha'));
   const rows = [
@@ -255,9 +255,15 @@ test('H4.2 local candidate selection bounds hits and excludes low-overlap distra
   assert.ok(
     mixed.candidates.some(({ id }) => id === saved[0].id || id === saved[1].id),
   );
-  assert.ok(
-    !mixed.candidates.some(({ id }) => id === bike.id || id === coffee.id),
+  assert.ok(!mixed.candidates.some(({ id }) => id === bike.id));
+  const mixedIds = mixed.candidates.map(({ id }) => id);
+  const relevantIndex = Math.min(
+    mixedIds.indexOf(saved[0].id),
+    mixedIds.indexOf(saved[1].id),
   );
+  const coffeeIndex = mixedIds.indexOf(coffee.id);
+  assert.ok(relevantIndex >= 0);
+  assert.ok(coffeeIndex === -1 || relevantIndex < coffeeIndex);
   t.diagnostic(
     `mixed top-k=${JSON.stringify(mixed.candidates.map(({ title, score }) => ({ title, score })))}`,
   );

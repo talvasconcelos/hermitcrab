@@ -20,7 +20,7 @@ function fixture(t) {
 const add = (store, title, body, source = 'synthetic:r1') =>
   store.create({ category: 'facts', title, body, source });
 
-test('R1 workout retrieval normalizes work out/workouts and paraphrases without distractors, stale corrections or forgotten facts', async (t) => {
+test('R1 neutral retrieval uses Unicode BM25 and bounded variants without stale corrections or forgotten facts', async (t) => {
   const store = fixture(t);
   const workout = await add(
     store,
@@ -61,32 +61,54 @@ test('R1 workout retrieval normalizes work out/workouts and paraphrases without 
     await add(store, 'Working hours', 'I start working at nine.'),
   ];
   const expected = new Set([workout.id, home.id, location.id]);
-  const excluded = new Set([
-    forgotten.id,
-    ...distractions.map((item) => item.id),
-  ]);
-  for (const query of [
-    'work out',
-    'workouts',
-    'workout',
-    'working out',
-    'worked out',
-    'Where do I work out?',
-    'How often do I exercise?',
-    'workout routine',
-    'exercise',
+  const excluded = new Set([forgotten.id]);
+
+  // Neutral retrieval keeps distinct words distinct: no exercise synonym map.
+  const exercise = store.recall('exercise');
+  assert.deepEqual(
+    exercise.map((row) => row.id),
+    [home.id],
+  );
+  assert.deepEqual(store.recall('workouts'), []);
+
+  // Model-supplied local variants recover paraphrases and inflections.
+  for (const [query, variants] of [
+    ['exercise', ['work out', 'workout']],
+    ['workouts', ['workout', 'work out', 'exercise']],
+    ['Where do I work out?', ['workout location', 'exercise at home']],
   ]) {
-    const results = store.recall(query);
+    const results = store.recall(query, undefined, 10, undefined, variants);
     const ids = new Set(results.map((row) => row.id));
     for (const id of expected)
       assert.ok(ids.has(id), `${query}: missing ${id}`);
     for (const id of excluded)
       assert.equal(ids.has(id), false, `${query}: excluded ${id} returned`);
-    assert.deepEqual(results, store.recall(query), `${query}: deterministic`);
+    assert.deepEqual(
+      results,
+      store.recall(query, undefined, 10, undefined, variants),
+      `${query}: deterministic`,
+    );
     const corrected = results.find((row) => row.id === location.id);
     assert.match(corrected.excerpt, /home studio/);
     assert.doesNotMatch(corrected.excerpt, /old gym/);
   }
+
+  // Raw shared words still rank the direct records ahead of a weak distractor,
+  // while exact-key substring retrieval stays available.
+  const raw = store.recall('work out');
+  assert.deepEqual(
+    new Set(raw.slice(0, 2).map((row) => row.id)),
+    new Set([workout.id, location.id]),
+  );
+  assert.equal(
+    raw.some(
+      (row) =>
+        row.id === distractions[1].id ||
+        row.id === distractions[2].id ||
+        row.id === distractions[3].id,
+    ),
+    false,
+  );
   assert.deepEqual(store.recall('weights'), []);
   const homeQuery = store.recall('home studio', 'facts');
   assert.ok(homeQuery.some((row) => row.id === location.id));

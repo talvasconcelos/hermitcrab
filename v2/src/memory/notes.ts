@@ -2,70 +2,7 @@ import { fingerprint, key, type Claim } from '../records.js';
 import { refuse, sha } from '../workspace.js';
 
 const sentences = new Intl.Segmenter('und', { granularity: 'sentence' });
-
-const numberWords: Record<string, string> = {
-  zero: '0',
-  one: '1',
-  two: '2',
-  three: '3',
-  four: '4',
-  five: '5',
-  six: '6',
-  seven: '7',
-  eight: '8',
-  nine: '9',
-  ten: '10',
-  eleven: '11',
-  twelve: '12',
-  thirteen: '13',
-  fourteen: '14',
-  fifteen: '15',
-  sixteen: '16',
-  seventeen: '17',
-  eighteen: '18',
-  nineteen: '19',
-  twenty: '20',
-  thirty: '30',
-  forty: '40',
-  fifty: '50',
-  sixty: '60',
-  seventy: '70',
-  eighty: '80',
-  ninety: '90',
-  um: '1',
-  uma: '1',
-  dois: '2',
-  duas: '2',
-  tres: '3',
-  quatro: '4',
-  cinco: '5',
-  seis: '6',
-  sete: '7',
-  oito: '8',
-  nove: '9',
-  dez: '10',
-  onze: '11',
-  doze: '12',
-  treze: '13',
-  catorze: '14',
-  quatorze: '14',
-  quinze: '15',
-  dezasseis: '16',
-  dezesseis: '16',
-  dezassete: '17',
-  dezessete: '17',
-  dezoito: '18',
-  dezanove: '19',
-  dezenove: '19',
-  vinte: '20',
-  trinta: '30',
-  quarenta: '40',
-  cinquenta: '50',
-  sessenta: '60',
-  setenta: '70',
-  oitenta: '80',
-  noventa: '90',
-};
+const words = new Intl.Segmenter('und', { granularity: 'word' });
 
 export function fold(text: string) {
   return text
@@ -78,29 +15,32 @@ export function fold(text: string) {
 }
 
 export function canonicalTerm(value: string) {
-  const folded = fold(value).replace(/['’]/gu, '');
-  return numberWords[folded] ?? folded;
+  return fold(value)
+    .replace(/['’]/gu, '')
+    .replace(/[^\p{L}\p{N}]+/gu, '');
 }
 
-// Deterministic recall normalization: fold case and accents, join the
-// common work-out phrase, singularize its inflections and map the everyday
-// exercise paraphrase. Ranking still uses the same lexical scores.
-export function normalizeRecallText(text: string) {
-  return fold(text)
-    .replace(/\bwork(?:s|ed|ing)?[\s-]+out\b/gu, 'workout')
-    .replace(/\bworkouts\b/gu, 'workout')
-    .replace(/\bexercis(?:e|es|ed|ing)\b/gu, 'workout');
+function wordTokens(text: string) {
+  const out: { term: string; start: number; end: number }[] = [];
+  for (const part of words.segment(text)) {
+    if (!part.isWordLike) continue;
+    const term = canonicalTerm(part.segment);
+    if (term)
+      out.push({
+        term,
+        start: part.index,
+        end: part.index + part.segment.length,
+      });
+  }
+  return out;
 }
 
 export function terms(text: string) {
-  const raw = fold(text)
-    .replace(/['’]/gu, '')
-    .match(/[\p{L}\p{N}]+/gu);
-  return (raw ?? []).map((word) => numberWords[word] ?? word);
+  return wordTokens(text).map(({ term }) => term);
 }
 
 export function expandRecallTerms(values: readonly string[]) {
-  return [...new Set(values.map(canonicalTerm))];
+  return [...new Set(values.map(canonicalTerm).filter(Boolean))];
 }
 
 export function splitSentences(text: string) {
@@ -162,14 +102,7 @@ export function residualText(
   body: string,
   claims: readonly Pick<Claim, 'text'>[],
 ) {
-  const regex = /[\p{L}\p{M}\p{N}]+/gu;
-  const tokens: { term: string; start: number; end: number }[] = [];
-  for (const match of body.matchAll(regex))
-    tokens.push({
-      term: canonicalTerm(match[0]),
-      start: match.index!,
-      end: match.index! + match[0].length,
-    });
+  const tokens = wordTokens(body);
   const covered = new Array<boolean>(tokens.length).fill(false);
   for (const claim of claims) {
     const needle = terms(claim.text);
@@ -242,122 +175,8 @@ export function dedupeClaims(claims: readonly Claim[]): Claim[] {
   return dedupeClaimsDetailed(claims).combined;
 }
 
-const stopWords = new Set([
-  'a',
-  'an',
-  'and',
-  'are',
-  'as',
-  'at',
-  'be',
-  'but',
-  'by',
-  'do',
-  'for',
-  'from',
-  'i',
-  'im',
-  'in',
-  'is',
-  'it',
-  'my',
-  'of',
-  'on',
-  'or',
-  'the',
-  'this',
-  'that',
-  'to',
-  'we',
-  'what',
-  'with',
-  'you',
-  'your',
-  'where',
-  'when',
-  'how',
-  'who',
-  'whom',
-  'which',
-  'why',
-  'whose',
-  'do',
-  'does',
-  'did',
-  'am',
-  'are',
-  'was',
-  'were',
-  'be',
-  'been',
-  'being',
-  'have',
-  'has',
-  'had',
-  'can',
-  'could',
-  'should',
-  'would',
-  'will',
-  'shall',
-  'may',
-  'might',
-  'must',
-  'me',
-  'him',
-  'her',
-  'them',
-  'they',
-  'he',
-  'she',
-  'its',
-  'his',
-  'prefer',
-  'prefers',
-  'prefiro',
-  'prefere',
-  'preferir',
-  'like',
-  'likes',
-  'gosto',
-  'gosta',
-  'love',
-  'hate',
-  'o',
-  'a',
-  'os',
-  'as',
-  'e',
-  'em',
-  'no',
-  'na',
-  'nos',
-  'nas',
-  'de',
-  'do',
-  'da',
-  'dos',
-  'das',
-  'que',
-  'um',
-  'uma',
-  'com',
-  'sem',
-  'para',
-  'por',
-  'meu',
-  'minha',
-  'eu',
-  'nao',
-  'não',
-]);
-
 export function informativeTerms(text: string) {
-  return [
-    ...new Set(
-      terms(text).filter((term) => !stopWords.has(term) && term.length > 0),
-    ),
-  ];
+  return [...new Set(terms(text).filter((term) => term.length > 0))];
 }
 
 export interface RelatedRecord {

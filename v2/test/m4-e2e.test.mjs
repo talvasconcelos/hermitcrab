@@ -752,7 +752,8 @@ if (process.argv[2] === '--m4-child') {
       /FORGOTTEN_CANARY|BETA_PRIVATE/,
     );
     assert.match(JSON.stringify(traffic[0]), /Okay, thanks for today/);
-    const first = json(root, ['recall', 'release freeze'])[0];
+    // Raw recall is lexical without model-supplied variants; use exact wording.
+    const first = json(root, ['recall', 'release freezes'])[0];
     const other = json(root, ['recall', 'build log location'])[0];
     assert.notEqual(first.id, other.id);
     const history = json(root, ['session', 'list']);

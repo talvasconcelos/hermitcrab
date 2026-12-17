@@ -50,17 +50,13 @@ import { Audit } from '../audit.js';
 import { allow } from '../policy.js';
 import { Journal } from '../stores.js';
 import {
-  analyzeClaim,
   canonicalTerm,
-  informativeTerms,
-  normalizeRecallText,
   claimIdOf,
   claimsMatchBody,
   composeClaimsBody,
   containsTokens,
   residualText,
   dedupeClaimsDetailed,
-  expandRecallTerms,
   type ClaimRelation,
   fold,
   rankRelated,
@@ -96,6 +92,10 @@ type Fact = ReturnType<typeof record> & {
   category: Category;
 };
 type RecallContext = { previous?: string; reviews?: 'only' | 'omit' };
+const recallVariantLimit = 5;
+const recallVariantLength = 200;
+const recallVariantTotal = 1_000;
+const recallTitleBoost = 1;
 const memorySummary = (fact: Fact) => ({
   id: fact.id,
   category: fact.category,
@@ -117,20 +117,30 @@ function matchedExcerpt(body: string, terms: string[], wholeWords: boolean) {
   const clean = body.replace(/\s+/gu, ' ').trim();
   if (clean.length <= 160) return clean;
   // Match normalized words while retaining offsets into the original display.
+  const parts = [...excerptWords.segment(clean)];
+  let best = terms.length;
+  let target: { index: number; end: number } | undefined;
+  for (const part of parts) {
+    if (!part.isWordLike) continue;
+    const word = canonicalTerm(part.segment);
+    if (!word) continue;
+    const rank = terms.findIndex((term) =>
+      wholeWords ? word === term : word.includes(term),
+    );
+    if (rank >= 0 && rank < best) {
+      best = rank;
+      target = { index: part.index, end: part.index + part.segment.length };
+      if (rank === 0) break;
+    }
+  }
   let start = 0;
   let end = 0;
-  const boundaries: number[] = [];
-  for (const part of excerptWords.segment(clean)) {
-    const word = part.isWordLike ? canonicalTerm(fold(part.segment)) : '';
-    if (
-      word &&
-      terms.some((term) => (wholeWords ? word === term : word.includes(term)))
-    ) {
-      start = boundaries.find((index) => index >= part.index - 65) ?? 0;
-      end = part.index + part.segment.length;
-      break;
-    }
-    boundaries.push(part.index);
+  if (target) {
+    start =
+      parts.find(
+        (part) => part.index < target.index && part.index >= target.index - 65,
+      )?.index ?? 0;
+    end = target.end;
   }
   const cap = Math.max(start + 160, end);
   let stop = Math.min(cap, clean.length);
@@ -752,7 +762,8 @@ export class MemoryStore {
         category?: Category,
         limit?: number,
         context?: RecallContext,
-      ) => this.rankRecall(query, category, limit, context, facts),
+        variants?: readonly string[],
+      ) => this.rankRecall(query, category, limit, context, variants, facts),
     };
   }
   private link(fact: Fact) {
@@ -982,8 +993,9 @@ export class MemoryStore {
     category?: Category,
     limit?: number,
     context?: RecallContext,
+    variants?: readonly string[],
   ) {
-    return this.rankRecall(query, category, limit, context);
+    return this.rankRecall(query, category, limit, context, variants);
   }
 
   // Bounded local related-note selection for offline consolidation fixtures.
@@ -1049,6 +1061,7 @@ export class MemoryStore {
     category?: Category,
     limit = 10,
     context?: RecallContext,
+    variants?: readonly string[],
     facts?: readonly Fact[],
   ) {
     if (!query.trim() || query.length > 500) refuse('invalid recall query');
@@ -1056,20 +1069,42 @@ export class MemoryStore {
       refuse('invalid memory category');
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)
       refuse('invalid recall limit');
-    const words = (text: string) => termList(normalizeRecallText(text));
-    const expand = (values: string[]) => expandRecallTerms(values);
-    // In a question, substring matches on "I", "in" or "on" can outrank
-    // the actual topic, especially when an extracted sentence is also its title.
-    const topic = query.trimEnd().endsWith('?')
-      ? informativeTerms(normalizeRecallText(query))
-      : [];
-    const terms = expand(topic.length ? topic : [...new Set(words(query))]);
-    const personal =
-      context && topic.length && analyzeClaim(query).subject === 'first';
+    if (variants !== undefined) {
+      if (!Array.isArray(variants) || variants.length > recallVariantLimit)
+        refuse('invalid recall query variants');
+      let total = 0;
+      for (const value of variants) {
+        if (typeof value !== 'string') refuse('invalid recall query variants');
+        const clean = value.trim();
+        if (!clean || clean.length > recallVariantLength)
+          refuse('invalid recall query variants');
+        total += clean.length;
+        if (total > recallVariantTotal) refuse('invalid recall query variants');
+      }
+    }
+    const words = (text: string) => termList(text);
+    const unique = (values: string[]) => [...new Set(values.filter(Boolean))];
+    const queries = [query, ...(variants ?? [])];
+    const terms = unique(queries.flatMap(words));
     if (!terms.length) refuse('invalid recall query');
-    const previous = expand([...new Set(words(context?.previous ?? ''))]);
-    const scored: { score: number; fact: Fact; reviewDay?: string }[] = [];
-    const fallback: typeof scored = [];
+    const previous = unique(words(context?.previous ?? ''));
+    type Doc = {
+      fact: Fact;
+      reviewDay?: string;
+      titleTokens: string[];
+      bodyTokens: string[];
+      titleCounts: Map<string, number>;
+      bodyCounts: Map<string, number>;
+      titleFolded: string;
+      bodyFolded: string;
+      length: number;
+    };
+    const count = (values: string[]) => {
+      const out = new Map<string, number>();
+      for (const value of values) out.set(value, (out.get(value) ?? 0) + 1);
+      return out;
+    };
+    const docs: Doc[] = [];
     for (const fact of facts ?? this.visible(category)) {
       if (category && fact.category !== category) continue;
       const review =
@@ -1081,41 +1116,128 @@ export class MemoryStore {
         (context?.reviews === 'omit' && review)
       )
         continue;
-      const title = normalizeRecallText(
-        review ? fact.title.slice(review[0].length) : fact.title,
-      );
-      const body = normalizeRecallText(
-        review ? fact.body.split('\n')[0] : fact.body,
-      );
-      const titleWords = context ? new Set(words(title)) : undefined;
-      const bodyWords = context ? new Set(words(body)) : undefined;
-      // A shared title word alone doesn't make a friend's preference the user's.
-      if (
-        personal &&
-        fact.category === 'facts' &&
-        !terms.some((term) => bodyWords?.has(term)) &&
-        analyzeClaim(body).subject === 'other'
-      )
-        continue;
-      const rank = (queryTerms: string[]) => {
-        let score = 0;
-        for (const term of queryTerms) {
-          if (titleWords?.has(term) ?? title.includes(term)) score += 3;
-          if (bodyWords?.has(term) ?? body.includes(term)) score += 1;
-        }
-        // A lone body word in a sentence is weak evidence for injecting a record.
-        return context && queryTerms.length > 1 && score === 1 ? 0 : score;
-      };
-      const score = rank(terms);
-      const reviewDay = review?.[1];
-      if (score) scored.push({ score, fact, reviewDay });
-      else if (!scored.length && previous.length) {
-        const prior = rank(previous);
-        if (prior) fallback.push({ score: prior, fact, reviewDay });
-      }
+      const titleText = review
+        ? fact.title.slice(review[0].length)
+        : fact.title;
+      const bodyText = review ? fact.body.split('\n')[0] : fact.body;
+      const titleTokens = words(titleText);
+      const bodyTokens = words(bodyText);
+      docs.push({
+        fact,
+        reviewDay: review?.[1],
+        titleTokens,
+        bodyTokens,
+        titleCounts: count(titleTokens),
+        bodyCounts: count(bodyTokens),
+        titleFolded: fold(titleText),
+        bodyFolded: fold(bodyText),
+        length: titleTokens.length + bodyTokens.length,
+      });
     }
-    const matchedTerms = scored.length ? terms : previous;
-    return (scored.length ? scored : fallback)
+    const total = docs.length + 1;
+    const average =
+      docs.reduce((sum, doc) => sum + doc.length, 0) / Math.max(1, docs.length);
+    const phraseKeys = unique(
+      queries.map((value) => fold(value.trim())),
+    ).filter((value) => value.length >= 2 && !/^[\p{L}\p{N}]+$/u.test(value));
+    const matchedIn = (doc: Doc, term: string, allowPartial = false) => {
+      const titleTf =
+        doc.titleCounts.get(term) ??
+        (allowPartial && term.length > 1 && doc.titleFolded.includes(term)
+          ? 1
+          : 0);
+      const bodyTf =
+        doc.bodyCounts.get(term) ??
+        (allowPartial && term.length > 1 && doc.bodyFolded.includes(term)
+          ? 1
+          : 0);
+      return { titleTf, bodyTf };
+    };
+    const df = new Map<string, number>();
+    for (const term of [...terms, ...previous]) {
+      if (df.has(term)) continue;
+      df.set(
+        term,
+        docs.filter((doc) => {
+          const { titleTf, bodyTf } = matchedIn(doc, term);
+          return Boolean(titleTf || bodyTf);
+        }).length,
+      );
+    }
+    const idf = (term: string) => {
+      const n = df.get(term) ?? 0;
+      return Math.log(1 + (total - n + 0.5) / (n + 0.5));
+    };
+    const bm25 = (tf: number, length: number, weight: number, boost: number) =>
+      boost *
+      weight *
+      ((tf * 2.2) /
+        (tf + 1.2 * (1 - 0.75 + 0.75 * (length / Math.max(1, average)))));
+    type Ranked = {
+      score: number;
+      matched: string[];
+      fact: Fact;
+      reviewDay?: string;
+    };
+    const evaluate = (queryTerms: string[]): Ranked[] => {
+      const ranked: Ranked[] = [];
+      const allowPartial = queryTerms.length === 1;
+      for (const doc of docs) {
+        let score = 0;
+        let titleMatched = 0;
+        let bodyMatched = 0;
+        let shared = false;
+        const matched: { term: string; weight: number }[] = [];
+        for (const term of queryTerms) {
+          const { titleTf, bodyTf } = matchedIn(doc, term, allowPartial);
+          if (!titleTf && !bodyTf) continue;
+          const weight = idf(term);
+          matched.push({ term, weight });
+          if (titleTf && bodyTf) shared = true;
+          if (titleTf) {
+            score += bm25(
+              titleTf,
+              doc.titleTokens.length,
+              weight,
+              recallTitleBoost,
+            );
+            titleMatched++;
+          }
+          if (bodyTf) {
+            score += bm25(bodyTf, doc.bodyTokens.length, weight, 1);
+            bodyMatched++;
+          }
+        }
+        for (const key of phraseKeys)
+          if (doc.titleFolded.includes(key) || doc.bodyFolded.includes(key))
+            score += 20;
+        if (!score) continue;
+        // Weak overlap is not enough to inject a record into prompt context:
+        // require repeated body evidence, repeated title evidence, or a term
+        // that appears in both fields.
+        if (
+          context &&
+          queryTerms.length > 1 &&
+          !shared &&
+          titleMatched < 2 &&
+          bodyMatched < 2
+        )
+          continue;
+        matched.sort(
+          (a, b) => b.weight - a.weight || a.term.localeCompare(b.term),
+        );
+        ranked.push({
+          score: Number(score.toFixed(6)),
+          matched: matched.map(({ term }) => term),
+          fact: doc.fact,
+          reviewDay: doc.reviewDay,
+        });
+      }
+      return ranked;
+    };
+    let ranked = evaluate(terms);
+    if (!ranked.length && previous.length) ranked = evaluate(previous);
+    return ranked
       .sort(
         (a, b) =>
           (b.reviewDay ?? '').localeCompare(a.reviewDay ?? '') ||
@@ -1125,9 +1247,9 @@ export class MemoryStore {
           ),
       )
       .slice(0, limit)
-      .map(({ fact }) => ({
+      .map(({ fact, matched }) => ({
         ...memorySummary(fact),
-        excerpt: matchedExcerpt(fact.body, matchedTerms, context !== undefined),
+        excerpt: matchedExcerpt(fact.body, matched, context !== undefined),
       }));
   }
 

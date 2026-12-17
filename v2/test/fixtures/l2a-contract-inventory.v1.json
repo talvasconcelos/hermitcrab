@@ -382,14 +382,14 @@
       "name": "Neutral recall and query variants",
       "producers": [
         "v2/src/cli.ts:recall query",
-        "v2/src/pi/runtime.ts:memory_recall args.query",
+        "v2/src/pi/runtime.ts:memory_recall args.query and bounded variants",
         "v2/src/overview.ts:promptContext query",
         "v2/src/background.ts:prepareSleep rankRelated anchors/turns",
         "record title/body/claims Markdown"
       ],
       "consumers": [
         "v2/src/memory/store.ts:rankRecall/recall",
-        "v2/src/memory/notes.ts:rankRelated/informativeTerms/normalizeRecallText",
+        "v2/src/memory/notes.ts:rankRelated/terms/canonicalTerm",
         "v2/src/overview.ts:matched recall context",
         "v2/src/background.ts:relevance selection"
       ],
@@ -407,7 +407,7 @@
         "m7",
         "parity"
       ],
-      "notes": "Use Unicode segmentation/normalization, exact keys and bounded BM25 deterministic ties; accept bounded model-supplied local query variants only at existing recall seams; L2a frozen benchmark is comparison floor."
+      "notes": "Unicode segmentation/normalization, exact keys/substrings and bounded BM25 deterministic ties; bounded model-supplied local query variants at existing recall seams; no number/exercise/stopword/subject rules; frozen benchmark reports raw and scripted metrics separately."
     },
     {
       "slice": "L5b",
