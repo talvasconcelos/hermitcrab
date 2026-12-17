@@ -118,7 +118,7 @@ hc show ID
 hc whats-left
 ```
 
-`hc list` shows every memory record. `hc list tasks` shows one category. `hc recall` searches titles and bodies with the same keyword rule as memory.
+`hc list` shows every memory record. `hc list tasks` shows one category. `hc recall` searches titles and bodies with the same lexical ranking as memory.
 
 A typical task view:
 

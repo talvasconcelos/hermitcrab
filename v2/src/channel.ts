@@ -116,10 +116,15 @@ export interface LocalConversationStatus {
   state:
     'ready' | 'working' | 'interrupted' | 'stopped' | 'incomplete' | 'failed';
 }
+export interface TransportStatus {
+  channel: 'telegram' | 'nostr';
+  state: 'connected' | 'configured' | 'unavailable' | 'disabled';
+  detail?: string;
+}
 export interface Channel {
   name: 'telegram' | 'nostr';
   account: string;
-  status?(): string;
+  status?(): TransportStatus;
   listen(io: ChannelIO, signal: AbortSignal): Promise<void>;
   send(
     chat: string,
@@ -1957,7 +1962,8 @@ export async function runGateway(
         identity: ws.identity,
         pid: globalThis.process.pid,
         transports: channels.map(
-          (ch) => ch.status?.() ?? `${ch.name} configured`,
+          (ch): TransportStatus =>
+            ch.status?.() ?? { channel: ch.name, state: 'configured' },
         ),
       });
       if (kind === 'gateway-stop') {
@@ -2237,7 +2243,8 @@ export async function runGateway(
           session: ref ?? null,
           socket: localPath,
           transports: channels.map(
-            (ch) => ch.status?.() ?? `${ch.name} configured`,
+            (ch): TransportStatus =>
+              ch.status?.() ?? { channel: ch.name, state: 'configured' },
           ),
         },
       });

@@ -67,7 +67,7 @@ ok   workspace-tidy: identity vault is tidy: every record is readable and in pla
 ```text
 Workspace  <workspace-id> (active)
 Identity   owner (owner)
-Root       /home/you/.hermitcrab
+Root       /home/<user>/.hermitcrab
 Model      openrouter deepseek/deepseek-v4.1-flash (main) [workspace default]
 Memory     chat: on (facts, profiles, recall)
 Sleep      openrouter/deepseek/deepseek-v4.1-flash (online); last 2026-12-14 complete; model openrouter/deepseek/deepseek-v4.1-flash; usage openrouter/deepseek/deepseek-v4.1-flash 1723 in/1711 out/3434 total; applied fact:0, lesson; pending evidence 0 turns/0 notes/0 pairs; next eligible 2026-12-15T00:00:00.000Z (daily-budget)
@@ -96,17 +96,17 @@ The fields mean:
 `hc gateway status` always prints JSON:
 
 ```json
-{"running":true,"socket":"/home/you/.hermitcrab/system/hermitcrab/owner/gateway/local.sock","pid":1234,"transports":["Telegram connected"]}
+{"running":true,"socket":"/home/<user>/.hermitcrab/system/hermitcrab/owner/gateway/local.sock","pid":1234,"transports":[{"channel":"telegram","state":"connected"}]}
 ```
 
 - `running` is confirmed by a request over the owner-authorized socket, not by a stale PID file.
 - `socket` is the local endpoint; `pid` is the process to inspect or signal.
-- `transports` lists remote channel state, for example `Telegram connected` or a warning that Telegram is unavailable. An empty list means no remote channel is configured.
+- `transports` lists remote channel state as structured entries: `channel` (`telegram` or `nostr`), `state` (`connected`, `configured`, `unavailable` or `disabled`) and, when degraded or disabled, a `detail` reason. An empty list means no remote channel is configured.
 
 `hc channels status` adds the channel view:
 
 ```text
-Local gateway  present (/home/you/.hermitcrab/system/hermitcrab/owner/gateway/local.sock)
+Local gateway  present (/home/<user>/.hermitcrab/system/hermitcrab/owner/gateway/local.sock)
 Remote        telegram nostr 2 binding(s)
 Nostr assistant public key: <hex public key>
 Receipts      4

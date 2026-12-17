@@ -23,7 +23,7 @@ const env = { ...process.env, NODE_OPTIONS: '', OPENROUTER_API_KEY: '' };
 delete env.NODE_TEST_CONTEXT;
 const at = Date.parse('2026-11-29T10:00:00Z');
 
-async function fixture(t) {
+async function fixture(t, options = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hc-terminal-cutover-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const run = (args) => {
@@ -64,10 +64,35 @@ async function fixture(t) {
     profilePath,
     '# User\nOwner-written preamble.\n\n## Onboarding Insights\n- Keep answers short.\n',
   );
+  const gatewayEnv = { ...env };
+  if (options.telegramOutage) {
+    writeFileSync(
+      join(root, 'gateway.json'),
+      JSON.stringify({
+        telegram: { botId: '900' },
+        bindings: [
+          {
+            channel: 'telegram',
+            account: '900',
+            sender: '123',
+            chat: '123',
+            identity: 'alpha',
+          },
+        ],
+      }),
+    );
+    const preload = join(root, 'terminal-telegram-outage.mjs');
+    writeFileSync(
+      preload,
+      `globalThis.fetch = async () => { throw new Error('Synthetic Telegram outage'); };`,
+    );
+    gatewayEnv.NODE_OPTIONS = `--import=${preload}`;
+    gatewayEnv.HERMITCRAB_TELEGRAM_TOKEN = '900:' + 'x'.repeat(32);
+  }
   const gateway = spawn(
     process.execPath,
     [cli, '--workspace', root, '--identity', 'alpha', 'gateway'],
-    { env, stdio: ['ignore', 'ignore', 'pipe'] },
+    { env: gatewayEnv, stdio: ['ignore', 'ignore', 'pipe'] },
   );
   let error = '';
   gateway.stderr.on('data', (chunk) => (error += chunk));
@@ -163,6 +188,18 @@ test(
     assert.notEqual(restored.revision, forgotten.revision);
     assert.equal(restored.items[0].bullet, `- ${corrected}`);
     assert.ok(readFileSync(f.profilePath, 'utf8').includes(corrected));
+  },
+);
+
+test(
+  'real terminal renders structured degraded transport state without prose matching',
+  { timeout: 60_000, skip: skipWithoutPython },
+  async (t) => {
+    const f = await fixture(t, { telegramOutage: true });
+    const frames = f.terminal();
+    assert.match(frames[0], /Telegram unavailable/);
+    assert.doesNotMatch(frames[0], /\[object Object\]/);
+    assert.doesNotMatch(frames[0], /Telegram connected/);
   },
 );
 

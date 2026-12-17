@@ -73,10 +73,13 @@ If you press Enter at the public-key prompt, setup can generate a new user accou
 2. Setup warns you and asks for confirmation:
 
    ```text
-   Only continue on a private, unrecorded screen. Show your new secret now? (yes/no)
+   Only continue on a private, unrecorded screen. Show your new secret now?
+     1. Yes
+     2. No
+   Choose 1 or 2 [2]:
    ```
 
-   Answer `yes` only if nobody can see or record the screen.
+   Choose `1` only if nobody can see or record the screen. `2` or Enter cancels.
 3. Setup prints the new public and private keys:
 
    ```text
@@ -89,12 +92,15 @@ If you press Enter at the public-key prompt, setup can generate a new user accou
 6. Return to setup and answer the confirmation:
 
    ```text
-   Have you saved your private key? (yes/no)
+   Have you saved your private key?
+     1. Yes
+     2. No
+   Choose 1 or 2 [2]:
    ```
 
 7. Clear your terminal scrollback when you are done.
 
-If you are interrupted, setup stops; the assistant can still be bound by entering the public key you saved. HermitCrab cannot recover the private key for you. If you answer `no` to the confirmation, setup cancels rather than binding an account whose key you may lose.
+If you are interrupted, setup stops; the assistant can still be bound by entering the public key you saved. HermitCrab cannot recover the private key for you. If you choose `2` (or press Enter) at the confirmation, setup cancels rather than binding an account whose key you may lose.
 
 The generated account is yours, not HermitCrab's. HermitCrab does not store the user private key, does not have a copy, and cannot decrypt your direct messages without your client's key.
 
@@ -117,10 +123,13 @@ Trusted NIP-17 inbox relay (wss://...; Enter for relay.damus.io, nos.lol, relay.
 Press Enter to accept the four built-in relays. To add your own trusted relay, enter a `wss://` URL with no embedded credentials, query string or fragment. Setup then asks:
 
 ```text
-Also use the default relays (relay.damus.io, nos.lol, relay.primal.net, relay.nostr.com)? (yes/no)
+Also use the default relays (relay.damus.io, nos.lol, relay.primal.net, relay.nostr.com)?
+  1. Yes
+  2. No
+Choose 1 or 2 [1]:
 ```
 
-Answer `yes` to keep the built-ins as fallbacks or `no` to use only your relay. Up to eight relays are supported. Use a relay you trust and that supports NIP-17 inbox delivery; a relay that rejects or drops gift-wrapped events will make the channel unreliable no matter how correct the keys are.
+Choose `1` (or press Enter) to keep the built-ins as fallbacks, or `2` to use only your relay. Up to eight relays are supported. Use a relay you trust and that supports NIP-17 inbox delivery; a relay that rejects or drops gift-wrapped events will make the channel unreliable no matter how correct the keys are.
 
 Setup writes the assistant public key and the relay list to `gateway.json`, writes a single binding for your public key, and prints the assistant's address:
 
@@ -140,10 +149,10 @@ hc gateway start
 The output includes `nostrPubkey` and the transport state. For example:
 
 ```json
-{"running":true,"socket":"/home/you/.hermitcrab/system/hermitcrab/owner/gateway/local.sock","pid":12345,"transports":["nostr configured"],"nostrPubkey":"<64 hex characters>"}
+{"running":true,"socket":"/home/<user>/.hermitcrab/system/hermitcrab/owner/gateway/local.sock","pid":12345,"transports":[{"channel":"nostr","state":"configured"}],"nostrPubkey":"<64 hex characters>"}
 ```
 
-With Telegram also configured, the transports array gains a Telegram line. The gateway logs a line such as `Nostr assistant public key: <hex>` when it starts. It subscribes to kind 1059 gift wraps addressed to the assistant, announces its inbox relay list, and marks the relay state in warnings when a relay is unavailable.
+With Telegram also configured, the transports array gains a Telegram entry. The gateway logs a line such as `Nostr assistant public key: <hex>` when it starts. It subscribes to kind 1059 gift wraps addressed to the assistant, announces its inbox relay list, and marks the relay state in warnings when a relay is unavailable.
 
 ## Send your first private message
 

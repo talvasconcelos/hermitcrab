@@ -1346,7 +1346,9 @@ export async function operator(
           const notice = sleepDisclosure(hosted);
           if (yes) disclosure = notice.text;
           else if (process.stdin.isTTY && process.stderr.isTTY) {
-            process.stderr.write(`\n${notice.text}\n${notice.question}: `);
+            process.stderr.write(
+              `\n${notice.text}\n${notice.question}\n  1. Yes\n  2. No\nChoose 1 or 2: `,
+            );
             const input = createInterface({
               input: process.stdin,
               crlfDelay: Infinity,
@@ -1354,8 +1356,8 @@ export async function operator(
             const lines = input[Symbol.asyncIterator]();
             try {
               const line = await lines.next();
-              if (line.done || line.value.trim().toLowerCase() !== 'yes')
-                refuse(notice.refusal);
+              const choice = line.done ? undefined : line.value.trim();
+              if (choice !== '1') refuse(notice.refusal);
             } finally {
               input.close();
             }

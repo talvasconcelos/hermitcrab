@@ -71,6 +71,11 @@ test('L2a source guard accounts for every v2/src marker site with narrow fingerp
   assert.equal(result.unexpected.length, 0);
   assert.ok(Array.isArray(policy.protocol));
   assert.ok(Array.isArray(policy.violations));
+  assert.equal(
+    policy.violations.length,
+    0,
+    'temporary violation inventory must remain empty after L6a',
+  );
   for (const slice of new Set(policy.violations.map((entry) => entry.slice)))
     assert.ok(allowedSlices.includes(slice), slice);
   for (const entry of [...policy.protocol, ...policy.violations]) {
@@ -97,6 +102,11 @@ test('L2a source guard accounts for every v2/src marker site with narrow fingerp
     assert.ok(Array.isArray(entry.tests) && entry.tests.length);
   }
   assert.ok(Array.isArray(policy.manualViolations));
+  assert.equal(
+    policy.manualViolations.length,
+    0,
+    'manual findings must remain cleared after L6a',
+  );
   for (const entry of policy.manualViolations) {
     assert.ok(allowedSlices.includes(entry.slice));
     assert.ok(entry.file && entry.symbol && entry.category);

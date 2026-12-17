@@ -141,7 +141,7 @@ hc gateway start
 A successful start prints JSON with the local socket and the transport state, for example:
 
 ```json
-{"running":true,"socket":"/home/you/.hermitcrab/system/hermitcrab/owner/gateway/local.sock","pid":12345,"transports":["Telegram connected"]}
+{"running":true,"socket":"/home/<user>/.hermitcrab/system/hermitcrab/owner/gateway/local.sock","pid":12345,"transports":[{"channel":"telegram","state":"connected"}]}
 ```
 
 The exact socket path and process id differ on your machine. With Nostr also configured, the output includes its public key and an additional transport line.
@@ -290,7 +290,7 @@ hc channels status
 hc doctor
 ```
 
-While the channel is running, the gateway's `transports` array reports `Telegram connected` or the current reason it is unavailable. A startup failure is printed by the gateway and the channel is left out of the array. A token is only valid for the bot named by its numeric prefix. If you are unsure, use @BotFather's `/token` flow for the same bot and re-enter the new value.
+While the channel is running, the gateway's `transports` entry for Telegram reports `state: "connected"` or `state: "unavailable"` or `"disabled"` with a `detail` reason. A startup failure is printed by the gateway and the channel is left out of the array. A token is only valid for the bot named by its numeric prefix. If you are unsure, use @BotFather's `/token` flow for the same bot and re-enter the new value.
 
 ### Wrong sender ID
 

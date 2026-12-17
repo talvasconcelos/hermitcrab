@@ -224,7 +224,7 @@ test('a clean home can resume setup, pick an installed model and chat without st
     return { status, stdout, stderr };
   };
   const setup = ['setup'];
-  const local = `1\nhttp://127.0.0.1:${server.address().port}/v1\nyes\n`;
+  const local = `1\nhttp://127.0.0.1:${server.address().port}/v1\n1\n`;
   const denied = await invoke(setup, '1\nhttps://unapproved.example/v1\n');
   assert.equal(denied.status, 1);
   assert.match(denied.stderr, /loopback URL/);
@@ -357,7 +357,7 @@ test('chat without a model walks through setup instead of refusing', async (t) =
   t.after(() => server.close());
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const input = `1\nhttp://127.0.0.1:${server.address().port}/v1\nyes\n1\n`;
+  const input = `1\nhttp://127.0.0.1:${server.address().port}/v1\n1\n1\n`;
   // Async, so this process can answer the model-catalog request setup makes.
   const child = spawn(
     process.execPath,
@@ -411,6 +411,8 @@ test('hosted setup requires credentials and exact consent before selecting the d
   const declined = run(root, setup, { env: creds, input: input + '\n' });
   assert.equal(declined.status, 1);
   assert.match(declined.stderr, /Hosted access was not granted/);
+  assert.match(declined.stderr, /1\. Yes/);
+  assert.match(declined.stderr, /2\. No/);
   const config = () =>
     JSON.parse(readFileSync(join(root, 'workspace.json'), 'utf8'));
   assert.equal(config().defaultModel, undefined);
@@ -418,7 +420,7 @@ test('hosted setup requires credentials and exact consent before selecting the d
     enabled: false,
     models: [],
   });
-  const result = run(root, setup, { env: creds, input: input + 'yes\n' });
+  const result = run(root, setup, { env: creds, input: input + '1\n' });
   assert.equal(result.status, 0, result.stderr);
   const { doctor, model } = JSON.parse(result.stdout);
   assert.equal(doctor.ok, true);
@@ -479,10 +481,10 @@ test('Nostr setup provisions an external owner-only key and preserves the DM acc
       'hosted',
       'openai',
       'gpt-4.1-mini',
-      'yes',
+      '1',
       npubEncode(sender),
       relay,
-      'no',
+      '2',
       '',
     ].join('\n'),
   });
@@ -583,10 +585,10 @@ test('Nostr account creation is private, cancellable and keeps only the user pub
     );
   for (const result of [
     run(root, ['setup', '--nostr'], {
-      input: '\nyes\nyes\n\n',
+      input: '\n1\n1\n\n',
       env: { HOME: home },
     }),
-    terminal('\nyes\nyes\n\n', '--json'),
+    terminal('\n1\n1\n\n', '--json'),
   ]) {
     assert.notEqual(result.status, 0);
     assert.ok(
@@ -596,12 +598,12 @@ test('Nostr account creation is private, cancellable and keeps only the user pub
       !result.stdout.includes('nsec1') && !result.stderr.includes('nsec1'),
     );
   }
-  const cancelled = terminal('\nyes\nno\n');
+  const cancelled = terminal('\n1\n2\n');
   assert.notEqual(cancelled.status, 0);
   assert.ok(cancelled.stdout.includes('nsec1'));
   assert.equal(existsSync(gateway), false);
   assert.equal(existsSync(join(home, '.hermitcrab-nostr')), false);
-  const result = terminal('\nyes\nyes\n\n');
+  const result = terminal('\n1\n1\n\n');
   assert.equal(result.status, 0);
   const secret = result.stdout.match(/nsec1[a-z0-9]+/gu);
   assert.equal(secret?.length, 1);
@@ -637,7 +639,7 @@ test('Nostr setup combines the default relays with the user relay without changi
   const sender = 'b'.repeat(64);
   const result = run(root, ['setup', '--nostr', '--json'], {
     env: { HOME: home, HERMITCRAB_NOSTR_KEY_FILE: undefined },
-    input: [sender, 'wss://personal.invalid/', 'yes', ''].join('\n'),
+    input: [sender, 'wss://personal.invalid/', '1', ''].join('\n'),
   });
   assert.equal(result.status, 0, result.stderr);
   const config = JSON.parse(readFileSync(join(root, 'gateway.json'), 'utf8'));
@@ -2857,7 +2859,7 @@ test('settings add a second local connection without overwriting the first or ch
     stderr += chunk;
   });
   child.stdin.end(
-    `connection\nlocal\n--add\nhttp://127.0.0.1:${server.address().port}/v1\nyes\n1\n`,
+    `connection\nlocal\n--add\nhttp://127.0.0.1:${server.address().port}/v1\n1\n1\n`,
   );
   assert.equal((await once(child, 'close'))[0], 0, stderr);
   const providers = JSON.parse(
@@ -2867,7 +2869,7 @@ test('settings add a second local connection without overwriting the first or ch
   assert.equal(providers.local.models[0].id, 'memory-model');
   assert.equal(new Workspace(root, 'alpha').config().defaultModel, 'chat');
   const jobs = run(root, ['settings'], {
-    input: 'memory\nchat\nyes\n',
+    input: 'memory\nchat\n1\n',
   });
   assert.equal(jobs.status, 0, jobs.stderr);
   const configured = new Workspace(root, 'alpha').config();
@@ -2910,7 +2912,10 @@ test('Telegram authentication outage leaves real local chat and due reminders av
   const connection = await connectLocal(ws);
   t.after(() => connection.close());
   const status = await connection.command('gateway-status', []);
-  assert.match(status.transports.join(' '), /Telegram unavailable/);
+  assert.equal(status.transports.length, 1);
+  assert.equal(status.transports[0].channel, 'telegram');
+  assert.equal(status.transports[0].state, 'unavailable');
+  assert.match(status.transports[0].detail, /Telegram unavailable/);
   const chat = run(root, ['chat'], {
     input: 'Local chat during Telegram outage\n',
   });

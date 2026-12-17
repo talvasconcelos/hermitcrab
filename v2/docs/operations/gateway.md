@@ -35,10 +35,10 @@ hc gateway start
 ```
 
 ```json
-{"running":true,"socket":"/home/you/.hermitcrab/system/hermitcrab/owner/gateway/local.sock","pid":1234,"transports":[]}
+{"running":true,"socket":"/home/<user>/.hermitcrab/system/hermitcrab/owner/gateway/local.sock","pid":1234,"transports":[]}
 ```
 
-The socket path follows the workspace and identity. `transports` lists remote channel state, for example `["Telegram connected"]`; an empty list means no remote channel is configured. With Nostr configured, the object also includes `nostrPubkey`.
+The socket path follows the workspace and identity. `transports` lists structured remote channel state, for example `[{"channel":"telegram","state":"connected"}]`; an empty list means no remote channel is configured. With Nostr configured, the object also includes `nostrPubkey`.
 
 For a first start, or after a configuration change, prefer the foreground form so you can read the startup lines:
 
@@ -60,19 +60,19 @@ hc gateway status
 ```
 
 ```json
-{"running":true,"socket":"/home/you/.hermitcrab/system/hermitcrab/owner/gateway/local.sock","pid":1234,"transports":["Telegram connected"]}
+{"running":true,"socket":"/home/<user>/.hermitcrab/system/hermitcrab/owner/gateway/local.sock","pid":1234,"transports":[{"channel":"telegram","state":"connected"}]}
 ```
 
 The command always prints JSON. `running` is confirmed by probing the local socket with the owner-authorized protocol, not by trusting a PID file or a leftover socket. When stopped:
 
 ```json
-{"running":false,"socket":"/home/you/.hermitcrab/system/hermitcrab/owner/gateway/local.sock","pid":null}
+{"running":false,"socket":"/home/<user>/.hermitcrab/system/hermitcrab/owner/gateway/local.sock","pid":null}
 ```
 
 `hc channels status` gives the channel view, including the local socket, configured remote transports, the assistant's Nostr public key and the number of delivery receipts:
 
 ```text
-Local gateway  present (/home/you/.hermitcrab/system/hermitcrab/owner/gateway/local.sock)
+Local gateway  present (/home/<user>/.hermitcrab/system/hermitcrab/owner/gateway/local.sock)
 Remote        telegram nostr 2 binding(s)
 Nostr assistant public key: <hex public key>
 Receipts      3

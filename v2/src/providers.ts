@@ -497,7 +497,7 @@ export function registerAll(
 export function sleepDisclosure(model: { provider: string; modelId: string }) {
   return {
     text: `${model.provider}/${model.modelId} runs online and may charge for usage.\nSleep would send combined settled chat, tool failures and relevant notes from this identity to that model.\nAllowing also adds this model to this identity's hosted chat consent.`,
-    question: 'Allow this model to receive Sleep evidence? (yes/no)',
+    question: 'Allow this model to receive Sleep evidence?',
     refusal: 'Hosted Sleep access was not granted. Sleep was not changed.',
   };
 }

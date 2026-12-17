@@ -65,7 +65,7 @@ HermitCrab itself is free. The model is not always free:
 - Reminders, memory, lists and Markdown storage do not cost anything on their own.
 
 > **No hidden spend.** Selecting a model in the wizard does not send a request.
-> Approval for hosted data is a separate yes/no question.
+> Approval for hosted data is a separate numbered consent choice.
 
 ## Step 1 — Install HermitCrab
 
@@ -139,10 +139,12 @@ asks a short sequence of questions:
    offers a sign-in or an API key.
 3. **Which model?** Choose a chat model from the provider's available list.
 4. **Hosted data consent.** For a hosted model you will see the exact
-   provider/model pair and a clear question:
-   `Allow this model to receive that data? (yes/no)`. Answer `yes` only if you
-   are comfortable with conversation text and relevant workspace material going
-   to that provider. Answering `no` selects no model; you can run setup again.
+   provider/model pair, a clear question, and a numbered choice:
+   `Allow this model to receive that data?` with `1. Yes` and `2. No`.
+   Choose `1` only if you are comfortable with conversation text and relevant
+   workspace material going to that provider. Choosing `2`, pressing Enter for
+   the default, or entering anything else selects no model; you can run setup
+   again.
 5. **Time zone.** It suggests your system time zone, for example
    `Europe/Lisbon`. Reminders use this zone. Press Enter to accept or type
    another IANA name.
