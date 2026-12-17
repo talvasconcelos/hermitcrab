@@ -191,7 +191,11 @@ reflection and journal settings and pending batches remain read-only for rollbac
   or stale relation evidence refuses the merge; different subjects refuse and
   contradiction or ambiguity routes to the existing review queue once. Compatible
   claims keep every source claim and its evidence verbatim, and reverse pair order
-  canonicalizes to the same replay key.
+  canonicalizes to the same replay key. Claim deduplication merges only exact
+  canonical text (NFC, trimmed and whitespace-collapsed) while unioning sources;
+  accents, punctuation, signed numbers, times, conditions, roles and reordered
+  frequency stay separate claims and rely on the model's structured relation
+  labels rather than host semantic rewriting.
 - **Reflection and profile**: at most one concrete lesson tied to a correction or
   failure, plus at most one `USER.md` or `IDENTITY.md` promotion request following
   existing caps, provenance, disclosure, reject, forget and restore rules.

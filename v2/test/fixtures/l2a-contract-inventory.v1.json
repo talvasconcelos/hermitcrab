@@ -434,9 +434,10 @@
         "m65-background",
         "m7",
         "r1",
-        "cutover-durable"
+        "cutover-durable",
+        "l5b"
       ],
-      "notes": "Keep canonicalClaim/claimIdOf/original source text stable; dedupe exact canonical evidence and union sources; preserve non-identical statements; rely on L4c for relations."
+      "notes": "Remove recurring-time reordering and semantic claim analysis; keep canonicalClaim/claimIdOf and original source text stable; deduplicate exact canonical evidence only while unioning sources; preserve distinct statements and rely on L4c structured relations; suppression fingerprints remain exact."
     },
     {
       "slice": "L6a",

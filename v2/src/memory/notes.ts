@@ -139,28 +139,14 @@ export function composeClaimsBody(claims: readonly Pick<Claim, 'text'>[]) {
     .join(' ');
 }
 
-function equivalenceKey(text: string) {
-  // Move only an explicit recurring time phrase. Sorting words can reverse
-  // roles or conditions, so preserve the entire clause in its original order.
-  return canonicalClaim(text).replace(
-    /^Every (morning|afternoon|evening|night|day|week|month|year),? (I [^,;:.!?]+)(\.?)$/u,
-    '$2 every $1$3',
-  );
-}
-
 export function dedupeClaimsDetailed(claims: readonly Claim[]) {
   const seen = new Map<string, Claim>();
   const byOriginalId = new Map<string, Claim>();
   for (const claim of claims) {
-    const id = equivalenceKey(claim.text);
+    const id = canonicalClaim(claim.text);
     const prior = seen.get(id);
     if (prior) {
       prior.sources = [...new Set([...prior.sources, ...claim.sources])];
-      if (
-        !prior.text.includes(claim.text) &&
-        claim.text.length > prior.text.length
-      )
-        prior.text = claim.text;
       byOriginalId.set(claim.id, prior);
     } else {
       const copy = { ...claim, sources: [...claim.sources] };
@@ -321,142 +307,3 @@ export type ClaimRelation =
   | 'ambiguous'
   | 'compatible'
   | 'unrelated';
-
-const otherSubject =
-  /^(?:(?:my|a|the|meu|minha|o|a)\s+(?:friend|wife|husband|partner|girlfriend|boyfriend|mother|mom|mum|father|dad|sister|brother|son|daughter|child|kid|colleague|coworker|boss|manager|neighbor|neighbour|flatmate|roommate|amig[oa]|esposa|marido|namorad[oa]|m[ãa]e|pai|irm[ãa]o|irm[ãa]|filh[oa]|colega|chefe|vizinh[oa])\b|(?:he|she|they|ele|ela|eles|elas)\s+(?:is|are|was|were|has|have|had|likes?|loves?|prefers?|drinks?|eats?|lives?|works?|goes?|does|did|n[ãa]o|[ée]|est[áa]|tem|gosta|prefere|bebe|come|mora|trabalha)\b)/iu;
-const firstSubject =
-  /(?:^|[\s(\[{])(?:i|i['’]m|i['’]d|i['’]ve|i['’]ll|my|me|mine|myself|we|our|eu|meu|minha|meus|minhas|mim|comigo|n[óo]s|nosso|nossa)(?=$|[\s,.;:!?\)\]])/iu;
-const historical =
-  /\b(?:yesterday|last night|last week|last month|last year|earlier today|once|when i was|used to|in (?:19|20)\d\d|ontem|semana passada|m[êe]s passado|ano passado|quando eu era|costumava|uma vez)\b/iu;
-const pastVerb =
-  /\b(?:lived|had|ate|drank|went|visited|stayed|worked|was|were|morava|vivi|morei|comi|bebi|fui|visitei|fiquei|trabalhava)\b/iu;
-const negative =
-  /\b(?:not|no|never|dont|doesnt|didnt|isnt|without|none|nunca|nao|não|sem|nem)\b/iu;
-
-function residence(text: string) {
-  const match =
-    /\b(?:(?:i|we)\s+(?:live|reside|stay|am living|moved to|move to|relocated to)|(?:eu\s+)?(?:moro|vivo|estou morando|me mudei para))\s+(?:(?:in|to|at|em|no|na|para)\s+)?([a-zà-ÿ'-]+)/iu.exec(
-      text,
-    );
-  return match ? canonicalTerm(match[1]) : undefined;
-}
-
-const qualifierPattern =
-  /\b(?:at|in|on|after|before|with|without|only|every|when|weekends?|weekdays?|de|no|na|em|depois|antes|com|sem|s[óo]|somente|aos|nas|todos os dias|fins? de semana)\b[^,.;!?]*/giu;
-
-function qualifiers(text: string) {
-  return (text.match(qualifierPattern) ?? [])
-    .map((phrase) => terms(phrase).join(' '))
-    .filter(Boolean)
-    .sort();
-}
-
-function predicateOf(text: string) {
-  const slot =
-    /\b(i|we|eu)\s+(?:(?:do not|don['’]?t|dont|never|no longer|nunca|nao|não)\s+)?(prefer|prefiro|like|gosto|love|adoro|hate|odeio|detesto|drink|bebo|eat|como|take|tomo|have|tenho|add|adiciono|switch|troco|buy|compro|use|uso|live|moro|reside|vivo|work|trabalho)\b/iu.exec(
-      text,
-    );
-  if (slot) {
-    const verb = canonicalTerm(slot[2]);
-    const rest = text.slice(slot.index + slot[0].length).trim();
-    const cut = rest.search(
-      /[,.;!?]|\b(?:at|in|on|after|before|with|without|only|every|when|weekends?|weekdays?|de|no|na|em|depois|antes|com|sem|s[óo]|somente|aos|nas)\b/iu,
-    );
-    const object = terms(cut < 0 ? rest : rest.slice(0, cut)).join(' ');
-    return { predicate: verb, object };
-  }
-  const copula = /\b(?:i am|i['’]m|im|eu sou|eu estou)\b\s+(.+)$/iu.exec(text);
-  if (copula) {
-    const rest = copula[1].trim();
-    const cut = rest.search(
-      /[,.;!?]|\b(?:at|in|on|after|before|with|without|only|every|de|no|na|em|com|sem|s[óo])\b/iu,
-    );
-    return {
-      predicate: 'be',
-      object: terms(cut < 0 ? rest : rest.slice(0, cut)).join(' '),
-    };
-  }
-  return { predicate: undefined, object: '' };
-}
-
-export function analyzeClaim(raw: string) {
-  const text = raw.trim();
-  const folded = fold(text);
-  const foldedNoApostrophe = folded.replace(/['’]/gu, '');
-  const subject = otherSubject.test(text)
-    ? 'other'
-    : firstSubject.test(text)
-      ? 'first'
-      : 'unknown';
-  const tense =
-    historical.test(text) ||
-    (pastVerb.test(text) &&
-      !/\b(?:now|today|still|currently|agora|atualmente)\b/iu.test(text))
-      ? 'historical'
-      : 'present';
-  const residenceValue = residence(text);
-  const predicate = residenceValue ? 'live' : predicateOf(text).predicate;
-  const object = residenceValue ?? predicateOf(text).object;
-  return {
-    text,
-    folded,
-    subject,
-    tense,
-    polarity: negative.test(foldedNoApostrophe) ? 'negative' : 'positive',
-    predicate,
-    object,
-    qualifiers: qualifiers(text),
-    tokens: terms(text),
-  };
-}
-
-export function claimRelation(a: string, b: string): ClaimRelation {
-  const left = analyzeClaim(a);
-  const right = analyzeClaim(b);
-  if (equivalenceKey(a) === equivalenceKey(b)) return 'equivalent';
-  if (left.subject === 'other' || right.subject === 'other')
-    return 'different-subject';
-  if (left.tense === 'historical' || right.tense === 'historical')
-    return 'historical';
-  const leftSorted = [...left.tokens].sort().join(' ');
-  const rightSorted = [...right.tokens].sort().join(' ');
-  if (leftSorted && leftSorted === rightSorted) return 'ambiguous';
-  if (
-    left.predicate &&
-    left.predicate === right.predicate &&
-    left.object &&
-    left.object === right.object &&
-    left.qualifiers.join('|') === right.qualifiers.join('|') &&
-    left.polarity === right.polarity
-  )
-    return 'ambiguous';
-  if (
-    left.predicate &&
-    left.predicate === right.predicate &&
-    (left.object !== right.object || left.polarity !== right.polarity)
-  ) {
-    if (left.polarity !== right.polarity) return 'contradiction';
-    if (
-      left.predicate !== 'live' &&
-      left.qualifiers.length &&
-      right.qualifiers.length &&
-      left.qualifiers.join('|') !== right.qualifiers.join('|')
-    )
-      return 'compatible';
-    return 'contradiction';
-  }
-  if (
-    left.predicate &&
-    right.predicate &&
-    left.object &&
-    right.object &&
-    (left.object === right.object || left.predicate === right.predicate)
-  )
-    return 'ambiguous';
-  const leftSet = new Set(left.tokens);
-  const rightSet = new Set(right.tokens);
-  const shared = [...leftSet].filter((token) => rightSet.has(token)).length;
-  const union = new Set([...leftSet, ...rightSet]).size;
-  if (shared && shared / union >= 0.6) return 'ambiguous';
-  return 'unrelated';
-}
