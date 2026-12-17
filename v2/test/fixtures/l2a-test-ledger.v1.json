@@ -1367,7 +1367,7 @@
         "L5b",
         "L5a"
       ],
-      "contract": "Signed numbers, different people, reversed roles and reordered frequency protection; migrate claim identity/relations. Signed numbers, different people, reversed roles, reordered frequency claim identity/relation cases.",
+      "contract": "Structured relation labels protect distinct signed numbers, accented wording, punctuation, time, conditions, people and roles; exact canonical duplicates union sources only, no semantic equivalence rewrite.",
       "action": "migrate"
     },
     {
@@ -1684,6 +1684,33 @@
       ],
       "contract": "Frozen recall comparison reports raw and scripted-variant metrics separately with exact-key, wrong-person, Recall@5, no-answer and leakage floors.",
       "action": "migrate"
+    },
+    {
+      "file": "v2/test/l5b.test.mjs",
+      "test": "L5b dedupe keeps exact canonical evidence only and preserves distinct statements",
+      "slices": [
+        "L5b"
+      ],
+      "contract": "Exact canonical text dedupe unions sources without recurring-time or semantic rewrites; reversed roles, signed numbers, accents, punctuation, time and conditions stay distinct and semantic helpers are removed.",
+      "action": "migrate"
+    },
+    {
+      "file": "v2/test/l5b.test.mjs",
+      "test": "L5b consolidation dedupes exact canonical evidence while keeping distinct claims and archive recovery",
+      "slices": [
+        "L5b"
+      ],
+      "contract": "Consolidation unions sources for exact canonical duplicates, preserves distinct claims and sources, archives intact and restores original claim IDs on undo.",
+      "action": "migrate"
+    },
+    {
+      "file": "v2/test/l5b.test.mjs",
+      "test": "L5b legacy claim IDs and suppression fingerprints stay exact",
+      "slices": [
+        "L5b"
+      ],
+      "contract": "Legacy derived claim IDs and hardcoded claimIdOf vectors stay stable; suppression fingerprints keep retrieval-distinct punctuation and lost bytes separate.",
+      "action": "migrate"
     }
   ],
   "helpers": [
@@ -1724,10 +1751,6 @@
     {
       "slice": "L2d",
       "note": "Scripted per-operation receipts cover no tool, read success, denied, no-op, pending review, success, mixed success/failure, unrelated prior success and replay. Live model false-claim evaluation remains deferred per approved decision 1; no paid/live request in this slice."
-    },
-    {
-      "slice": "L5b",
-      "note": "Add exact canonical duplicate, signed number, accent, punctuation, role reversal, time/condition and legacy claim-ID/archive tests; preserve distinct evidence while removing semantic relation heuristics."
     },
     {
       "slice": "L6a",

@@ -1098,7 +1098,21 @@ for (const [label, left, right, expected] of [
     'reordered frequency',
     'I buy coffee every morning.',
     'Every morning I buy coffee.',
-    'combine',
+    'compatible',
+  ],
+  [
+    'accented wording',
+    'I prefer café au lait.',
+    'I prefer cafe au lait.',
+    'compatible',
+  ],
+  ['punctuation', 'I prefer tea.', 'I prefer tea!', 'compatible'],
+  ['time', 'I drink tea at 4 pm.', 'I drink tea at 16:00.', 'compatible'],
+  [
+    'conditions',
+    'I take tea without sugar.',
+    'I take tea with sugar.',
+    'compatible',
   ],
 ]) {
   test(`consolidation protects evidence for ${label}`, async (t) => {
@@ -1123,26 +1137,43 @@ for (const [label, left, right, expected] of [
     const pending = store.consolidate({
       participants,
       survivor,
-      ...(expected === 'combine'
-        ? {}
-        : {
-            relations: relationsFor(
-              store,
-              participants,
-              expected === 'separate' ? 'different-subject' : 'ambiguous',
-            ),
-          }),
+      relations: relationsFor(
+        store,
+        participants,
+        expected === 'separate'
+          ? 'different-subject'
+          : expected === 'review'
+            ? 'ambiguous'
+            : 'compatible',
+      ),
     });
-    if (expected === 'combine') {
+    if (expected === 'compatible') {
       const result = await pending;
+      assert.equal(result.status, 'corrected');
       const note = store.show(survivor);
-      assert.equal(note.body, left);
-      assert.equal(note.claims.length, 1);
-      assert.deepEqual(note.claims[0].sources, [
-        currentSource(root, 1),
-        currentSource(root, 2),
-      ]);
-      await store.undoMerge(result.merge);
+      assert.equal(note.claims.length, 2);
+      assert.deepEqual(
+        note.claims.map((claim) => claim.text).sort(),
+        [left, right].sort(),
+      );
+      assert.deepEqual(
+        note.claims.find((claim) => claim.text === left)?.sources,
+        [currentSource(root, 1)],
+      );
+      assert.deepEqual(
+        note.claims.find((claim) => claim.text === right)?.sources,
+        [currentSource(root, 2)],
+      );
+      assert.match(
+        note.body,
+        new RegExp(left.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
+      );
+      assert.match(
+        note.body,
+        new RegExp(right.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
+      );
+      const undone = await store.undoMerge(result.merge);
+      assert.equal(undone.status, 'corrected');
     } else if (expected === 'separate') {
       await assert.rejects(pending, /different subjects/);
     } else {
