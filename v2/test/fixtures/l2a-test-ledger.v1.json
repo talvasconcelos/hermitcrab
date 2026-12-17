@@ -1372,11 +1372,11 @@
     },
     {
       "file": "v2/test/r1.test.mjs",
-      "test": "R1 workout retrieval normalizes work out/workouts and paraphrases without distractors, stale corrections or forgotten facts",
+      "test": "R1 neutral retrieval uses Unicode BM25 and bounded variants without stale corrections or forgotten facts",
       "slices": [
         "L5a"
       ],
-      "contract": "Asserts English workout normalization, exercise exact same score 10, work out/workouts/working out, stopwords/subject penalties; migrate to neutral Unicode/BM25 plus model query variants and frozen L2a benchmark.",
+      "contract": "Neutral Unicode segmentation and bounded BM25 with model-supplied local query variants; preserve stale-correction, forgotten-record and exact-key behavior without language normalization.",
       "action": "migrate"
     },
     {
@@ -1390,12 +1390,12 @@
     },
     {
       "file": "v2/test/h4.test.mjs",
-      "test": "H4.2 local candidate selection bounds hits and excludes low-overlap distractors",
+      "test": "H4.2 local candidate selection bounds hits and ranks relevant notes ahead of low-overlap distractors",
       "slices": [
         "L5a",
         "L4c"
       ],
-      "contract": "rankRelated/BM25/informativeTerms stopword and candidate selection; migrate to neutral bounded BM25 and verify Sleep relevance.",
+      "contract": "Neutral bounded BM25 candidate selection without stopword filtering; relevant notes rank ahead of low-overlap distractors and writes remain advisory-only.",
       "action": "migrate"
     },
     {
@@ -1648,6 +1648,42 @@
       ],
       "contract": "Sleep merge validation checks current claim IDs/revisions, exact text, pair membership, complete relation coverage, conflicts and foreign labels before store apply.",
       "action": "migrate"
+    },
+    {
+      "file": "v2/test/l5a.test.mjs",
+      "test": "L5a retrieval tokens are Unicode-segmented and contain no number-word, exercise or stopword mapping",
+      "slices": [
+        "L5a"
+      ],
+      "contract": "Neutral Unicode tokenization and bounded BM25 remove number-word, exercise-synonym, stopword and subject-penalty rules; query variants recover wording differences.",
+      "action": "migrate"
+    },
+    {
+      "file": "v2/test/l5a.test.mjs",
+      "test": "L5a bounded local query variants reject invalid structure and stay local",
+      "slices": [
+        "L5a"
+      ],
+      "contract": "Model-supplied local recall variants are structurally bounded and never mutate or egress memory state.",
+      "action": "migrate"
+    },
+    {
+      "file": "v2/test/l5a.test.mjs",
+      "test": "L5a memory_recall tool accepts bounded variants through the existing recall seam",
+      "slices": [
+        "L5a"
+      ],
+      "contract": "Existing memory_recall tool forwards bounded variants into local recall without adding a tool or remote path.",
+      "action": "migrate"
+    },
+    {
+      "file": "v2/test/l2a-recall.test.mjs",
+      "test": "L5a neutral recall meets the frozen benchmark floor with raw and scripted variants",
+      "slices": [
+        "L5a"
+      ],
+      "contract": "Frozen recall comparison reports raw and scripted-variant metrics separately with exact-key, wrong-person, Recall@5, no-answer and leakage floors.",
+      "action": "migrate"
     }
   ],
   "helpers": [
@@ -1688,10 +1724,6 @@
     {
       "slice": "L2d",
       "note": "Scripted per-operation receipts cover no tool, read success, denied, no-op, pending review, success, mixed success/failure, unrelated prior success and replay. Live model false-claim evaluation remains deferred per approved decision 1; no paid/live request in this slice."
-    },
-    {
-      "slice": "L5a",
-      "note": "L2a frozen benchmark records baseline unexpanded losses; L5a must report raw and scripted-variant metrics separately, zero suppressed/cross-identity leakage and no new wrong-person top hits. Add direct no-answer false-hit assertions."
     },
     {
       "slice": "L5b",

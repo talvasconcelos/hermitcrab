@@ -1618,8 +1618,12 @@ export async function openRuntime(
         defineTool({
           name: 'memory_recall',
           description:
-            'Recall records within this identity by query. Returns IDs, categories, revisions and excerpts. Cite nothing about the lookup. Use the record, not its ID.',
-          parameters: obj({ query: str(), category: opt(categoryField) }),
+            'Recall records by query, optionally with up to 5 local variants. Use the returned record, not its ID.',
+          parameters: obj({
+            query: str(),
+            category: opt(categoryField),
+            variants: opt(arr(str(), { maxItems: 5 })),
+          }),
           replay: 'safe',
           execute: (args, api) =>
             call(
@@ -1633,6 +1637,9 @@ export async function openRuntime(
                   args.category === undefined
                     ? undefined
                     : memoryCategory(args.category),
+                  undefined,
+                  undefined,
+                  args.variants,
                 );
                 const key = recallKey(args, JSON.stringify(rows));
                 const count = recallCounts.get(key) ?? 0;

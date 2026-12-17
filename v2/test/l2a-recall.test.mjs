@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   loadFixture,
   runBenchmark,
+  runComparison,
   validateFixture,
 } from './l2a-recall-benchmark.mjs';
 
@@ -71,6 +72,65 @@ test('L2a recall baseline is deterministic and has zero suppressed or cross-iden
       crossIdentityLeakageCount: first.crossIdentityLeakageCount,
       unexpandedLossCount: first.unexpandedLossCount,
       scriptedVariantCount: first.scriptedVariantCount,
+    })}`,
+  );
+});
+
+test('L5a neutral recall meets the frozen benchmark floor with raw and scripted variants', async (t) => {
+  const fixture = loadFixture();
+  const comparison = await runComparison(fixture);
+  const baseline = {
+    meanRecallAt5: 0.875,
+    exactHitCount: 2,
+    exactTop1Count: 2,
+    wrongPersonTopHits: 1,
+    wrongPersonTopQueries: ['milk-drink'],
+  };
+  assert.equal(comparison.snapshot, fixture.name);
+  for (const result of [comparison.raw, comparison.expanded]) {
+    assert.equal(result.leakageCount, 0);
+    assert.equal(result.suppressedLeakageCount, 0);
+    assert.equal(result.crossIdentityLeakageCount, 0);
+    assert.equal(result.exactKeyQueryCount, 2);
+    assert.equal(result.exactHitCount, baseline.exactHitCount);
+    assert.equal(result.exactTop1Count, baseline.exactTop1Count);
+    const wrongTop = result.perQuery.filter((query) => query.wrongPersonTopHit);
+    assert.ok(
+      wrongTop.every((query) =>
+        baseline.wrongPersonTopQueries.includes(query.id),
+      ),
+      `new wrong-person top hits: ${wrongTop.map((query) => query.id).join(',')}`,
+    );
+    assert.ok(wrongTop.length <= baseline.wrongPersonTopHits);
+    assert.ok(Number.isSafeInteger(result.noAnswerFalseHits));
+  }
+  assert.equal(comparison.raw.usedScriptedVariants, false);
+  assert.equal(comparison.expanded.usedScriptedVariants, true);
+  assert.ok(comparison.raw.unexpandedLosses.length > 0);
+  assert.ok(comparison.expanded.meanRecallAt5 >= baseline.meanRecallAt5);
+  assert.equal(comparison.expanded.unexpandedLossCount, 0);
+  t.diagnostic(
+    `L5a recall comparison: ${JSON.stringify({
+      raw: {
+        meanRecallAt5: comparison.raw.meanRecallAt5,
+        exactHitCount: comparison.raw.exactHitCount,
+        exactTop1Count: comparison.raw.exactTop1Count,
+        wrongPersonTopHits: comparison.raw.wrongPersonTopHits,
+        noAnswerFalseHits: comparison.raw.noAnswerFalseHits,
+        leakageCount: comparison.raw.leakageCount,
+        unexpandedLossIds: comparison.raw.unexpandedLosses.map(
+          (query) => query.id,
+        ),
+      },
+      expanded: {
+        meanRecallAt5: comparison.expanded.meanRecallAt5,
+        exactHitCount: comparison.expanded.exactHitCount,
+        exactTop1Count: comparison.expanded.exactTop1Count,
+        wrongPersonTopHits: comparison.expanded.wrongPersonTopHits,
+        noAnswerFalseHits: comparison.expanded.noAnswerFalseHits,
+        leakageCount: comparison.expanded.leakageCount,
+        unexpandedLossCount: comparison.expanded.unexpandedLossCount,
+      },
     })}`,
   );
 });

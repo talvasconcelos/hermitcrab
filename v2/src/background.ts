@@ -507,18 +507,37 @@ export async function prepareSleep(store: MemoryStore) {
   // revision pair, and a manual edit invalidates only its own receipts.
   const start = records.findIndex((note) => note.id > (position.pivot ?? ''));
   const anchors = records.slice(Math.max(start, 0), Math.max(start, 0) + 4);
-  // One common word in two bodies alone is too weak to warrant egress.
+  // Neutral overlap gate: require either strong title-label overlap or at
+  // least two matched terms with evidence beyond both titles. This keeps
+  // egress bounded without a language-specific stopword list.
   const relevant = (
     candidate: ReturnType<typeof rankRelated>['candidates'][number],
     title: string,
-  ) =>
-    candidate.exact ||
-    candidate.matched.length >= 2 ||
-    candidate.matched.some(
-      (term) =>
-        informativeTerms(title).includes(term) &&
-        informativeTerms(candidate.title).includes(term),
+  ) => {
+    if (candidate.exact) return true;
+    const titleTerms = new Set(informativeTerms(title));
+    const candidateTitleTerms = new Set(informativeTerms(candidate.title));
+    const sharedTitle = candidate.matched.filter(
+      (term) => titleTerms.has(term) && candidateTitleTerms.has(term),
     );
+    const shorter = Math.min(titleTerms.size, candidateTitleTerms.size);
+    const titleOverlap = shorter ? sharedTitle.length / shorter : 0;
+    if (titleOverlap >= 0.5) return true;
+    if (
+      shorter <= 2 &&
+      sharedTitle.length > 0 &&
+      candidate.matched.some(
+        (term) => titleTerms.has(term) && candidateTitleTerms.has(term),
+      )
+    )
+      return true;
+    return (
+      candidate.matched.length >= 2 &&
+      candidate.matched.some(
+        (term) => !titleTerms.has(term) || !candidateTitleTerms.has(term),
+      )
+    );
+  };
   if (turns.length) {
     const body = evidence.turns.map((turn) => turn.user).join(' ');
     for (const match of rankRelated({ title: '', body }, records, { limit: 2 })

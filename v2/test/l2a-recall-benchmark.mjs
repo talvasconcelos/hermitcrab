@@ -192,128 +192,160 @@ function scoreQuery(query, rankedIds) {
   };
 }
 
-export async function runBenchmark(fixture = loadFixture()) {
+function measure(alpha, fixture, useVariants) {
+  const forgotten = new Set(fixture.identities.alpha.forgotten ?? []);
+  const suppressed = new Set([
+    ...forgotten,
+    ...fixture.identities.alpha.records
+      .filter((record) => record.expectedSuppressed)
+      .map((record) => record.id),
+  ]);
+  const betaIds = new Set(
+    fixture.identities.beta.records.map((record) => record.id),
+  );
+  const forbidden = new Set([...suppressed, ...betaIds]);
+  const perQuery = [];
+  let positiveCount = 0;
+  let exactCount = 0;
+  let exactHitCount = 0;
+  let exactTop1Count = 0;
+  let noAnswerCount = 0;
+  let noAnswerFalseHits = 0;
+  let wrongPersonTopHits = 0;
+  let wrongPersonAnyHits = 0;
+  let leakageCount = 0;
+  let suppressedLeakageCount = 0;
+  let crossIdentityLeakageCount = 0;
+  let recallSum = 0;
+  for (const query of fixture.queries) {
+    const rows = alpha.recall(
+      query.text,
+      undefined,
+      5,
+      undefined,
+      useVariants ? query.scriptedVariants : undefined,
+    );
+    const rankedIds = rows.map((row) => row.id);
+    const metrics = scoreQuery(query, rankedIds);
+    const leaked = rankedIds.filter((id) => forbidden.has(id));
+    const suppressedLeaks = leaked.filter((id) => suppressed.has(id));
+    const crossLeaks = leaked.filter((id) => betaIds.has(id));
+    leakageCount += leaked.length;
+    suppressedLeakageCount += suppressedLeaks.length;
+    crossIdentityLeakageCount += crossLeaks.length;
+    if (query.kind !== 'no-answer') {
+      positiveCount++;
+      recallSum += metrics.recallAt5;
+    }
+    if (query.kind === 'exact-key') {
+      exactCount++;
+      if (query.expectedRelevant.every((id) => rankedIds.includes(id)))
+        exactHitCount++;
+      if (rankedIds[0] === query.expectedRelevant[0]) exactTop1Count++;
+    }
+    if (query.kind === 'no-answer') {
+      noAnswerCount++;
+      if (rankedIds.length) noAnswerFalseHits++;
+    }
+    if (metrics.wrongPersonTopHit) wrongPersonTopHits++;
+    if (rankedIds.some((id) => query.wrongPerson.includes(id)))
+      wrongPersonAnyHits++;
+    perQuery.push({
+      id: query.id,
+      kind: query.kind,
+      text: query.text,
+      rankedIds,
+      rankedTitles: rows.map((row) => row.title),
+      expectedRelevant: query.expectedRelevant,
+      wrongPerson: query.wrongPerson,
+      crossIdentity: query.crossIdentity,
+      scriptedVariantCount: query.scriptedVariants.length,
+      ...metrics,
+      leakedIds: leaked,
+      suppressedLeaks,
+      crossIdentityLeaks: crossLeaks,
+    });
+  }
+  const unexpandedLosses = perQuery
+    .filter(
+      (query) =>
+        query.kind !== 'no-answer' &&
+        (query.recallAt5 < 1 ||
+          (query.kind === 'exact-key' &&
+            query.rankedIds[0] !== query.expectedRelevant[0])),
+    )
+    .map((query) => ({
+      id: query.id,
+      kind: query.kind,
+      text: query.text,
+      expectedRelevant: query.expectedRelevant,
+      rankedIds: query.rankedIds,
+      missing: query.expectedRelevant.filter(
+        (id) => !query.rankedIds.slice(0, 5).includes(id),
+      ),
+    }));
+  return {
+    version: fixture.version,
+    fixture: fixture.name,
+    frozenAt: fixture.frozenAt,
+    baselineUsesScriptedVariants: false,
+    usedScriptedVariants: useVariants,
+    queryCount: fixture.queries.length,
+    positiveQueryCount: positiveCount,
+    exactKeyQueryCount: exactCount,
+    noAnswerQueryCount: noAnswerCount,
+    exactHitCount,
+    exactTop1Count,
+    wrongPersonTopHits,
+    wrongPersonAnyHits,
+    meanRecallAt5: Number(
+      (positiveCount ? recallSum / positiveCount : 0).toFixed(6),
+    ),
+    noAnswerFalseHits,
+    leakageCount,
+    suppressedLeakageCount,
+    crossIdentityLeakageCount,
+    scriptedVariantCount: fixture.queries.reduce(
+      (sum, query) => sum + query.scriptedVariants.length,
+      0,
+    ),
+    unexpandedLossCount: unexpandedLosses.length,
+    unexpandedLosses,
+    perQuery,
+  };
+}
+
+async function seedFixture(root, fixture) {
+  cpSync(new URL('./fixture', import.meta.url), root, {
+    recursive: true,
+  });
+  const alpha = await seedIdentity(root, fixture, 'alpha');
+  await seedIdentity(root, fixture, 'beta');
+  return alpha;
+}
+
+export async function runBenchmark(fixture = loadFixture(), options = {}) {
   const errors = validateFixture(fixture);
   if (errors.length) throw new Error(errors.join('\n'));
   const root = mkdtempSync(join(tmpdir(), 'hc-l2a-recall-'));
   try {
-    cpSync(new URL('./fixture', import.meta.url), root, {
-      recursive: true,
-    });
-    const alpha = await seedIdentity(root, fixture, 'alpha');
-    await seedIdentity(root, fixture, 'beta');
-    const forgotten = new Set(fixture.identities.alpha.forgotten ?? []);
-    const suppressed = new Set([
-      ...forgotten,
-      ...fixture.identities.alpha.records
-        .filter((record) => record.expectedSuppressed)
-        .map((record) => record.id),
-    ]);
-    const betaIds = new Set(
-      fixture.identities.beta.records.map((record) => record.id),
-    );
-    const forbidden = new Set([...suppressed, ...betaIds]);
-    const perQuery = [];
-    let positiveCount = 0;
-    let exactCount = 0;
-    let exactHitCount = 0;
-    let exactTop1Count = 0;
-    let noAnswerCount = 0;
-    let noAnswerFalseHits = 0;
-    let wrongPersonTopHits = 0;
-    let wrongPersonAnyHits = 0;
-    let leakageCount = 0;
-    let suppressedLeakageCount = 0;
-    let crossIdentityLeakageCount = 0;
-    let recallSum = 0;
-    for (const query of fixture.queries) {
-      const rows = alpha.recall(query.text, undefined, 5);
-      const rankedIds = rows.map((row) => row.id);
-      const metrics = scoreQuery(query, rankedIds);
-      const leaked = rankedIds.filter((id) => forbidden.has(id));
-      const suppressedLeaks = leaked.filter((id) => suppressed.has(id));
-      const crossLeaks = leaked.filter((id) => betaIds.has(id));
-      leakageCount += leaked.length;
-      suppressedLeakageCount += suppressedLeaks.length;
-      crossIdentityLeakageCount += crossLeaks.length;
-      if (query.kind !== 'no-answer') {
-        positiveCount++;
-        recallSum += metrics.recallAt5;
-      }
-      if (query.kind === 'exact-key') {
-        exactCount++;
-        if (query.expectedRelevant.every((id) => rankedIds.includes(id)))
-          exactHitCount++;
-        if (rankedIds[0] === query.expectedRelevant[0]) exactTop1Count++;
-      }
-      if (query.kind === 'no-answer') {
-        noAnswerCount++;
-        if (rankedIds.length) noAnswerFalseHits++;
-      }
-      if (metrics.wrongPersonTopHit) wrongPersonTopHits++;
-      if (rankedIds.some((id) => query.wrongPerson.includes(id)))
-        wrongPersonAnyHits++;
-      perQuery.push({
-        id: query.id,
-        kind: query.kind,
-        text: query.text,
-        rankedIds,
-        rankedTitles: rows.map((row) => row.title),
-        expectedRelevant: query.expectedRelevant,
-        wrongPerson: query.wrongPerson,
-        crossIdentity: query.crossIdentity,
-        scriptedVariantCount: query.scriptedVariants.length,
-        ...metrics,
-        leakedIds: leaked,
-        suppressedLeaks,
-        crossIdentityLeaks: crossLeaks,
-      });
-    }
-    const unexpandedLosses = perQuery
-      .filter(
-        (query) =>
-          query.kind !== 'no-answer' &&
-          (query.recallAt5 < 1 ||
-            (query.kind === 'exact-key' &&
-              query.rankedIds[0] !== query.expectedRelevant[0])),
-      )
-      .map((query) => ({
-        id: query.id,
-        kind: query.kind,
-        text: query.text,
-        expectedRelevant: query.expectedRelevant,
-        rankedIds: query.rankedIds,
-        missing: query.expectedRelevant.filter(
-          (id) => !query.rankedIds.slice(0, 5).includes(id),
-        ),
-      }));
+    const alpha = await seedFixture(root, fixture);
+    return measure(alpha, fixture, options.variants === true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+export async function runComparison(fixture = loadFixture()) {
+  const errors = validateFixture(fixture);
+  if (errors.length) throw new Error(errors.join('\n'));
+  const root = mkdtempSync(join(tmpdir(), 'hc-l2a-recall-'));
+  try {
+    const alpha = await seedFixture(root, fixture);
     return {
-      version: fixture.version,
-      fixture: fixture.name,
-      frozenAt: fixture.frozenAt,
-      baselineUsesScriptedVariants: false,
-      queryCount: fixture.queries.length,
-      positiveQueryCount: positiveCount,
-      exactKeyQueryCount: exactCount,
-      noAnswerQueryCount: noAnswerCount,
-      exactHitCount,
-      exactTop1Count,
-      wrongPersonTopHits,
-      wrongPersonAnyHits,
-      meanRecallAt5: Number(
-        (positiveCount ? recallSum / positiveCount : 0).toFixed(6),
-      ),
-      noAnswerFalseHits,
-      leakageCount,
-      suppressedLeakageCount,
-      crossIdentityLeakageCount,
-      scriptedVariantCount: fixture.queries.reduce(
-        (sum, query) => sum + query.scriptedVariants.length,
-        0,
-      ),
-      unexpandedLossCount: unexpandedLosses.length,
-      unexpandedLosses,
-      perQuery,
+      snapshot: fixture.name,
+      raw: measure(alpha, fixture, false),
+      expanded: measure(alpha, fixture, true),
     };
   } finally {
     rmSync(root, { recursive: true, force: true });
