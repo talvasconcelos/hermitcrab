@@ -82,7 +82,7 @@ Debug audit rows and gateway diagnostics include that stamp, so a log from a bui
 
 ## Identify the running build
 
-There is no `hc --version` or `hc version` command in this release, so do not look for a version flag. Identify a build by reading its stamp from the package directory:
+Run `hc --version` (or `hc version`) to print the installed build stamp; with `--json` it returns `{version, build}`. The stamp is also stored in `dist/build.json` in the package directory, which you can read directly:
 
 ```sh
 cat dist/build.json
@@ -247,7 +247,7 @@ Keep generated state out of the tree. Tests and probes use temporary directories
 - **Starting chat before a model exists.** A fresh home routes to setup. Pick a model there, or add one with `hc model add NAME PROVIDER MODEL`, then start chat again.
 - **A read-only npm cache.** In a restricted container, npm may fail with `EROFS` when it cannot write under `~/.npm`. Point `npm_config_cache` at a writable temporary directory for that run.
 - **Missing sandbox tools.** Without `bwrap` and `prlimit`, the shell tool is simply not offered and the sandbox tests skip. Install the distribution packages before investigating a missing shell.
-- **Looking for a version command.** There is no `hc --version`. Read `dist/build.json` or `package.json` as described in [Identify the running build](#identify-the-running-build).
+- **Looking for a version command.** Run `hc --version` (or `hc version`), or read `dist/build.json` and `package.json` as described in [Identify the running build](#identify-the-running-build).
 - **Second gateway for the same account.** A workspace lock prevents two gateways on one workspace, but it cannot stop a second workspace from using the same bot token or Nostr account. Keep one live account per delivery route.
 - **Publishing internal notes.** Private planning notes, verification evidence and review reports are not product documentation. Keep them out of the published pages and do not link to them from user-facing content.
 

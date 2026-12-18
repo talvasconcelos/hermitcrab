@@ -47,7 +47,7 @@ systemctl --user stop hermitcrab.service
 hc backup create /absolute/path/outside/workspace/hermitcrab-<date>
 ```
 
-The command creates the destination directory and any missing parent directories with mode `0700`, so a path such as `~/backups/hermitcrab-<date>` does not need to exist first. The destination must be outside the workspace; an existing directory must be empty. The result is a directory clone of the entire workspace, plus a `backup.json` manifest with the workspace ID and a SHA-256 tree digest. The command verifies the copy before it reports success:
+The command creates the destination directory and any missing parent directories with mode `0700`, so a path such as `~/backups/hermitcrab-<date>` does not need to exist first. The destination must be outside the workspace and must be a new or empty directory; an existing file or non-empty directory is refused. The result is a directory clone of the entire workspace, plus a `backup.json` manifest with the workspace ID and a SHA-256 tree digest. The command verifies the copy before it reports success:
 
 ```text
 Backup created at /absolute/path/outside/workspace/hermitcrab-<date>. Run only one copy against the same channels.
@@ -283,7 +283,7 @@ Run this on a schedule, and after any change to hosting, storage or versions:
 3. Record the manifest workspace ID and digest.
 4. Restore it into a new empty directory.
 5. Confirm `verified: true` and that the digest matches the manifest.
-6. Run `hc --workspace <restored directory> doctor` and read the `FAIL` lines, not the exit code.
+6. Run `hc --workspace <restored directory> doctor` and read the `FAIL` lines; it exits `1` when any check fails, so resolve a failure before starting the gateway.
 7. Spot check `list facts`, `recall`, `reminder list`, `reminder receipts`, `session list` and `audit list --limit 20`.
 8. Confirm the assistant Nostr key file and `gateway.env` are backed up separately, or deliberately documented as not needed.
 9. Remove the drill copy only after recording the result, and never start a second gateway against live channels during the drill.

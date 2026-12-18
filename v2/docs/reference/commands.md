@@ -12,7 +12,7 @@ hc [--workspace PATH] [--identity ID] COMMAND [args]
 
 - `--workspace PATH` selects a workspace other than `~/.hermitcrab`. It must come before the command. An explicit directory must already exist, including for `setup` and `init`; only the default `~/.hermitcrab` is created for you. Create an explicit workspace yourself first with mode `0700`; the path must resolve to a real directory, not a symlink.
 - `--identity ID` selects an identity other than `owner`. It must come before the command and the identity must exist and be active.
-- `--json` switches scriptable output to JSON. It is recognised anywhere in the argument list, before or after the command, and is described per command below. A few commands print JSON by default and accept the flag only to compact it or leave it unchanged: `init`, `gateway status`, `gateway start`, `gateway stop`, `backup restore` and `approve`.
+- `--json` switches scriptable output to JSON. It is recognised anywhere in the argument list, before or after the command, and is described per command below. A few commands print JSON by default and accept the flag only to compact it or leave it unchanged: `init`, `gateway status`, `gateway start`, `gateway stop`, `backup restore` and `approve`. Use `--` before literal free text that starts with `--json`, for example `hc save facts "My note" -- --json`; without the marker `--json` is parsed as the output flag and a missing operand is refused.
 - `--help` or `-h` after a command prints that command's synopsis. `hc help` prints the grouped command list, and `hc help model add` is equivalent to `hc model add --help`. `hc login` is accepted as an alias for `hc provider login`.
 
 ```text
@@ -25,7 +25,7 @@ Usage: hc [--workspace PATH] [--identity ID] model add NAME PROVIDER MODEL [--de
 
 - Normal output goes to standard output. Refusals and errors go to standard error, one sentence, and produce exit code `1`.
 - A successful command exits `0`. `hc turn` and `hc session turn` exit `1` when the returned status is `unanswered` or `unresolved`, even though the command itself ran.
-- `hc doctor` exits `0` even when it reports a failing check. Treat its `FAIL` lines as the result, not the exit code.
+- `hc doctor` exits `1` when any check has status `fail` and `0` when checks are only `ok` or `warn`. Its `FAIL` lines name the reason; `--json` prints the same result as `{"ok":boolean,"checks":[...]}`.
 - Unknown commands, missing arguments, malformed flags, invalid IDs and unknown identity or workspace paths are refused before any change. The same validation protects the workspace file: an update that would make it invalid is not written.
 - Commands that accept an ID require a record UUID, not a filename. Record IDs are printed by `hc list`, `hc recall`, `hc save` and the assistant.
 
@@ -47,13 +47,13 @@ The gateway owns the workspace while it runs. Read-only commands work normally; 
 
 > **Destructive or irreversible:** `purge` permanently removes a record, `archive import` merges another bundle into this identity, `backup restore` writes a whole workspace, and a shell `effect` with operation `replace` or `delete` overwrites or removes a file. Each needs a single-use owner approval for the exact effect, and none can be undone by the assistant. `forget` is reversible: suppression can be restored. `store ... remove` moves the file to the private trash under `system/hermitcrab/trash/<identity>/`, but there is no restore command, so treat it as permanent unless you recover the file by hand. Neither erases copies in transcripts or backups.
 
-> **Owner only:** commands marked *owner* require the workspace owner identity. They refuse with `this operation requires the owner identity` when run under another identity. This includes channel setup, the gateway, backups, approvals, purges, archive import, audit reading, configuration changes, model changes, onboarding control and identity administration. Read-only commands in those areas, such as `users list` and `onboarding status`, are also owner-only.
+> **Owner only:** commands marked *owner* require the workspace owner identity. They refuse with `owner administration required` or `this operation requires the owner identity` when run under another identity. This includes channel setup, the gateway, backups, approvals, purges, archive import, audit reading, configuration changes, model changes, onboarding control and identity administration. Read-only commands in those areas, such as `users list` and `onboarding status`, are also owner-only.
 
 ## Talk
 
 | Command | What it does | Gateway |
 | --- | --- | --- |
-| `setup [--nostr] [--telegram]` | First-run wizard: model choice, hosted-data consent, reminder time zone and optional channel binding. Stops with a clear message on a non-interactive terminal. | Stop it first |
+| `setup [--nostr] [--telegram]` | First-run wizard: model choice, hosted-data consent, reminder time zone and optional channel binding. Reads standard input; accepts piped answers for scripted setup and cancels cleanly when input ends or `0` is chosen. | Stop it first |
 | `settings` | Change the chat model, add a connection, sign in to a provider, or choose the Sleep model. Works while the gateway runs. | Runs alongside |
 | `init [--empty]` | Create a workspace and the owner identity in an empty directory. `--empty` skips the starter memory folders and profile text; Sleep starts off in both forms. | Stop it first |
 | `chat [SESSION_REF] [--model NAME]` | Start or resume terminal chat through the local gateway, starting the gateway if needed. With piped input it sends one turn and prints only the reply on stdout; reminders and slow-turn progress stay on stderr. | Starts it |
@@ -73,7 +73,7 @@ The gateway owns the workspace while it runs. Read-only commands work normally; 
 Notes:
 
 - `setup` and `init` create `workspace.json` and the owner identity. A non-empty directory is refused; use `--workspace PATH` to point at an empty directory and keep existing data untouched.
-- The setup wizard reads the controlling terminal, so a piped install must run it with a real terminal attached. `settings` uses the same components and has no arguments.
+- The installer attaches the wizard to the controlling terminal when one is available; `hc setup` itself reads standard input, so it also accepts piped answers for scripted runs. `settings` uses the same components and has no arguments.
 - `chat` with no model configured walks into setup instead of refusing, and continues into the first chat when run in a terminal.
 - In terminal chat, Esc cancels a running turn, Ctrl+C stops and exits, Enter sends, and Alt+Enter, Ctrl+J or a trailing backslash inserts a newline. `/exit` restores the previous screen; the gateway keeps running for delivery and reconnects.
 - A turn ref has the form `origin:identity:conversation`, where `origin` is the workspace UUID.
@@ -100,7 +100,7 @@ Notes:
 | `store STORE list` / `show ID` | Read the `knowledge`, `people`, `lists`, `projects`, `reminders` or `scratchpads` store. Corrected store records keep pre-images that `hc undo ID [VERSION]` and `hc revisions ID` expose. | Read only |
 | `store STORE save TITLE BODY [--collection NAME]` | Create a record in that store. Knowledge collections: `articles`, `books`, `docs`, `notes` (default `notes`). | Stop it first |
 | `store STORE remove ID` | Move a record to the local trash for this identity. | Stop it first |
-| `ingest URL` | Fetch a readable public URL and keep its title, text and source in `knowledge/articles`. Repeating the same URL is unchanged; changed content updates the record. | Stop it first |
+| `ingest URL` | Fetch a readable public URL and keep its title, text and source in `knowledge/articles`. Stores at most 32,768 characters of extracted text (the record body limit). Repeating the same URL is unchanged; changed content updates the record. | Stop it first |
 | `journal list` / `show [YYYY-MM-DD]` | List journal days or print one day's journal. Defaults to today in the identity's time zone. | Read only |
 | `journal append TEXT` | Append one entry to today's journal in the identity's time zone. Entries are append-only. | Stop it first |
 | `backup create PATH [--encrypt]` | Copy the whole workspace to a private operational clone, or a passphrase-protected archive with `--encrypt`. The destination must be outside the workspace and empty. | Stop it first |
@@ -119,8 +119,6 @@ Notes:
 | Command | What it does | Gateway |
 | --- | --- | --- |
 | `--version` / `version` | Print the installed build stamp; `--json` returns `{version, build}` without reading workspace state. | Read only |
-| Command | What it does | Gateway |
-| --- | --- | --- |
 | `status [ID VALUE]` | With no arguments, print the runtime diagnostic report (workspace, model, Sleep destination, last Sleep diagnosis and next eligibility, sessions, reminders, gateway, receipts). With two arguments, update one record's lifecycle status, like `status ID VALUE` above. | Read only / stop for the mutation |
 | `doctor` | Run actionable checks for workspace validity, owner, model, provider auth, hosted consent, identity state, gateway configuration, local socket, queued sends, session database, audit trail and vault tidiness. It never sends a model request and prints no secrets. | Read only |
 | `model list` | List named models with provider, model ID, default, selection and supported-release flags. | Read only |
