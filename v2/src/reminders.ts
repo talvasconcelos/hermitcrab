@@ -23,7 +23,7 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import { stringify } from 'yaml';
 import { Audit, debugEnabled } from './audit.js';
 import { MemoryStore } from './memory/store.js';
-import { allocate, metaOf, scan, sources } from './records.js';
+import { metaOf, publishAllocated, scan, sources } from './records.js';
 import {
   boundedBytes,
   digest,
@@ -185,13 +185,24 @@ function calendarFields(local_time: unknown, days: unknown) {
   return { local_time, days: ordered };
 }
 const weekday = (day: number) => calendarWeekdays[new Date(day).getUTCDay()];
-function calendarTime(
+function calendarInstants(
   day: number,
   localTime: string,
   local: ReturnType<typeof localClock>,
 ) {
   const [hours, minutes] = localTime.split(':').map(Number);
-  return wallTime(day + (hours * 60 + minutes) * 60_000, local, true);
+  const nominal = day + (hours * 60 + minutes) * 60_000;
+  const offsets = new Set(
+    [
+      -172_800_000, -129_600_000, -86_400_000, -43_200_000, 0, 43_200_000,
+      86_400_000, 129_600_000, 172_800_000,
+    ].map((delta) => local(nominal + delta) - (nominal + delta)),
+  );
+  const instants = [...offsets]
+    .map((offset) => nominal - offset)
+    .sort((a, b) => a - b);
+  const candidates = instants.filter((at) => local(at) === nominal);
+  return candidates.length ? candidates : [wallTime(nominal, local, true)];
 }
 function scheduleOf(input: ScheduleInput, tz: string, now: number): Schedule {
   const calendar = input.local_time !== undefined || input.days !== undefined;
@@ -235,11 +246,13 @@ function scheduleOf(input: ScheduleInput, tz: string, now: number): Schedule {
     );
     const local = localClock(tz);
     let day = Math.floor(local(now) / dayMs) * dayMs;
-    while (
-      !fields.days.includes(weekday(day)) ||
-      calendarTime(day, fields.local_time, local) < now
-    )
+    for (;;) {
+      if (fields.days.includes(weekday(day))) {
+        const slots = calendarInstants(day, fields.local_time, local);
+        if (slots.some((at) => at >= now)) break;
+      }
       day += dayMs;
+    }
     return { kind: 'calendar', ...fields, first_day: iso(day).slice(0, 10) };
   }
   return refuse('invalid reminder schedule');
@@ -280,10 +293,17 @@ function scheduledAction(value: unknown, route: unknown, schedule: Schedule) {
     refuse('schedule agent actions at least five minutes apart');
   return modelSpec(value);
 }
-function due(schedule: Schedule, occurrence: number, tz: string) {
-  if (schedule.kind === 'at') return schedule.at;
+// Every instant a calendar occurrence can legally take: one per UTC offset
+// for an ambiguous fall-back local time, one normally, and the post-jump
+// instant for a gap.
+function dueCandidates(
+  schedule: Schedule,
+  occurrence: number,
+  tz: string,
+): number[] {
+  if (schedule.kind === 'at') return [time(schedule.at)];
   if (schedule.kind === 'every')
-    return iso(time(schedule.first) + occurrence * schedule.seconds * 1000);
+    return [time(schedule.first) + occurrence * schedule.seconds * 1000];
   const first = time(`${schedule.first_day}T00:00:00Z`);
   const offsets = calendarWeekdays
     .map((_, offset) => offset)
@@ -293,9 +313,24 @@ function due(schedule: Schedule, occurrence: number, tz: string) {
   const days =
     Math.floor(occurrence / offsets.length) * 7 +
     offsets[occurrence % offsets.length];
-  return iso(
-    calendarTime(first + days * dayMs, schedule.local_time, localClock(tz)),
+  return calendarInstants(
+    first + days * dayMs,
+    schedule.local_time,
+    localClock(tz),
   );
+}
+function due(
+  schedule: Schedule,
+  occurrence: number,
+  tz: string,
+  notBefore = 0,
+) {
+  if (schedule.kind === 'at') return schedule.at;
+  // An ambiguous fall-back local time has one instant per offset; pick the
+  // first still ahead of notBefore so creation on the second pass resolves
+  // to the occurrence that has not happened yet.
+  const instants = dueCandidates(schedule, occurrence, tz);
+  return iso(instants.find((at) => at >= notBefore) ?? instants[0]);
 }
 function skippedOccurrences(value: Fields, now: number) {
   const { schedule, occurrence, tz } = value;
@@ -358,11 +393,20 @@ function readFields(meta: Record<string, unknown>): Fields | undefined {
       first_day: iso(first).slice(0, 10),
     };
   } else refuse('invalid reminder schedule');
-  const expected =
-    status === 'cancelled' || status === 'completed'
-      ? null
-      : due(schedule, occurrence, tz);
-  if (next_due_at !== expected) refuse('invalid reminder next_due_at');
+  let expected: string | null;
+  if (status === 'cancelled' || status === 'completed') {
+    if (next_due_at !== null) refuse('invalid reminder next_due_at');
+    expected = null;
+  } else {
+    if (
+      typeof next_due_at !== 'string' ||
+      !dueCandidates(schedule, occurrence, tz).map(iso).includes(next_due_at)
+    )
+      // A saved next_due_at may be any legal instant of its occurrence; an
+      // ambiguous fall-back creation stores the second-pass instant.
+      refuse('invalid reminder next_due_at');
+    expected = next_due_at;
+  }
   const action = scheduledAction(
     meta.scheduled_action,
     meta.delivery_route,
@@ -493,6 +537,10 @@ export class Reminders {
       (typeof input.personId !== 'string' || !uuid.test(input.personId))
     )
       refuse('invalid follow-up contact');
+    if (input.delegated && (!input.actionModel || !input.destination))
+      refuse(
+        'background delegation requires a scheduled action and destination',
+      );
     if (input.taskToClose !== undefined) {
       const task = new MemoryStore(this.ws).show(input.taskToClose);
       if (
@@ -517,6 +565,9 @@ export class Reminders {
     ) {
       // Older records have only provenance. Recognize an exact legacy request
       // without making a shared entry ref the key for newly created reminders.
+      // Resolve the proposed schedule once per scan: a fresh clock reading
+      // per candidate could compare candidates against different instants.
+      let proposed: Schedule | undefined;
       matching.push(
         ...items.filter(({ record, meta, fields }) => {
           const refs = sources(record.raw);
@@ -532,7 +583,7 @@ export class Reminders {
           if (refs.includes(input.operation!)) return true;
           if (input.source === undefined || !refs.includes(input.source))
             return false;
-          const proposed = scheduleOf(input, tz, this.clock());
+          proposed ??= scheduleOf(input, tz, this.clock());
           const previous = fields.schedule;
           return previous.kind === 'at'
             ? proposed.kind === 'at' && proposed.at === previous.at
@@ -587,7 +638,7 @@ export class Reminders {
       ).length >= 16
     )
       refuse('finish or cancel a scheduled action before adding another');
-    const next_due_at = due(schedule, 0, tz);
+    const next_due_at = due(schedule, 0, tz, now);
     if (time(next_due_at) < now) refuse('reminder time is in the past');
     if (input.ordinaryMessage && input.event_at === undefined) {
       // A schedule can move independently of the message. Compare numeric
@@ -651,7 +702,8 @@ export class Reminders {
         destination: input.destination,
         schedule,
         tz,
-        next_due_at: prepared.existing.next_due_at ?? due(schedule, 0, tz),
+        next_due_at:
+          prepared.existing.next_due_at ?? due(schedule, 0, tz, this.clock()),
         taskToClose: input.taskToClose,
         taskToComplete: input.taskToComplete,
       };
@@ -673,8 +725,9 @@ export class Reminders {
     if (prepared.existing) return prepared.existing;
     const { title, body, fields, taskOnDelivery, taskToClose } = prepared;
     const id = randomUUID();
-    publish(
-      allocate(folder(this.root(), true), title),
+    publishAllocated(
+      folder(this.root(), true),
+      title,
       render(
         {
           id,
@@ -689,7 +742,6 @@ export class Reminders {
         },
         body,
       ),
-      true,
     );
     return {
       ...fields,
@@ -765,8 +817,8 @@ export class Reminders {
     return { id, ...value };
   }
   // Move the next occurrence without guessing about a delivery in flight. A queued
-  // or uncertain occurrence must be inspected first; a settled one is refused
-  // because the record has already advanced past it.
+  // or uncertain occurrence must be inspected first; a settled one (delivered or
+  // failed) has a confirmed outcome, so the reminder moves to the new time.
   reschedule(id: string, input: ScheduleInput) {
     if (!uuid.test(id)) refuse('invalid reminder ID');
     const item = this.items().find(({ record }) => record.id === id);
@@ -793,7 +845,7 @@ export class Reminders {
     if (item.meta.task_on_delivery !== undefined && schedule.kind !== 'at')
       refuse('a task-linked reminder must remain a one-off reminder');
     scheduledAction(value.scheduled_action, item.meta.delivery_route, schedule);
-    const next_due_at = due(schedule, 0, tz);
+    const next_due_at = due(schedule, 0, tz, now);
     if (time(next_due_at) < now) refuse('reminder time is in the past');
     const fields: Fields = {
       ...value,
@@ -861,7 +913,10 @@ class Receipts {
         .trimEnd()
         .split('\n')
         .map((line) => JSON.parse(line));
-    } catch {
+    } catch (error) {
+      // Keep the specific truncated-file refusal distinguishable from corrupt
+      // JSON; only parse failures map to the generic invalid-receipt refusal.
+      if (error instanceof Refusal) throw error;
       refuse('invalid receipt; owner review required');
     }
     const [first, terminal] = rows;
@@ -1221,6 +1276,7 @@ export async function tickReminders(
       },
       ctx,
     ));
+    let settledPast = false;
     if (items.length) {
       const conv = await active.root(ctx);
       for (const { record, fields, meta } of items) {
@@ -1232,7 +1288,7 @@ export async function tickReminders(
           index: fields!.occurrence,
         };
         const key = `${input.workspace}:${occurrenceKey(input)}`;
-        const id = await conv.commit(
+        let id: number | undefined = await conv.commit(
           async (tx) => (await tx.doc(jobs, key, null)).id,
           ctx,
         );
@@ -1244,14 +1300,13 @@ export async function tickReminders(
           state.outcome.result === 'deferred_to_gateway' &&
           meta.delivery_route !== undefined &&
           !!deliver;
-        if (
-          state?.status === 'terminal' &&
-          !deferred &&
-          time(input.due) <= clock()
-        )
-          refuse(
-            'reminder occurrence already settled without advancing; inspect receipts',
-          );
+        if (state?.status === 'terminal' && !deferred) {
+          if (time(input.due) <= clock()) {
+            settledPast = true;
+            continue;
+          }
+          id = undefined;
+        }
         if (!id || deferred) {
           await conv.commit(async (tx) => {
             (await tx.doc(jobs, key, null)).id = await tx.createTask(
@@ -1272,6 +1327,10 @@ export async function tickReminders(
         notify = resolve;
       });
     if (fault) refuse('reminder task failed; inspect receipts before retrying');
+    if (settledPast)
+      refuse(
+        'reminder occurrence already settled without advancing; inspect receipts',
+      );
     const dates = reminders
       .items()
       .flatMap(({ fields, meta }) =>

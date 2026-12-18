@@ -9,7 +9,7 @@ import {
 import { join } from 'node:path';
 import { parseDocument } from 'yaml';
 import {
-  allocate,
+  publishAllocated,
   collectionOf,
   compose,
   defaultCollection,
@@ -572,7 +572,12 @@ export class RecordStore {
       input.body.includes('\0')
     )
       refuse('invalid record body');
-    if (!input.source.trim() || input.source.length > 500)
+    if (
+      typeof input.source !== 'string' ||
+      !input.source.trim() ||
+      input.source.length > 500 ||
+      /[\u0000\r\n]/u.test(input.source)
+    )
       refuse('invalid record provenance');
     const facts = this.requireReadable();
     let collection: KnowledgeCollection | undefined;
@@ -616,7 +621,7 @@ export class RecordStore {
       this.name === 'people' && input.contact
         ? contactRecord(record(draft), input.body, input.contact)
         : draft;
-    publish(allocate(this.dir(true, collection), title), raw, true);
+    publishAllocated(this.dir(true, collection), title, raw);
     return {
       status: 'created',
       id: record(raw).id,
@@ -714,16 +719,16 @@ export class RecordStore {
       this.name === 'people' && contact
         ? contactRecord(item, nextBody, contact)
         : Buffer.from(item.header + nextBody);
-    if (raw.equals(item.raw)) return { status: 'unchanged', id, revision };
     if (source !== undefined) raw = withSourceOnce(raw, source);
-    this.snapshot(item);
+    if (raw.equals(item.raw)) return { status: 'unchanged', id, revision };
+    const version = this.snapshot(item);
     publish(item.path, raw);
     return {
       status: 'updated',
       id,
       store: this.name,
       revision: sha(raw),
-      version: this.orders(id).at(-1),
+      version,
     };
   }
   // Inspect the current record together with its ordered pre-images. The
@@ -774,14 +779,14 @@ export class RecordStore {
       join(this.ws.state, 'store-versions', this.name, id, name),
     );
     if (!previous || record(previous).id !== id) refuse('snapshot not found');
-    this.snapshot(item);
+    const snapshotVersion = this.snapshot(item);
     publish(item.path, previous);
     return {
       status: 'updated',
       id,
       store: this.name,
       revision: sha(previous),
-      version: selected,
+      version: snapshotVersion,
     };
   }
   remove(id: string) {
@@ -799,14 +804,30 @@ export class RecordStore {
   }
   purge(id: string) {
     allow(this.ws, 'admin');
+    if (!uuid.test(id)) refuse('invalid record ID');
     const facts = this.requireReadable();
-    const item = this.item(id, facts);
+    const item = facts.get(id);
+    const trash = join(this.ws.system, 'trash', this.ws.identity);
+    const trashPrefix = `${this.name}-${id}-`;
+    const trashed = stat(trash)
+      ? readdirSync(folder(trash)).filter((name) =>
+          name.startsWith(trashPrefix),
+        )
+      : [];
+    if (!item && !trashed.length) refuse('record not found');
+    if (item) unlinkSync(item.path);
     const root = join(this.ws.state, 'store-versions', this.name);
     if (stat(root)) {
       const dir = join(folder(root), id);
       if (stat(dir)) rmSync(folder(dir), { recursive: true });
     }
-    unlinkSync(item.path);
+    for (const name of trashed) {
+      try {
+        unlinkSync(join(trash, name));
+      } catch {
+        // Best-effort cleanup of an earlier trash copy.
+      }
+    }
     return { status: 'purged', id, store: this.name };
   }
 }
@@ -828,6 +849,22 @@ export class Journal {
     this.ws.authorize();
     const path = join(this.ws.identityRoot, 'journal');
     return create ? folder(path, true) : path;
+  }
+  private keyLedger(day: string) {
+    return join(this.ws.state, 'journal-keys', `${day}.keys`);
+  }
+  private recorded(day: string, idempotencyKey: string) {
+    const raw = bytes(this.keyLedger(day));
+    return raw
+      ? raw.toString().split(/\r?\n/u).includes(idempotencyKey)
+      : false;
+  }
+  private recordKey(day: string, idempotencyKey: string) {
+    const dir = folder(join(this.ws.state, 'journal-keys'), true);
+    appendFileSync(join(dir, `${day}.keys`), `${idempotencyKey}\n`, {
+      mode: 0o600,
+      flag: 'a',
+    });
   }
   dates() {
     const root = this.root();
@@ -873,10 +910,7 @@ export class Journal {
     const zone = this.zone();
     const { day, path } = this.ensure(at, selected);
     const existing = bytes(path)?.toString() ?? '';
-    if (
-      idempotencyKey &&
-      existing.includes(`<!-- journal:${idempotencyKey} -->`)
-    )
+    if (idempotencyKey && this.recorded(day, idempotencyKey))
       return { status: 'unchanged', date: day, revision: sha(existing) };
     const related = links.length
       ? `\nRelated memory: ${links.join(', ')}\n`
@@ -886,6 +920,7 @@ export class Journal {
       `\n## ${localTime(at, zone)} ${zone}\n${idempotencyKey ? `<!-- journal:${idempotencyKey} -->\n` : ''}\n${body}\n${related}`,
       { mode: 0o600, flag: 'a' },
     );
+    if (idempotencyKey) this.recordKey(day, idempotencyKey);
     return { status: 'appended', date: day, revision: sha(bytes(path)!) };
   }
 }

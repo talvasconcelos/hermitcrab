@@ -50,6 +50,7 @@ function timeFormatter(zone: string) {
   });
   return (timestamp: number) => {
     const date = new Date(timestamp);
+    if (!Number.isFinite(date.getTime())) return 'unknown time';
     return `${date.toISOString()} (${zone}, local ${format.format(date)})`;
   };
 }
@@ -81,6 +82,21 @@ export function instructions(
   const { clockInSystem, file, quoted } = mode;
   const readOnly = file || quoted;
   const policy = ws.authorize();
+  const warnings: string[] = [];
+  const optional = <T>(label: string, load: () => T) => {
+    try {
+      return load();
+    } catch (error) {
+      if (
+        !(error instanceof Refusal) &&
+        !(error instanceof Error && 'code' in error)
+      )
+        throw error;
+      warnings.push(
+        `Could not load ${label}. Chat is using the remaining guidance.`,
+      );
+    }
+  };
   const header = [
     clockInSystem
       ? `Time: ${timeFormatter(policy.timezone ?? 'UTC')(clock())}`
@@ -146,7 +162,10 @@ export function instructions(
         own,
     );
   if (ws.identity === ws.owner()) {
-    const account = gatewayConfig(ws, true).nostr?.pubkey;
+    const account = optional(
+      'gateway config',
+      () => gatewayConfig(ws, true).nostr?.pubkey,
+    );
     if (account)
       fixed.push(
         `Your configured Nostr DM address (gateway account): ${npubEncode(account)}. The gateway routes authorized DMs at this address to this workspace's owner. This configuration does not establish that the gateway is online or that a message was delivered.`,
@@ -200,7 +219,7 @@ export function instructions(
         : clipLines(
             context,
             Math.max(0, cap - Buffer.byteLength(marker)),
-            false,
+            true,
           ) + marker;
     if (safe) turn.push('Persistent context:\n' + safe);
   }
@@ -214,21 +233,6 @@ export function instructions(
       /* Invalid UTF-8. */
     }
     return refuse('invalid guidance or skill text');
-  };
-  const warnings: string[] = [];
-  const optional = <T>(label: string, load: () => T) => {
-    try {
-      return load();
-    } catch (error) {
-      if (
-        !(error instanceof Refusal) &&
-        !(error instanceof Error && 'code' in error)
-      )
-        throw error;
-      warnings.push(
-        `Could not load ${label}. Chat is using the remaining guidance.`,
-      );
-    }
   };
   const guidance = optional('GUIDANCE.md', () =>
     read(join(ws.identityRoot, 'GUIDANCE.md'), 8_192)?.trimEnd(),

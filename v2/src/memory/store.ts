@@ -104,12 +104,12 @@ const memorySummary = (fact: Fact) => ({
   status: statusOf(fact, fact.category),
   ...scheduleOf(fact),
 });
-const excerptWords = new Intl.Segmenter('und', { granularity: 'word' });
-const suppressionWords = new Intl.Segmenter('und', { granularity: 'word' });
+// One shared stateless segmenter for excerpts and suppression words.
+const wordSegments = new Intl.Segmenter('und', { granularity: 'word' });
 const suppressionWord = /^[\p{L}\p{M}\p{N}]+$/u;
 const suppressionWordSet = (text: string) => {
   const words = new Set<string>();
-  for (const part of suppressionWords.segment(text))
+  for (const part of wordSegments.segment(text))
     if (part.isWordLike) words.add(part.segment);
   return words;
 };
@@ -117,7 +117,7 @@ function matchedExcerpt(body: string, terms: string[], wholeWords: boolean) {
   const clean = body.replace(/\s+/gu, ' ').trim();
   if (clean.length <= 160) return clean;
   // Match normalized words while retaining offsets into the original display.
-  const parts = [...excerptWords.segment(clean)];
+  const parts = [...wordSegments.segment(clean)];
   let best = terms.length;
   let target: { index: number; end: number } | undefined;
   for (const part of parts) {
@@ -281,21 +281,23 @@ export class MemoryStore {
     const path = join(this.memory(create), category);
     return create ? folder(path, true) : path;
   }
-  private versions(id: string, create = false) {
+  private historyDir(
+    id: string,
+    kind: 'saved' | 'versions',
+    create = false,
+  ): string | undefined {
     const memory = join(this.ws.state, 'memory');
     if (!create && !stat(memory)) return undefined;
-    const root = join(folder(memory, create), 'versions');
+    const root = join(folder(memory, create), kind);
     if (!create && !stat(root)) return undefined;
     const path = join(folder(root, create), id);
     return !create && !stat(path) ? undefined : folder(path, create);
   }
+  private versions(id: string, create = false) {
+    return this.historyDir(id, 'versions', create);
+  }
   private savedHistory(id: string, create = false) {
-    const memory = join(this.ws.state, 'memory');
-    if (!create && !stat(memory)) return undefined;
-    const root = join(folder(memory, create), 'saved');
-    if (!create && !stat(root)) return undefined;
-    const path = join(folder(root, create), id);
-    return !create && !stat(path) ? undefined : folder(path, create);
+    return this.historyDir(id, 'saved', create);
   }
   private rememberSaved(raw: Buffer, id: string) {
     const item = record(raw);
@@ -752,6 +754,8 @@ export class MemoryStore {
   }
 
   list(category?: Category) {
+    if (category && !categories.includes(category))
+      refuse('invalid memory category');
     return this.visible(category).map(memorySummary);
   }
 
@@ -966,8 +970,14 @@ export class MemoryStore {
         if (!stat(dir)?.isDirectory()) continue;
         for (const name of readdirSync(folder(dir))) {
           if (!name.endsWith('.md')) continue;
-          const raw = bytes(join(dir, name));
-          if (raw) add(raw, id);
+          try {
+            const path = join(dir, name);
+            if (!stat(path)?.isFile()) continue;
+            const raw = bytes(path);
+            if (raw) add(raw, id);
+          } catch (error) {
+            if (!(error instanceof Refusal)) throw error;
+          }
         }
       }
     }
@@ -1082,21 +1092,22 @@ export class MemoryStore {
     considered: number;
     informativeTerms: string[];
   } {
-    const facts = this.visible(
+    // One visible() pass: every extra call re-reads forgotten.md and
+    // re-scans each category directory.
+    const all = this.visible();
+    const facts =
       input.category && categories.includes(input.category)
-        ? input.category
-        : undefined,
-    );
+        ? all.filter((fact) => fact.category === input.category)
+        : all;
     const snapshot = input.id
-      ? this.visible().find((fact) => fact.id === input.id)
+      ? all.find((fact) => fact.id === input.id)
       : undefined;
     if (input.id && !snapshot) refuse('fact not found', 'fact_not_found');
     const title = input.title ?? snapshot?.title;
     const body = input.body ?? snapshot?.body;
     if (title === undefined || body === undefined)
       refuse('related candidates require a title or body');
-    const byLink = new Map(facts.map((fact) => [this.link(fact), fact.id]));
-    for (const fact of this.visible()) byLink.set(this.link(fact), fact.id);
+    const byLink = new Map(all.map((fact) => [this.link(fact), fact.id]));
     const linked = (fact: Fact) => {
       const meta = metaOf(fact.frontmatter);
       const values = Array.isArray(meta.related) ? meta.related : [];
@@ -1836,11 +1847,8 @@ export class MemoryStore {
         const restored = this.sanitizeBefore(original, row.id);
         const archived = Buffer.from(row.archiveRaw, 'base64');
         const saved = bytes(archivePath);
-        if (saved) {
-          if (!saved.equals(archived) && !saved.equals(original))
-            refuse('unresolved merge undo: archived original changed');
-          unlinkSync(archivePath);
-        }
+        if (saved && !saved.equals(archived) && !saved.equals(original))
+          refuse('unresolved merge undo: archived original changed');
         const current = bytes(activePath);
         if (current) {
           if (!current.equals(restored))
@@ -1849,6 +1857,7 @@ export class MemoryStore {
           publish(activePath, restored, true);
           await this.boundary?.('merge-undo');
         }
+        if (saved) unlinkSync(archivePath);
       }
     };
     let current = bytes(survivorPath);
@@ -1955,6 +1964,35 @@ export class MemoryStore {
         ))
     )
       refuse('invalid consolidation claim evidence', 'unsupported_proposal');
+    if (input.relations !== undefined) {
+      if (
+        !Array.isArray(input.relations) ||
+        input.relations.length > 200 ||
+        input.relations.some(
+          (row) =>
+            !object(row) ||
+            !object(row.left) ||
+            !object(row.right) ||
+            typeof row.relation !== 'string' ||
+            [row.left, row.right].some(
+              (ref) =>
+                typeof ref.id !== 'string' ||
+                !/^[a-f0-9]{8,64}$/u.test(ref.id) ||
+                typeof ref.record !== 'string' ||
+                !uuid.test(ref.record) ||
+                typeof ref.revision !== 'string' ||
+                !digest.test(ref.revision) ||
+                typeof ref.text !== 'string' ||
+                !ref.text.trim() ||
+                ref.text.length > 32_768,
+            ),
+        )
+      )
+        refuse(
+          'invalid consolidation relation evidence',
+          'unsupported_proposal',
+        );
+    }
     const relationRef = (ref: {
       id: string;
       record: string;
@@ -2105,35 +2143,6 @@ export class MemoryStore {
         (fact) => unitsByRecord.get(fact.id) ?? [],
       );
     }
-    if (input.relations !== undefined) {
-      if (
-        !Array.isArray(input.relations) ||
-        input.relations.length > 200 ||
-        input.relations.some(
-          (row) =>
-            !object(row) ||
-            !object(row.left) ||
-            !object(row.right) ||
-            typeof row.relation !== 'string' ||
-            [row.left, row.right].some(
-              (ref) =>
-                typeof ref.id !== 'string' ||
-                !/^[a-f0-9]{8,64}$/u.test(ref.id) ||
-                typeof ref.record !== 'string' ||
-                !uuid.test(ref.record) ||
-                typeof ref.revision !== 'string' ||
-                !digest.test(ref.revision) ||
-                typeof ref.text !== 'string' ||
-                !ref.text.trim() ||
-                ref.text.length > 32_768,
-            ),
-        )
-      )
-        refuse(
-          'invalid consolidation relation evidence',
-          'unsupported_proposal',
-        );
-    }
     const combinedUnits = dedupeClaimsDetailed(selectedUnits);
     const combined = combinedUnits.combined;
     const selectedById = new Map(
@@ -2210,6 +2219,9 @@ export class MemoryStore {
         );
       relationLabels.set(pair, relation);
     }
+    // The archive tree cannot change inside this synchronous loop, so scan it
+    // at most once for every contradictory/ambiguous pair.
+    let archived: Map<string, Fact> | undefined;
     for (let i = 0; i < combined.length; i++) {
       for (let j = i + 1; j < combined.length; j++) {
         if (sameClaimText(combined[i].text, combined[j].text)) continue;
@@ -2231,7 +2243,7 @@ export class MemoryStore {
         if (relation !== 'contradiction' && relation !== 'ambiguous') continue;
         const candidateUnit = combined[i];
         const incoming = combined[j];
-        const archived = this.archivedScan();
+        archived ??= this.archivedScan();
         const candidate =
           facts.find((fact) => fact.id === candidateUnit.record) ??
           archived.get(candidateUnit.record) ??
@@ -3092,16 +3104,35 @@ export class MemoryStore {
       name: string;
       path: string;
     }[] = [];
-    for (const move of moves) {
-      renameSync(move.source, move.target);
-      records.push({
-        id: move.id,
-        category: move.category,
-        name: move.name,
-        path: relative(this.ws.root, move.target),
-      });
+    const moved: typeof moves = [];
+    try {
+      for (const move of moves) {
+        renameSync(move.source, move.target);
+        moved.push(move);
+        records.push({
+          id: move.id,
+          category: move.category,
+          name: move.name,
+          path: relative(this.ws.root, move.target),
+        });
+      }
+    } catch (error) {
+      for (const move of moved.reverse()) {
+        try {
+          renameSync(move.target, move.source);
+        } catch {
+          // Keep the original failure; reconciliation reports any leftover target.
+        }
+      }
+      throw error;
+    } finally {
+      this.invalidateIndex();
     }
-    this.invalidateIndex();
+    if (records.length)
+      new Audit(join(this.ws.system, 'audit')).record('memory.archived', {
+        identity: this.ws.identity,
+        archived: records.length,
+      });
     return { status: 'archived', archived: records.length, records };
   }
 
@@ -3113,9 +3144,31 @@ export class MemoryStore {
     const fact = this.fact(id);
     if (fact.category !== category) refuse('record is not in that category');
     this.invalidateIndex();
+    unlinkSync(fact.path);
     const dir = this.versions(id);
     if (dir) rmSync(dir, { recursive: true });
-    unlinkSync(fact.path);
+    const saved = this.savedHistory(id);
+    if (saved) rmSync(saved, { recursive: true });
+    const corrections = join(this.ws.state, 'corrections');
+    if (stat(corrections)) {
+      for (const name of readdirSync(folder(corrections))) {
+        if (!/^[a-f0-9]{64}\.json$/u.test(name)) continue;
+        const path = join(corrections, name);
+        let intent: unknown;
+        try {
+          intent = JSON.parse(bytes(path)?.toString() ?? '');
+        } catch {
+          continue;
+        }
+        if (!object(intent) || intent.id !== id) continue;
+        try {
+          unlinkSync(path);
+          if (stat(`${path}.status`)) unlinkSync(`${path}.status`);
+        } catch {
+          // Best-effort cleanup of already-mutated correction markers.
+        }
+      }
+    }
     return { id, category: fact.category, status: 'purged' };
   }
 }

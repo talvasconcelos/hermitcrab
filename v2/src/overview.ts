@@ -61,20 +61,28 @@ export function overview(
       },
     ];
   });
+  let reminderUnreadable: string | undefined;
   const reminders = (() => {
-    const rows = new Reminders(ws, clock).list();
-    const all = Array.isArray(rows) ? rows : [rows];
-    return all
-      .filter(
-        (row) =>
-          'status' in row && ['active', 'paused'].includes(String(row.status)),
-      )
-      .map((row) => ({
-        id: 'id' in row ? row.id : undefined,
-        title: 'title' in row ? row.title : undefined,
-        status: 'status' in row ? row.status : undefined,
-        next_due_at: 'next_due_at' in row ? row.next_due_at : undefined,
-      }));
+    try {
+      const rows = new Reminders(ws, clock).list();
+      const all = Array.isArray(rows) ? rows : [rows];
+      return all
+        .filter(
+          (row) =>
+            'status' in row &&
+            ['active', 'paused'].includes(String(row.status)),
+        )
+        .map((row) => ({
+          id: 'id' in row ? row.id : undefined,
+          title: 'title' in row ? row.title : undefined,
+          status: 'status' in row ? row.status : undefined,
+          next_due_at: 'next_due_at' in row ? row.next_due_at : undefined,
+        }));
+    } catch (error) {
+      if (!(error instanceof Refusal)) throw error;
+      reminderUnreadable = `reminders: ${error.message}`;
+      return [];
+    }
   })();
   const invalidSources = [
     ...listRows
@@ -90,6 +98,7 @@ export function overview(
       ...memory.invalid,
       ...listStore.invalid,
       ...projectStore.invalid,
+      ...(reminderUnreadable ? [reminderUnreadable] : []),
     ],
     scope: {
       tasks: ['open', 'in_progress'],
@@ -135,15 +144,15 @@ export const reviewLabel =
 const recallSource =
   /\(record ([a-f0-9-]{36})\) <!-- revision:([a-f0-9]{64}) -->$/u;
 
-export function currentRecallLine(read: () => MemoryRead, line: string) {
-  const source = recallSource.exec(line);
-  if (!source) return line;
+export function currentRecallLine(read: () => MemoryRead, entry: string) {
+  const source = recallSource.exec(entry);
+  if (!source) return entry;
   const [, id, revision] = source;
   try {
     if (read().get(id)?.revision === revision)
-      return line.slice(
+      return entry.slice(
         0,
-        line.length - ` <!-- revision:${revision} -->`.length,
+        entry.length - ` <!-- revision:${revision} -->`.length,
       );
   } catch (error) {
     if (!(error instanceof Refusal)) throw error;
@@ -156,11 +165,19 @@ export function currentMemoryOutput(
   tool: 'memory_recall' | 'memory_inspect' | 'whats_left',
   text: string,
 ) {
+  const currentRecord = (id: string) => {
+    try {
+      return read().get(id);
+    } catch (error) {
+      if (!(error instanceof Refusal)) throw error;
+      return undefined;
+    }
+  };
   const valid = (row: unknown) =>
     object(row) &&
     typeof row.id === 'string' &&
     typeof row.revision === 'string' &&
-    read().get(row.id)?.revision === row.revision;
+    currentRecord(row.id)?.revision === row.revision;
   const unavailable = JSON.stringify({
     status: 'unavailable',
     message: 'That earlier memory is no longer current.',
@@ -177,7 +194,7 @@ export function currentMemoryOutput(
       object(value) &&
       typeof value.id === 'string' &&
       typeof value.revision === 'string' &&
-      read().get(value.id)
+      currentRecord(value.id)
     )
       return JSON.stringify({
         status: 'superseded',
@@ -205,6 +222,9 @@ export function currentMemoryOutput(
     return unavailable;
   const tasks = value.tasks.filter(valid);
   const goals = value.goals.filter(valid);
+  // Only revision-carrying task/goal rows can be revalidated against the
+  // current snapshot. Lists, projects and reminders carry no revision here,
+  // so flagging them unconditionally would mark every fresh result outdated.
   return tasks.length === value.tasks.length &&
     goals.length === value.goals.length
     ? text
@@ -411,17 +431,19 @@ export function promptContext(
           )
           .join('\n'),
     );
-  if (view.reminders.length)
+  if (view.reminders.length) {
+    supplied = true;
     sections.push(
       'Scheduled reminders (not tasks):\n' +
         view.reminders
           .slice(0, 5)
           .map(
             (reminder) =>
-              `- ${line(reminder.title, 120)} (${reminder.status}${reminder.next_due_at ? `, next ${reminder.next_due_at}` : ''})`,
+              `- ${subjectLabel('reminder', 'none')}: ${line(reminder.title, 120)} (${reminder.status}${reminder.next_due_at ? `, next ${reminder.next_due_at}` : ''})`,
           )
           .join('\n'),
     );
+  }
 
   if (view.invalidSources?.length)
     sections.push(

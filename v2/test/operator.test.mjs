@@ -81,6 +81,18 @@ test('audit includes rotated history in order and denies non-owner access', (t) 
   });
 });
 
+test('audit listing names the corrupt file and line', (t) => {
+  const root = fixture(t);
+  const audit = join(root, 'system', 'hermitcrab', 'audit');
+  mkdirSync(audit, { recursive: true });
+  writeFileSync(
+    join(audit, 'audit.jsonl'),
+    JSON.stringify({ ts: '2026-01-01T00:00:00Z', event: 'tool.result' }) +
+      '\n{oops\n',
+  );
+  refused(root, ['audit', 'list'], /invalid audit trail at .*audit\.jsonl:2/);
+});
+
 test('channels npub is owner-scoped, copyable and needs no secret key or writer lease', (t) => {
   const root = fixture(t);
   const keyPath = join(root, 'missing-assistant.key');
@@ -296,21 +308,46 @@ test('named models validate, list, default, and preserve the file on refusal', (
   refused(root, ['model', 'remove', 'local'], /default model/);
 
   json(root, ['model', 'add', 'free', 'openrouter', 'openrouter/free']);
-  const hosted = json(root, ['config', 'set', 'hosted', 'openrouter/free']);
-  assert.equal(hosted.hosted, 'openrouter/free');
+  const hosted = json(root, [
+    'config',
+    'set',
+    'hosted',
+    'openrouter/openrouter/free',
+  ]);
+  assert.equal(hosted.hosted, 'openrouter/openrouter/free');
   assert.deepEqual(config(root).identities.alpha.hosted, {
     enabled: true,
-    models: ['openrouter/free'],
+    models: ['openrouter/free', 'openrouter/openrouter/free'],
   });
-  json(root, ['users', 'hosted', 'beta', 'openrouter/free']);
+  json(root, ['users', 'hosted', 'beta', 'openrouter/openrouter/free']);
   assert.equal(config(root).identities.beta.hosted.enabled, true);
   json(root, ['users', 'hosted', 'beta', 'off']);
   assert.deepEqual(config(root).identities.beta.hosted, {
     enabled: false,
     models: [],
   });
+  // Consent entries must be the canonical provider/modelId route that
+  // hostedAllowed matches; a short form would report enabled while every
+  // request stayed denied.
+  refused(
+    root,
+    ['config', 'set', 'hosted', 'openrouter/free'],
+    /unknown model for hosted consent/,
+  );
+  refused(root, ['config', 'set', 'hosted', 'free'], /unknown model/);
+  refused(
+    root,
+    ['users', 'hosted', 'beta', 'openrouter/free'],
+    /unknown model for hosted consent/,
+  );
+  assert.deepEqual(config(root).identities.alpha.hosted.models, [
+    'openrouter/free',
+    'openrouter/openrouter/free',
+  ]);
   json(root, ['users', 'model', 'alpha', 'free']);
-  const blocked = json(root, ['doctor', '--json']);
+  const blockedResult = run(root, ['doctor', '--json']);
+  assert.equal(blockedResult.status, 1);
+  const blocked = JSON.parse(blockedResult.stdout);
   assert.ok(
     blocked.checks.some(
       (check) => check.id === 'provider-auth' && check.status === 'fail',
@@ -483,6 +520,12 @@ test('user administration is owner-only, reversible, and audited', (t) => {
   assert.equal(config(root).identities.helper.archived, true);
   refused(root, ['users', 'suspend', 'alpha'], /owner identity/);
 
+  refused(root, ['users', 'list'], /owner administration required/, {
+    identity: 'beta',
+  });
+  refused(root, ['users', 'status', 'alpha'], /owner administration required/, {
+    identity: 'beta',
+  });
   const rows = json(root, ['users', 'list', '--json']);
   assert.ok(rows.some((row) => row.identity === 'helper' && row.archived));
   const audited = json(root, ['audit', 'list', '--json']);
@@ -496,6 +539,32 @@ test('user administration is owner-only, reversible, and audited', (t) => {
       (row) => row.event === 'owner.result' && row.command === 'users.archive',
     ),
   );
+});
+
+test('CLI --json is a flag and -- passes literal --json text', (t) => {
+  const root = fixture(t);
+  const before = json(root, ['list', 'facts']).length;
+  const missingSave = run(root, ['save', 'facts', 'My note', '--json']);
+  assert.equal(missingSave.status, 1);
+  assert.match(missingSave.stderr, /usage: save/);
+  assert.equal(json(root, ['list', 'facts']).length, before);
+  const missingJournal = run(root, ['journal', 'append', '--json']);
+  assert.equal(missingJournal.status, 1);
+  assert.match(missingJournal.stderr, /usage: journal/);
+  const missingItem = run(root, ['list', 'add', '--json']);
+  assert.equal(missingItem.status, 1);
+  assert.match(missingItem.stderr, /usage: list add/);
+  const literal = run(root, [
+    '--json',
+    'save',
+    'facts',
+    'Literal note',
+    '--',
+    '--json',
+  ]);
+  assert.equal(literal.status, 0, literal.stderr);
+  const saved = JSON.parse(literal.stdout);
+  assert.equal(json(root, ['show', saved.id]).body, '--json');
 });
 
 test('profile controls build the exact validated request without JSON editing', (t) => {
@@ -616,6 +685,13 @@ test('everyday records, lists, reminders and the journal read as plain text and 
   assert.match(shown, /due 2026-12-06/u);
   assert.match(ok(root, ['whats-left']).stdout, /Outstanding tasks \(1\)/u);
   assert.match(ok(root, ['recall', 'stamps']).stdout, /1 match for "stamps"/u);
+
+  const revision = json(root, ['show', id]).revision;
+  ok(root, ['correct', id, revision, 'Buy stamps on Friday.']);
+  const history = ok(root, ['revisions', id]).stdout;
+  assert.match(history, /^ {2}1\. [0-9a-f]{12}/mu);
+  assert.doesNotMatch(history, /^ {2}\?\./mu);
+  assert.match(history, /^ {4}sources: .*owner:cli/mu);
 
   const now = Date.parse('2026-12-06T08:00:00Z');
   const clock = encodeURIComponent(`Date.now = () => ${now}`);

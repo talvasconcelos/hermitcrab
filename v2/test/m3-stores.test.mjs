@@ -699,6 +699,16 @@ test('knowledge is a library: collections place records, hand-filed folders coun
     '---\nid: 448cede0-ec61-42b1-83c0-95bd861533c2\ntitle: Buried\n---\n\nBURIED_481 body.\n',
   );
   refused(root, 'alpha', ['store', 'knowledge', 'list'], /frontmatter/);
+  const model = run(root, 'alpha', [
+    'model',
+    'add',
+    'local',
+    'ollama',
+    'lfm3:1.7b',
+    '--default',
+    '--json',
+  ]);
+  assert.equal(model.status, 0, model.stderr);
   const report = ok(root, 'alpha', ['doctor', '--json']);
   const tidy = report.checks.find((row) => row.id === 'workspace-tidy');
   assert.equal(tidy.status, 'warn');

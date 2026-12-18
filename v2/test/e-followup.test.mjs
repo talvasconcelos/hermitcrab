@@ -894,3 +894,46 @@ test('E5 docs match the Sleep cap, truthful task-link preview and Index.md workf
     /If `Index\.md` is not present yet, generate it with `hc index rebuild`/,
   );
 });
+
+test('profile forget records long and hand-edited bullets and refuses only unsafe lines', async (t) => {
+  const { ws } = fixture(t);
+  const path = join(ws.identityRoot, 'USER.md');
+  const long = '- ' + 'long preference '.repeat(20) + 'end';
+  writeFileSync(path, `# User\n\n## Onboarding Insights\n${long}\n`);
+  const ob = new Onboarding(ws, clock);
+  const view = await ob.profile({ target: 'USER.md', action: 'inspect' });
+  assert.ok(view.items.length);
+  await ob.profile({
+    target: 'USER.md',
+    action: 'forget',
+    id: view.items[0].id,
+    revision: view.revision,
+  });
+  // The long bullet is forgotten and removed from the profile.
+  assert.doesNotMatch(readFileSync(path, 'utf8'), /long preference/);
+  // A hand-edited spacing stays forgettable.
+  writeFileSync(path, '# User\n\n## Onboarding Insights\n- Likes  coffee\n');
+  const spaced = await ob.profile({ target: 'USER.md', action: 'inspect' });
+  await ob.profile({
+    target: 'USER.md',
+    action: 'forget',
+    id: spaced.items[0].id,
+    revision: spaced.revision,
+  });
+  assert.doesNotMatch(readFileSync(path, 'utf8'), /Likes  coffee/);
+  // An unbounded line is still refused.
+  writeFileSync(
+    path,
+    `# User\n\n## Onboarding Insights\n- ${'x'.repeat(1200)}\n`,
+  );
+  const huge = await ob.profile({ target: 'USER.md', action: 'inspect' });
+  await assert.rejects(
+    ob.profile({
+      target: 'USER.md',
+      action: 'forget',
+      id: huge.items[0].id,
+      revision: huge.revision,
+    }),
+    /cannot be recorded for suppression/,
+  );
+});

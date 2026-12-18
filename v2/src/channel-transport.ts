@@ -168,23 +168,28 @@ export async function telegram(
   let unavailable =
     'Telegram unavailable: verifying bot identity; retrying automatically.';
   let unavailableState: TransportStatus['state'] = 'unavailable';
+  let authDisabled = false;
   const authenticate = async () => {
     const bot = await call('getMe', {});
     verified =
       object(bot) && String(bot.id) === config.botId && bot.is_bot === true;
-    if (verified) unavailable = '';
-    else if (object(bot)) {
+    if (verified) {
+      unavailable = '';
+      authDisabled = false;
+    } else if (object(bot)) {
       unavailableState = 'disabled';
+      authDisabled = true;
       unavailable =
         'Telegram disabled: bot identity mismatch; check credentials and restart the gateway.';
     } else {
       unavailableState = 'unavailable';
+      authDisabled = false;
       unavailable =
         'Telegram unavailable: bot authentication could not reach the service; retrying automatically.';
     }
     return verified;
   };
-  if (verifyAtStartup && !(await authenticate()))
+  if (verifyAtStartup && !(await authenticate()) && authDisabled)
     refuse('Telegram bot authentication failed');
   return {
     name: 'telegram',
@@ -328,15 +333,23 @@ export async function telegram(
                       : { size: candidate.file_size }),
                   }
                 : undefined;
-              await io.accept({
-                sender,
-                chat,
-                message,
-                text,
-                ...(quoted ? { quoted: true } : {}),
-                ...(attachment.length ? { attachment: true } : {}),
-                ...(inboundFile(file) ? { file } : {}),
-              });
+              try {
+                await io.accept({
+                  sender,
+                  chat,
+                  message,
+                  text,
+                  ...(quoted ? { quoted: true } : {}),
+                  ...(attachment.length ? { attachment: true } : {}),
+                  ...(inboundFile(file) ? { file } : {}),
+                });
+              } catch {
+                if (!stop.aborted)
+                  io.warn(
+                    'Telegram update could not be handled; skipping it.',
+                    'telegram_update_failed',
+                  );
+              }
             }
           }
           if (stop.aborted) break;
@@ -389,14 +402,15 @@ export async function telegram(
       if (url.pathname !== pathname) refuse(unavailable);
       if (typeof info.file_size === 'number' && info.file_size > limit)
         tooLarge();
+      check();
       let response: Response;
       try {
-        check();
         response = await fetcher(url.href, {
           redirect: 'error',
           signal: AbortSignal.any([signal, stop, AbortSignal.timeout(12_000)]),
         });
-      } catch {
+      } catch (error) {
+        if (error instanceof Refusal) throw error;
         refuse(unavailable);
       }
       check();
@@ -755,9 +769,19 @@ export function nostr(
 
   function readWrap(wrap: Event, start: number, checked: Set<string>) {
     if (
+      !object(wrap) ||
+      typeof wrap.id !== 'string' ||
+      typeof wrap.kind !== 'number' ||
+      typeof wrap.pubkey !== 'string' ||
+      typeof wrap.sig !== 'string' ||
+      typeof wrap.created_at !== 'number' ||
+      !Array.isArray(wrap.tags) ||
+      typeof wrap.content !== 'string' ||
       checked.has(wrap.id) ||
       wrap.kind !== 1059 ||
-      !wrap.tags.some(([kind, val]) => kind === 'p' && val === account) ||
+      !wrap.tags.some(
+        (tag) => Array.isArray(tag) && tag[0] === 'p' && tag[1] === account,
+      ) ||
       wrap.content.length > 90_000 ||
       !verifyEvent(wrap)
     )
@@ -892,11 +916,22 @@ export function nostr(
               eoseTimeout: 4000,
               alreadyHaveEvent: (id) => checked.has(id),
               onevent(wrap) {
-                if (overflow || signal.aborted || wrap.content.length > 90_000)
-                  return;
-                if (queue.length >= 256) overflow = true;
-                else queue.push(wrap);
-                notify();
+                try {
+                  if (
+                    !object(wrap) ||
+                    typeof wrap.content !== 'string' ||
+                    !Array.isArray(wrap.tags) ||
+                    overflow ||
+                    signal.aborted ||
+                    wrap.content.length > 90_000
+                  )
+                    return;
+                  if (queue.length >= 256) overflow = true;
+                  else queue.push(wrap);
+                  notify();
+                } catch {
+                  // Ignore malformed relay payloads without aborting the channel.
+                }
               },
               oneose() {
                 ready = true;

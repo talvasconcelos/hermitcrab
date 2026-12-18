@@ -4,8 +4,9 @@ import {
   createModels,
   getSupportedThinkingLevels,
 } from '@earendil-works/pi-ai/models';
+import { builtinProviders } from '@earendil-works/pi-ai/providers/all';
 import type { ModelThinkingLevel } from '@earendil-works/pi-ai';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { Audit, type AuditValue } from './audit.js';
 import { sleepDiagnosis } from './background.js';
 import { channelReceipts, gatewayConfig, localSocket } from './channel.js';
@@ -53,6 +54,23 @@ import {
 
 function fail(message: string): never {
   refuse(message);
+}
+
+// Canonical hosted-consent routes: the exact provider/modelId strings
+// hostedAllowed matches. Configured registry models plus the built-in
+// catalog, because setup consents to a catalog model before it enters the
+// registry. Anything else would report enabled while every request stayed
+// denied.
+function hostedConsentRoutes(ws: Workspace): Set<string> {
+  const routes = new Set(
+    Object.values(ws.config().models).map(
+      (spec) => `${spec.provider}/${spec.modelId}`,
+    ),
+  );
+  for (const provider of builtinProviders())
+    for (const model of provider.getModels() ?? [])
+      routes.add(`${provider.id}/${model.id}`);
+  return routes;
 }
 
 export interface OperatorContext {
@@ -358,11 +376,17 @@ export function human(
       `${field(result, 'title') ?? args[0]} (current ${field(result, 'revision') ?? 'unknown'})`,
     ];
     for (const row of rows) {
-      const version = field(row, 'version');
+      const version = count(row, 'version');
       const revision = field(row, 'revision');
       const created = field(row, 'createdAt');
+      const sources = rowsOf(
+        object(row) ? (row as Record<string, unknown>).sources : undefined,
+      ).filter((source): source is string => typeof source === 'string');
       lines.push(
         `  ${version ?? '?'}. ${revision ?? '?'}${created ? ` ${created}` : ''}`,
+      );
+      lines.push(
+        `    sources: ${sources.length ? sources.join(', ') : 'none'}`,
       );
       const body = field(row, 'body');
       if (body)
@@ -432,7 +456,9 @@ export function human(
 function modelRows(ws: Workspace) {
   return listModels(ws).map((row) => ({
     ...row,
-    supported: isSupportedHostedModel(row.modelId),
+    supported: row.api
+      ? supportsGuardedTransport(row.api)
+      : isSupportedHostedModel(row.modelId),
   }));
 }
 
@@ -481,7 +507,7 @@ async function providerRows(ws: Workspace) {
 async function statusReport(ws: Workspace, store: MemoryStore, clock: Clock) {
   const config = ws.config();
   const selected = identityModel(ws);
-  const listed = new Reminders(ws, Date.now).list();
+  const listed = new Reminders(ws, clock).list();
   const reminders = Array.isArray(listed) ? listed : [listed];
   const active = reminders.filter(
     (row) =>
@@ -836,6 +862,7 @@ function tidy(ws: Workspace): Check {
   const stray: string[] = [];
   const unreadable: string[] = [];
   const buried: string[] = [];
+  const unsafe: string[] = [];
   const roots: [string, number][] = [
     ...stores.map((name): [string, number] => [
       join(ws.identityRoot, name),
@@ -855,7 +882,7 @@ function tidy(ws: Workspace): Check {
       try {
         info = stat(path);
       } catch {
-        buried.push(path);
+        unsafe.push(path);
         continue;
       }
       if (info?.isDirectory()) {
@@ -875,17 +902,19 @@ function tidy(ws: Workspace): Check {
     }
   };
   for (const [root, depth] of roots) walk(root, depth);
-  const problems = stray.length + unreadable.length + buried.length;
+  const problems =
+    stray.length + unreadable.length + buried.length + unsafe.length;
   const sample = [
     ...unreadable.slice(0, 1),
     ...stray.slice(0, 1),
     ...buried.slice(0, 1),
+    ...unsafe.slice(0, 1),
   ];
   return {
     id: 'workspace-tidy',
     status: problems ? 'warn' : 'ok',
     detail: problems
-      ? `${unreadable.length} unreadable, ${stray.length} non-record and ${buried.length} too-deep entr${problems === 1 ? 'y' : 'ies'} under the identity vault: ${sample.join(', ')}`
+      ? `${unreadable.length} unreadable, ${stray.length} non-record, ${buried.length} too-deep and ${unsafe.length} unsafe entr${problems === 1 ? 'y' : 'ies'} under the identity vault: ${sample.join(', ')}`
       : 'identity vault is tidy: every record is readable and in place',
     action: problems
       ? 'move or rename the listed files; knowledge records live in articles/, books/, docs/ or notes/'
@@ -915,15 +944,22 @@ function auditRows(ws: Workspace, limit: number) {
   for (const file of files) {
     const raw = bytes(file);
     if (!raw) continue;
-    for (const line of raw.toString().split('\n')) {
+    const lines = raw.toString().split('\n');
+    for (let index = 0; index < lines.length; index += 1) {
+      const line = lines[index];
       if (!line.trim()) continue;
       let value: unknown;
       try {
         value = JSON.parse(line);
       } catch {
-        refuse('invalid audit trail');
+        refuse(
+          `invalid audit trail at ${relative(ws.root, file)}:${index + 1}`,
+        );
       }
-      if (!object(value)) refuse('invalid audit trail');
+      if (!object(value))
+        refuse(
+          `invalid audit trail at ${relative(ws.root, file)}:${index + 1}`,
+        );
       rows.push(value as Record<string, AuditValue>);
     }
   }
@@ -967,7 +1003,8 @@ function requireOwner(ws: Workspace) {
 function initIdentity(ws: Workspace, slug: string, clock: Clock) {
   if (!/^[a-z][a-z0-9_]{0,31}$/.test(slug)) refuse('invalid identity slug');
   const root = join(folder(join(ws.root, 'identities')), slug);
-  if (stat(root)) refuse('identity already exists');
+  if (stat(root))
+    refuse('identity directory already exists without a workspace binding');
   const memory = folder(join(folder(root, true), 'memory'), true);
   folder(join(memory, 'facts'), true);
   initProfiles(root);
@@ -1320,7 +1357,23 @@ export async function operator(
     ) {
       requireOwner(ws);
       const [, key, raw] = args;
-      const yes = args[3] === '--yes';
+      const confirmed = args[3] === '--yes';
+      trail.record('owner.attempt', {
+        identity: ws.identity,
+        command: 'config.set',
+        key,
+        value: raw,
+      });
+      const done = <T>(value: T) => {
+        trail.record('owner.result', {
+          identity: ws.identity,
+          command: 'config.set',
+          key,
+          value: raw,
+          status: 'set',
+        });
+        return value;
+      };
       if (key?.startsWith('background.')) {
         const kind = key.slice('background.'.length);
         if (kind !== 'sleep') fail('unknown background job');
@@ -1344,7 +1397,7 @@ export async function operator(
         let disclosure: string | undefined;
         if (hosted) {
           const notice = sleepDisclosure(hosted);
-          if (yes) disclosure = notice.text;
+          if (confirmed) disclosure = notice.text;
           else if (process.stdin.isTTY && process.stderr.isTTY) {
             process.stderr.write(
               `\n${notice.text}\n${notice.question}\n  1. Yes\n  2. No\nChoose 1 or 2: `,
@@ -1385,14 +1438,14 @@ export async function operator(
             };
           }
         });
-        return {
+        return done({
           json: {
             job: 'sleep',
             model: raw,
             ...(disclosure ? { disclosure, consent: true } : {}),
           },
           text: `${disclosure ? disclosure + '\n' : ''}sleep: ${raw}. Already admitted work keeps its model.`,
-        };
+        });
       }
       if (key === 'timezone') {
         if (raw === '--clear') {
@@ -1406,13 +1459,16 @@ export async function operator(
             identities[ws.identity].timezone = raw;
           });
         }
-        return {
+        return done({
           json: { timezone: raw === '--clear' ? 'UTC' : raw },
           text: `Timezone set to ${raw === '--clear' ? 'UTC' : raw}.`,
-        };
+        });
       }
       if (key === 'hosted') {
-        requireOwner(ws);
+        if (raw !== 'off' && !hostedConsentRoutes(ws).has(raw))
+          refuse(
+            'unknown model for hosted consent; run model list and use the shown provider/modelId',
+          );
         mutateWorkspace(ws, (value) => {
           const identities = value.identities as Record<string, Identity>;
           const identity = identities[ws.identity];
@@ -1423,20 +1479,20 @@ export async function operator(
               models: [...new Set([...identity.hosted.models, raw])],
             };
         });
-        return {
+        return done({
           json: { hosted: raw === 'off' ? 'off' : raw },
           text:
             raw === 'off'
               ? 'Hosted access disabled.'
               : `Hosted access enabled for ${raw}. Conversation text may leave this machine.`,
-        };
+        });
       }
       if (key === 'default-model') {
         const value = setDefaultModel(ws, raw === '--clear' ? undefined : raw);
-        return {
+        return done({
           json: value,
           text: `${value.default ? `Default model set to ${value.default}. ` : 'Default model cleared. '}${value.affects}.`,
-        };
+        });
       }
       if (key === 'interactive-max-turns') {
         mutateWorkspace(ws, (value) => {
@@ -1444,10 +1500,10 @@ export async function operator(
           else value.interactiveMaxTurns = Number(raw);
         });
         const turns = interactiveMaxTurns(ws.config());
-        return {
+        return done({
           json: { interactiveMaxTurns: turns },
           text: `Interactive tool rounds set to ${turns}. This applies to the next user-initiated request; scheduled and maintenance work keeps its own budget.`,
-        };
+        });
       }
       return fail(
         'usage: config set timezone TZ|--clear | default-model NAME|--clear | hosted PROVIDER/MODEL|off | background.sleep NAME|--default|--off | interactive-max-turns N|--clear',
@@ -1583,6 +1639,7 @@ export async function operator(
 
   if (command === 'users') {
     const [action, slug, value] = args;
+    requireOwner(ws);
     if (action === 'list' && args.length === 1) {
       const rows = users(ws);
       return {
@@ -1608,8 +1665,16 @@ export async function operator(
         text: `${row.identity}: ${row.active ? 'active' : 'suspended'}${row.archived ? ', archived' : ''}`,
       };
     }
-    requireOwner(ws);
     if (action === 'add' && args.length === 2) {
+      const document: unknown = JSON.parse(
+        bytes(join(ws.root, 'workspace.json'))?.toString() ?? '',
+      );
+      if (
+        !object(document) ||
+        !object(document.identities) ||
+        Object.hasOwn(document.identities, slug)
+      )
+        fail('identity already exists');
       trail.record('owner.attempt', {
         identity: ws.identity,
         command: 'users.add',
@@ -1677,6 +1742,11 @@ export async function operator(
     }
     if (action === 'hosted' && args.length === 3) {
       const model = value;
+      // Same canonical-route rule as config set hosted.
+      if (model !== 'off' && !hostedConsentRoutes(ws).has(model))
+        fail(
+          'unknown model for hosted consent; run model list and use the shown provider/modelId',
+        );
       trail.record('owner.attempt', {
         identity: ws.identity,
         command: 'users.hosted',

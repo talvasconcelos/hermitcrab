@@ -10,6 +10,7 @@ import {
   publish,
   refuse,
   stat,
+  uuid,
   type Workspace,
 } from './workspace.js';
 
@@ -18,16 +19,16 @@ export type LoginType = 'api_key' | 'oauth';
 function deviceId(ws: Workspace) {
   const path = join(ws.state, 'device-id');
   const existing = boundedBytes(path, 64)?.toString().trim();
-  if (existing && /^[a-f0-9-]{36}$/u.test(existing)) return existing;
+  if (existing && uuid.test(existing)) return existing;
   if (stat(path)) refuse('invalid device id');
   const id = randomUUID();
   try {
     publish(path, id + '\n', true);
-  } catch {
+  } catch (error) {
     // Another process won the first-login race; reuse its id.
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     const winner = boundedBytes(path, 64)?.toString().trim();
-    if (!winner || !/^[a-f0-9-]{36}$/u.test(winner))
-      refuse('invalid device id');
+    if (!winner || !uuid.test(winner)) refuse('invalid device id');
     return winner;
   }
   return id;
@@ -52,15 +53,19 @@ export function interaction(output: Writable = process.stdout) {
   const cancel = () => controller.abort(new Error('input cancelled'));
   rl.once('SIGINT', cancel);
   rl.once('close', cancel);
+  const terminalText = (value: string | undefined) =>
+    (value ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/gu, ' ');
   const ask = async (message: string) => {
-    const answer = await rl.question(message + ' ', { signal });
+    const answer = await rl.question(terminalText(message) + ' ', { signal });
     return answer.trim();
   };
   const secret = async (message: string) => {
     hidden = true;
-    output.write(message + ' ');
+    output.write(terminalText(message) + ' ');
     try {
-      return await rl.question('', { signal });
+      const answer = (await rl.question('', { signal })).trim();
+      if (!answer) refuse('empty value');
+      return answer;
     } finally {
       hidden = false;
       output.write('\n');
@@ -84,7 +89,7 @@ export function interaction(output: Writable = process.stdout) {
           const options = prompt.options ?? [];
           for (const [index, option] of options.entries())
             output.write(
-              `${index + 1}. ${option.label}${option.description ? ` — ${option.description}` : ''}\n`,
+              `${index + 1}. ${terminalText(option.label)}${option.description ? ` — ${terminalText(option.description)}` : ''}\n`,
             );
           const answer = await ask(
             prompt.message + ` [1-${options.length}, default 1]`,
@@ -110,18 +115,20 @@ export function interaction(output: Writable = process.stdout) {
       }) => {
         if (event.type === 'auth_url') {
           output.write(
-            `${event.message ?? 'Open this URL to sign in'}\n${event.url}\n${event.instructions ?? ''}\n`,
+            `${terminalText(event.message ?? 'Open this URL to sign in')}\n${terminalText(event.url)}\n${terminalText(event.instructions)}\n`,
           );
         } else if (event.type === 'device_code') {
           output.write(
-            `Open ${event.verificationUri} and enter code ${event.userCode}\n`,
+            `Open ${terminalText(event.verificationUri)} and enter code ${terminalText(event.userCode)}\n`,
           );
         } else if (event.type === 'info') {
-          output.write(`${event.message ?? ''}\n`);
+          output.write(`${terminalText(event.message)}\n`);
           for (const link of event.links ?? [])
-            output.write(`${link.label ?? link.url}: ${link.url}\n`);
+            output.write(
+              `${terminalText(link.label ?? link.url)}: ${terminalText(link.url)}\n`,
+            );
         } else if (event.type === 'progress') {
-          output.write(`${event.message ?? ''}\n`);
+          output.write(`${terminalText(event.message)}\n`);
         }
       },
     },
@@ -146,7 +153,7 @@ export async function loginProvider(
     refuse(`${provider.name} does not support OAuth; use --api-key`);
   const env = `HERMITCRAB_${provider.id.toUpperCase().replace(/[^A-Z0-9]/gu, '_')}_API_KEY`;
   const missingKey = `Use --api-key with ${env} or pipe one API key line on stdin.`;
-  if (!process.stdin.isTTY && type !== 'api_key')
+  if (!process.stdin.isTTY && kind !== 'api_key')
     refuse(`Provider login requires an interactive terminal. ${missingKey}`);
   const session = process.stdin.isTTY
     ? interaction()
@@ -166,7 +173,6 @@ export async function loginProvider(
             try {
               for await (const line of rl) {
                 if (line.trim()) return line.trim();
-                break;
               }
             } finally {
               rl.close();
@@ -202,7 +208,8 @@ export async function logoutProvider(ws: Workspace, id: string) {
   const models = createModels({
     credentials,
   });
-  registerAll(models, ws);
+  if (registerAll(models, ws).has(id))
+    refuse('local providers need no login; edit workspace models.json');
   if (
     !models.getProvider(id) &&
     !(await credentials.list()).some((item) => item.providerId === id)

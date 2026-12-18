@@ -20,8 +20,10 @@ const providerToken =
   /(?:nsec1[02-9ac-hj-np-z]{16,}|sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]+|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+)/u;
 const variableAssignment = /(?<![A-Za-z0-9_])[A-Z][A-Z0-9_]{2,}\s*=\s*\S+/u;
 const flagAssignment = /(?:^|\s)--?[A-Za-z0-9][A-Za-z0-9-]*=\S+/u;
+// The quantifier starts at 8 because tokenIsCredentialLike rejects anything
+// shorter; matching 6-7 character tokens could never be reported.
 const candidateToken =
-  /(?<![A-Za-z0-9])[A-Za-z0-9!#$%^&*+_=~.]{6,}(?![A-Za-z0-9])/gu;
+  /(?<![A-Za-z0-9])[A-Za-z0-9!#$%^&*+_=~.]{8,}(?![A-Za-z0-9])/gu;
 const asciiDigit = /[0-9]/u;
 const hexDigest = /^[a-f0-9]{16,}$/u;
 function tokenIsCredentialLike(token: string) {
@@ -68,7 +70,14 @@ export function includesForgotten(
       try {
         decoded = JSON.parse(value);
       } catch {
-        return false;
+        // Malformed JSON must not hide an escaped secret, but unrelated
+        // JSON-looking prose still passes when nothing was forgotten.
+        const unescaped = value
+          .replace(/\\u([0-9a-fA-F]{4})/gu, (_, hex: string) =>
+            String.fromCharCode(Number.parseInt(hex, 16)),
+          )
+          .replace(/\\(.)/gu, '$1');
+        return !allows(unescaped);
       }
       return includesForgotten(decoded, allows, depth + 1);
     }
@@ -77,8 +86,10 @@ export function includesForgotten(
   return (
     value !== null &&
     typeof value === 'object' &&
-    Object.values(value).some((item) =>
-      includesForgotten(item, allows, depth + 1),
+    Object.entries(value).some(
+      ([key, item]) =>
+        includesForgotten(key, allows, depth + 1) ||
+        includesForgotten(item, allows, depth + 1),
     )
   );
 }
@@ -152,18 +163,54 @@ export function forgetFromMessage(
 ): Message {
   const hidden = (text: unknown) => includesForgotten(text, allows);
   const id = JSON.stringify(message);
-  const omit = (text: string) =>
-    (verified.sources.size > 0 && verified.sources.has(id)) ||
-    (verified.compaction.has(id) && !verified.summaries.has(id)) ||
-    hidden(text);
+  // A suppressed source entry or an unverified compaction message is masked as
+  // a whole in every role, not only the user branch: its text may paraphrase
+  // removed material that the line-level checks cannot see.
+  const ledgerMatch =
+    verified.sources.size > 0 && verified.sources.has(id)
+      ? true
+      : verified.compaction.has(id) && !verified.summaries.has(id);
+  const omit = (text: string) => ledgerMatch || hidden(text);
+  if (ledgerMatch) {
+    if (message.role === 'system')
+      return {
+        ...message,
+        content: '',
+        ...(message.sections
+          ? {
+              sections: Object.fromEntries(
+                Object.keys(message.sections).map((name) => [name, null]),
+              ),
+            }
+          : {}),
+      };
+    if (message.role === 'user') return { ...message, content: withheld };
+    return { ...message, content: [{ type: 'text', text: withheld }] };
+  }
   if (message.role === 'system') {
     let sections = message.sections;
     for (const [name, text] of Object.entries(sections ?? {})) {
       if (!text || !hidden(text)) continue;
-      const clean = text
-        .split('\n')
-        .filter((line) => !hidden(line))
-        .join('\n');
+      // Remove only the hidden lines when that clears the block. A forgotten
+      // value spanning the block (a PEM body, a multi-line phrase) leaves the
+      // remainder hidden, so the whole block drops and cannot leave its
+      // remainder behind, while unrelated bullets and paragraphs survive.
+      const kept: string[] = [];
+      let block: string[] = [];
+      const flush = () => {
+        if (!block.length) return;
+        const keptLines = block.filter((line) => !hidden(line));
+        if (!hidden(keptLines.join('\n'))) kept.push(...keptLines);
+        block = [];
+      };
+      for (const line of text.split('\n')) {
+        if (!line.trim()) {
+          flush();
+          kept.push('');
+        } else block.push(line);
+      }
+      flush();
+      const clean = kept.join('\n');
       sections = { ...sections, [name]: hidden(clean) ? null : clean };
     }
     const content = hidden(message.content) ? '' : message.content;

@@ -7,6 +7,7 @@ import {
   object,
   publish,
   refuse,
+  registryName,
   validateWorkspace,
   type RegistryModel,
   type Workspace,
@@ -75,10 +76,9 @@ export function configuredModel(ws: Workspace): ModelRef {
 
 function read(ws: Workspace): Record<string, unknown> {
   let value: unknown;
+  const raw = bytes(join(ws.root, 'workspace.json'));
   try {
-    value = JSON.parse(
-      bytes(join(ws.root, 'workspace.json'))?.toString() ?? '',
-    );
+    value = JSON.parse(raw?.toString() ?? '');
   } catch {
     refuse('invalid workspace.json');
   }
@@ -137,7 +137,7 @@ export function addModel(
   spec: unknown,
   makeDefault = false,
 ) {
-  if (!/^[a-z][a-z0-9-]{0,31}$/.test(name))
+  if (!registryName.test(name))
     refuse('invalid model name (lowercase letters, digits, hyphen)');
   const parsed = modelSpec(spec);
   mutateWorkspace(ws, (value) => {

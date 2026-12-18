@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname } from 'node:path';
 import {
   Container,
@@ -99,9 +104,12 @@ export interface TerminalOptions extends LocalOptions {
 
 const maxHistory = 2000;
 
+let historyAppends = 0;
+
 function loadHistory(path?: string) {
   if (!path) return [];
   try {
+    historyAppends = 0;
     return readFileSync(path, 'utf8')
       .split('\n')
       .filter(Boolean)
@@ -118,6 +126,18 @@ function saveHistory(path: string | undefined, text: string) {
     appendFileSync(path, text.replace(/[\r\n]+/gu, ' ') + '\n', {
       mode: 0o600,
     });
+    // The file would otherwise grow without bound; compact it back to the
+    // visible window once it passes that many appends. Best-effort only.
+    if (++historyAppends > maxHistory) {
+      historyAppends = 0;
+      const rows = readFileSync(path, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .slice(-maxHistory);
+      writeFileSync(path, rows.length ? rows.join('\n') + '\n' : '', {
+        mode: 0o600,
+      });
+    }
   } catch {
     /* Input history is a convenience, never a reason to fail a turn. */
   }
@@ -145,7 +165,10 @@ export async function interactiveChat(
   let busy = false;
   let cancelling = false;
   const queued: string[] = [];
-  const add = (line: string) => history.addChild(new Text(clean(line), 0, 0));
+  const add = (line: string) => {
+    if (closed) return;
+    history.addChild(new Text(clean(line), 0, 0));
+  };
   const addReply = (event: Record<string, unknown>) => {
     const text = String(event.text ?? 'No reply.');
     if (
@@ -158,10 +181,13 @@ export async function interactiveChat(
       return;
     }
     history.addChild(new Text(markdownTheme.heading('Assistant'), 1, 0));
-    const messages = event.messages as AssistantMessage[] | undefined;
+    const messages = Array.isArray(event.messages)
+      ? (event.messages as AssistantMessage[])
+      : undefined;
     const answers = messages?.filter(
       (message) =>
         message.role === 'assistant' &&
+        Array.isArray(message.content) &&
         message.content.some(
           (part) => part.type === 'text' && part.text.trim(),
         ),
@@ -196,17 +222,21 @@ export async function interactiveChat(
   };
   let modelLine = '';
   const applyStatus = (value: LocalConversationStatus) => {
-    const { model, tokens, state } = value;
+    if (closed) return;
+    const model = value?.model;
+    const tokens = value?.tokens;
+    const state = value?.state;
     modelLine = clean(
-      `${model ? `Model: ${model.modelId} · ${model.provider}` : 'Model unavailable'}  |  ${tokens === undefined ? 'Usage not reported yet' : `${tokens.toLocaleString('en-US')} tokens used`}`,
+      `${model && typeof model.modelId === 'string' && typeof model.provider === 'string' ? `Model: ${model.modelId} · ${model.provider}` : 'Model unavailable'}  |  ${typeof tokens === 'number' ? `${tokens.toLocaleString('en-US')} tokens used` : 'Usage not reported yet'}`,
     );
     modelStatus.setText(getSelectListTheme().description(modelLine));
-    statusText.setText(stateLines[state]);
+    statusText.setText((state && stateLines[state]) || stateLines.failed);
     if (state === 'working' && !cancelling)
       loader?.setMessage(stateLines.working);
     tui.requestRender();
   };
   const onEvent = (event: Record<string, unknown>) => {
+    if (closed) return;
     if (event.type === 'conversation')
       applyStatus(event.value as LocalConversationStatus);
     if (event.type === 'notice' || event.type === 'guidance-warning')
@@ -215,8 +245,11 @@ export async function interactiveChat(
   const refreshStatus = async () => {
     const event = await conn.command('status', target.ref ? [target.ref] : []);
     applyStatus(event.value as LocalConversationStatus);
-    const transports =
-      (event.value as { transports?: TransportStatus[] }).transports ?? [];
+    const transports = Array.isArray(
+      (event.value as { transports?: unknown })?.transports,
+    )
+      ? ((event.value as { transports: TransportStatus[] }).transports ?? [])
+      : [];
     for (const transport of transports) {
       if (transport.state === 'connected' || transport.state === 'configured')
         continue;
@@ -226,15 +259,15 @@ export async function interactiveChat(
   const loadTranscript = async () => {
     if (!target.ref) return;
     const event = await conn.command('transcript', [target.ref]);
-    const value = event.value as { entries: { kind: string; text: string }[] };
+    const value = event.value as {
+      entries?: { kind?: string; text?: string }[];
+    };
     history.clear();
-    for (const entry of value.entries) {
+    for (const entry of Array.isArray(value?.entries) ? value.entries : []) {
+      const text = String(entry?.text ?? '');
       if (entry.kind === 'user')
-        history.addChild(
-          new UserMessageComponent(clean(entry.text), markdownTheme),
-        );
-      else if (entry.kind === 'assistant')
-        addReply({ type: 'reply', text: entry.text });
+        history.addChild(new UserMessageComponent(clean(text), markdownTheme));
+      else if (entry.kind === 'assistant') addReply({ type: 'reply', text });
       else add('Conversation reset.');
     }
   };
@@ -252,14 +285,21 @@ export async function interactiveChat(
       { component: modelStatus, shrink: 1, minSize: 1 },
     ]),
   );
-  await loadTranscript();
-  await refreshStatus();
+  try {
+    await loadTranscript();
+    await refreshStatus();
+  } catch (error) {
+    add(
+      `Error: ${error instanceof Error ? error.message : 'local request failed'}`,
+    );
+  }
   tui.setFocus(editor);
   tui.start();
   for (const line of loadHistory(options.historyFile)) {
     if (!line.startsWith('/')) editor.addToHistory(line);
   }
   conn.onReminder((event) => {
+    if (closed) return;
     add(`⏰ ${reminderLine(event)}`);
     tui.requestRender();
   });
@@ -321,7 +361,13 @@ export async function interactiveChat(
     }
     return undefined;
   });
-  const run = async (text: string) => {
+  const run = async (rawText: string) => {
+    const text = rawText.startsWith('/')
+      ? rawText.replace(
+          /^\/([A-Za-z]+)/u,
+          (_match, name: string) => '/' + name.toLowerCase(),
+        )
+      : rawText;
     cancelling = false;
     setBusy(
       true,
@@ -332,7 +378,7 @@ export async function interactiveChat(
     try {
       if (
         text.startsWith('/') &&
-        !/^\/(?:review|cancel|confirm)(?:\s|$)/iu.test(text)
+        !/^\/(?:review|cancel|confirm)(?:\s|$)/u.test(text)
       ) {
         const [name, ...values] = text.slice(1).split(/\s+/u);
         if (name === 'exit' || name === 'quit') {
@@ -349,10 +395,11 @@ export async function interactiveChat(
             return;
           }
           const event = await conn.command('new', values);
-          target = {
-            ref: typeof event.session === 'string' ? event.session : undefined,
-          };
+          if (typeof event.session !== 'string')
+            refuse('gateway did not create a conversation');
+          target = { ref: event.session };
           history.clear();
+          add(String(event.text ?? 'Started a new conversation.'));
           await refreshStatus();
           return;
         }

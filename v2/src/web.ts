@@ -7,6 +7,8 @@ import { RecordStore } from './stores.js';
 
 const maxBytes = 2_000_000;
 const maxChars = 50_000;
+const searchTitleLimit = 300;
+const searchSnippetLimit = 1000;
 const maxRedirects = 5;
 const timeout = 15_000;
 type WebAccess = { authorize(): void; signal?: AbortSignal };
@@ -68,13 +70,35 @@ export function webUrl(input: string) {
   return url;
 }
 
-async function destination(url: URL) {
-  const host = url.hostname.replace(/^\[|\]$/gu, '');
-  const addresses = isIP(host)
-    ? [{ address: host, family: isIP(host) }]
-    : await lookup(host, { all: true }).catch(() => {
-        refuse('host could not be resolved');
+function waitForAbort(signal: AbortSignal) {
+  return new Promise<never>((_resolve, reject) => {
+    if (signal.aborted) reject(signal.reason);
+    else
+      signal.addEventListener('abort', () => reject(signal.reason), {
+        once: true,
       });
+  });
+}
+
+async function destination(url: URL, access?: WebAccess) {
+  const host = url.hostname.replace(/^\[|\]$/gu, '');
+  let addresses: { address: string; family: number }[];
+  if (isIP(host)) addresses = [{ address: host, family: isIP(host) }];
+  else {
+    const deadline = AbortSignal.timeout(timeout);
+    const signal = access?.signal
+      ? AbortSignal.any([deadline, access.signal])
+      : deadline;
+    try {
+      addresses = await Promise.race([
+        lookup(host, { all: true }),
+        waitForAbort(signal),
+      ]);
+    } catch (error) {
+      if (access?.signal?.aborted) throw error;
+      refuse('host could not be resolved');
+    }
+  }
   if (!addresses.length) refuse('host could not be resolved');
   if (addresses.some(({ address }) => unsafeAddress(address)))
     refuse('URL resolves to a private or reserved address');
@@ -87,13 +111,15 @@ function pinned(address: { address: string; family: number }): RequestOptions {
   return {
     family,
     agent: false,
-    lookup: (_host, _options, callback) =>
-      callback(null, address.address, family),
+    lookup: (_host, options, callback) =>
+      options?.all
+        ? callback(null, [{ address: address.address, family }])
+        : callback(null, address.address, family),
   };
 }
 
 function once(url: URL, access?: WebAccess) {
-  return destination(url).then(
+  return destination(url, access).then(
     (address) =>
       new Promise<{
         status: number;
@@ -103,13 +129,17 @@ function once(url: URL, access?: WebAccess) {
         recheck(access);
         const secure = url.protocol === 'https:';
         const request = secure ? httpsRequest : httpRequest;
+        const deadline = AbortSignal.timeout(timeout);
+        const signal = access?.signal
+          ? AbortSignal.any([deadline, access.signal])
+          : deadline;
         const req = request(
           {
             hostname: url.hostname.replace(/^\[|\]$/gu, ''),
             port: url.port || (secure ? 443 : 80),
             path: `${url.pathname}${url.search}`,
             method: 'GET',
-            signal: access?.signal,
+            signal,
             headers: {
               host: url.host,
               'user-agent': userAgent,
@@ -143,10 +173,10 @@ function once(url: URL, access?: WebAccess) {
             response.on('error', reject);
           },
         );
-        req.on('error', (error) => reject(error));
-        req.setTimeout(timeout, () => {
-          req.destroy();
-          reject(new Error('request timed out'));
+        req.on('error', (error) => {
+          if (deadline.aborted && !access?.signal?.aborted)
+            reject(new Error('request timed out'));
+          else reject(error);
         });
         req.end();
       }),
@@ -166,9 +196,14 @@ const decode = (text: string) =>
     if (code.startsWith('#')) {
       const hex = code[1].toLowerCase() === 'x';
       const value = Number.parseInt(code.slice(hex ? 2 : 1), hex ? 16 : 10);
-      return Number.isInteger(value) && value <= 0x10ffff
-        ? String.fromCodePoint(value)
-        : match;
+      if (
+        !Number.isInteger(value) ||
+        value > 0x10ffff ||
+        (value >= 0xd800 && value <= 0xdfff)
+      )
+        return match;
+      if (value < 0x20 && value !== 9 && value !== 10) return ' ';
+      return String.fromCodePoint(value);
     }
     return entities[code.toLowerCase()] ?? match;
   });
@@ -252,7 +287,8 @@ export function extractHtml(html: string) {
     .replace(/\n{3,}/gu, '\n\n')
     .trim();
   return {
-    title: decode(title).replace(/\s+/gu, ' ').trim() || undefined,
+    title:
+      decode(title).replace(/\s+/gu, ' ').trim().slice(0, 200) || undefined,
     text: text.slice(0, maxChars),
   };
 }
@@ -272,6 +308,7 @@ async function resource(input: string, access?: WebAccess) {
   for (let hop = 0; ; hop += 1) {
     recheck(access);
     const response = await once(url, access).catch((error: unknown) => {
+      if (access?.signal?.aborted) throw error;
       const code = (error as NodeJS.ErrnoException)?.code;
       if (
         code &&
@@ -287,7 +324,13 @@ async function resource(input: string, access?: WebAccess) {
       const location = response.headers.location;
       if (typeof location !== 'string' || hop === maxRedirects)
         refuse('too many or invalid redirects');
-      url = webUrl(new URL(location, url).toString());
+      let next: string;
+      try {
+        next = new URL(location, url).toString();
+      } catch {
+        refuse('too many or invalid redirects');
+      }
+      url = webUrl(next);
       continue;
     }
     if (response.status < 200 || response.status >= 300)
@@ -357,16 +400,20 @@ export async function searchWeb(
       `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=${count}`,
     );
     // Brave needs its subscription header; use the same pinned transport.
-    const response = await destination(url).then(
+    const response = await destination(url, access).then(
       (address) =>
         new Promise<string>((resolve, reject) => {
           recheck(access);
+          const deadline = AbortSignal.timeout(timeout);
+          const signal = access?.signal
+            ? AbortSignal.any([deadline, access.signal])
+            : deadline;
           const req = httpsRequest(
             {
               hostname: url.hostname,
               port: 443,
               path: `${url.pathname}${url.search}`,
-              signal: access?.signal,
+              signal,
               headers: {
                 host: url.host,
                 accept: 'application/json',
@@ -402,10 +449,10 @@ export async function searchWeb(
               );
             },
           );
-          req.on('error', reject);
-          req.setTimeout(timeout, () => {
-            req.destroy();
-            reject(new Error('search timed out'));
+          req.on('error', (error) => {
+            if (deadline.aborted && !access?.signal?.aborted)
+              reject(new Error('search timed out'));
+            else reject(error);
           });
           req.end();
         }),
@@ -417,19 +464,39 @@ export async function searchWeb(
     } catch {
       refuse('invalid search response');
     }
-    const results =
+    const web =
       typeof body === 'object' && body !== null && 'web' in body
-        ? (body.web as { results?: unknown }).results
+        ? (body as { web?: unknown }).web
+        : undefined;
+    const results =
+      typeof web === 'object' && web !== null
+        ? (web as { results?: unknown }).results
         : undefined;
     if (!Array.isArray(results)) refuse('invalid search response');
-    return results.slice(0, count).map((item) => {
-      const row = (item ?? {}) as Record<string, unknown>;
-      return {
-        title: typeof row.title === 'string' ? row.title : '',
-        url: typeof row.url === 'string' ? row.url : '',
-        snippet: typeof row.description === 'string' ? row.description : '',
-      };
-    });
+    const rows: { title: string; url: string; snippet: string }[] = [];
+    for (const item of results) {
+      if (rows.length >= count) break;
+      if (typeof item !== 'object' || item === null) continue;
+      const row = item as Record<string, unknown>;
+      let url: string;
+      try {
+        url = webUrl(typeof row.url === 'string' ? row.url : '').toString();
+      } catch {
+        continue;
+      }
+      rows.push({
+        title:
+          typeof row.title === 'string'
+            ? row.title.slice(0, searchTitleLimit)
+            : '',
+        url,
+        snippet:
+          typeof row.description === 'string'
+            ? row.description.slice(0, searchSnippetLimit)
+            : '',
+      });
+    }
+    return rows;
   }
   const page = await resource(
     `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`,
@@ -447,17 +514,28 @@ export async function searchWeb(
       target = new URL(href, 'https://duckduckgo.com').toString();
       const wrapped = /[?&]uddg=([^&]+)/u.exec(target)?.[1];
       if (wrapped) target = decodeURIComponent(wrapped);
+      target = webUrl(target).toString();
     } catch {
       continue;
     }
     rows.push({
-      title,
+      title: title.slice(0, searchTitleLimit),
       url: target,
       snippet: '',
     });
     if (rows.length >= count) break;
   }
   return rows;
+}
+
+let ingestQueue: Promise<unknown> = Promise.resolve();
+function serializeIngest<T>(work: () => T | Promise<T>): Promise<T> {
+  const run = ingestQueue.then(work, work);
+  ingestQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
 }
 
 // Ingest one readable URL into the knowledge store. The normalized URL is the
@@ -471,42 +549,45 @@ export async function ingestPage(
 ) {
   const page = await fetcher(input);
   const source = `url:${page.url}`;
-  const store = new RecordStore(ws, 'knowledge');
-  const existing = store.findSource(source);
-  if (existing.length > 1) refuse('ambiguous knowledge source');
-  if (existing.length) {
-    const item = existing[0];
-    if (item.body.trim() === page.text.trim())
+  const text = page.text.slice(0, 32_768);
+  return serializeIngest(async () => {
+    const store = new RecordStore(ws, 'knowledge');
+    const existing = store.findSource(source);
+    if (existing.length > 1) refuse('ambiguous knowledge source');
+    if (existing.length) {
+      const item = existing[0];
+      if (item.body.trim() === text.trim())
+        return {
+          status: 'unchanged',
+          id: item.id,
+          title: item.title,
+          url: page.url,
+          revision: item.revision,
+          chars: item.body.length,
+        };
+      const updated = store.update(item.id, item.revision, text);
       return {
-        status: 'unchanged',
+        status: 'updated',
         id: item.id,
         title: item.title,
         url: page.url,
-        revision: item.revision,
-        chars: item.body.length,
+        revision: updated.revision,
+        chars: text.length,
       };
-    const updated = store.update(item.id, item.revision, page.text);
+    }
+    const created = store.create({
+      title: page.title.slice(0, 200),
+      body: text,
+      source,
+      collection,
+    });
     return {
-      status: 'updated',
-      id: item.id,
-      title: item.title,
+      status: created.status === 'unchanged' ? 'unchanged' : 'ingested',
+      id: created.id,
+      title: page.title.slice(0, 200),
       url: page.url,
-      revision: updated.revision,
-      chars: page.text.length,
+      revision: created.revision,
+      chars: text.length,
     };
-  }
-  const created = store.create({
-    title: page.title.slice(0, 200),
-    body: page.text,
-    source,
-    collection,
   });
-  return {
-    status: created.status === 'unchanged' ? 'unchanged' : 'ingested',
-    id: created.id,
-    title: page.title.slice(0, 200),
-    url: page.url,
-    revision: created.revision,
-    chars: page.text.length,
-  };
 }

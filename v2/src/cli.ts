@@ -230,12 +230,8 @@ async function chat(
 // A missing or model-less workspace is a first run; a malformed selection is
 // still an error, so only construction is tolerated here.
 const storedModel = (root: string, identity: string) => {
-  let ws: Workspace;
-  try {
-    ws = new Workspace(root, identity);
-  } catch {
-    return undefined;
-  }
+  if (!existsSync(join(root, 'workspace.json'))) return undefined;
+  const ws = new Workspace(root, identity);
   return identityModel(ws).ref;
 };
 
@@ -310,20 +306,47 @@ export async function main(
   let firstRun = false;
   let audit: Audit | undefined;
   try {
-    const json = argv.includes('--json');
-    const topic = argv.filter((value) => value !== '--json');
+    const topic = [...argv];
+    let json = false;
     let workspaceArg: string | undefined;
     let identityArg: string | undefined;
-    while (topic[0] === '--workspace' || topic[0] === '--identity') {
-      const [flag, value] = topic.splice(0, 2);
-      if (!value || value.startsWith('--')) refuse(`missing value for ${flag}`);
-      if (flag === '--workspace') {
-        if (workspaceArg !== undefined) refuse('duplicate --workspace');
-        workspaceArg = value;
-      } else {
-        if (identityArg !== undefined) refuse('duplicate --identity');
-        identityArg = value;
+    while (topic.length) {
+      const token = topic[0];
+      if (token === '--json') {
+        json = true;
+        topic.shift();
+        continue;
       }
+      if (token === '--workspace' || token === '--identity') {
+        const [flag, value] = topic.splice(0, 2);
+        if (!value || value.startsWith('--'))
+          refuse(`missing value for ${flag}`);
+        if (flag === '--workspace') {
+          if (workspaceArg !== undefined) refuse('duplicate --workspace');
+          workspaceArg = value;
+        } else {
+          if (identityArg !== undefined) refuse('duplicate --identity');
+          identityArg = value;
+        }
+        continue;
+      }
+      if (token === '--') {
+        topic.shift();
+        break;
+      }
+      break;
+    }
+    // `--json` is recognized anywhere before an explicit `--`; everything after
+    // that marker is a literal operand, including a payload named `--json`.
+    for (let i = 1; i < topic.length;) {
+      if (topic[i] === '--') {
+        topic.splice(i, 1);
+        break;
+      }
+      if (topic[i] === '--json') {
+        json = true;
+        topic.splice(i, 1);
+      } else i++;
     }
     const aliasIndex = topic[0] === 'help' ? 1 : 0;
     if (topic[aliasIndex] === 'login')
@@ -741,7 +764,11 @@ export async function main(
       });
       if (rendered) {
         console.log(json ? JSON.stringify(rendered.json) : rendered.text);
-        return 0;
+        return command === 'doctor' &&
+          object(rendered.json) &&
+          rendered.json.ok === false
+          ? 1
+          : 0;
       }
       if (command === 'onboarding') {
         if (
@@ -983,6 +1010,7 @@ export async function main(
           (((b === 'at' || b === 'every') && args.length === 5) ||
             ((b === 'calendar' || b === 'before') && args.length === 6))
         ) {
+          await idle();
           trail.record('owner.attempt', {
             identity: ws.identity,
             command: 'reminder.add',
@@ -1026,6 +1054,7 @@ export async function main(
           (a === 'pause' || a === 'resume' || a === 'cancel') &&
           args.length === 2
         ) {
+          await idle();
           const row = {
             identity: ws.identity,
             command: `reminder.${a}`,
@@ -1097,9 +1126,16 @@ export async function main(
         const rest = args.slice(1);
         let version: string | undefined;
         if (operation === 'undo' && rest.length > 1) {
-          // An exact ID leaves one optional version; a title may contain spaces.
-          if (/^[1-9][0-9]{0,11}$/u.test(rest.at(-1)!)) version = rest.pop();
-          else if (uuid.test(rest[0] ?? '')) refuse('invalid snapshot order');
+          // An exact ID leaves one optional version; a title may end in a number.
+          if (!rest.at(-1)?.trim()) refuse('invalid snapshot order');
+          const fullRef = rest.join(' ').trim();
+          const existing = new RecordStore(ws, 'lists').checklistRecord(
+            fullRef,
+          );
+          if (!existing && /^[1-9][0-9]{0,11}$/u.test(rest.at(-1)!))
+            version = rest.pop();
+          else if (!existing && uuid.test(rest[0] ?? ''))
+            refuse('invalid snapshot order');
         }
         const item =
           operation === 'show' || operation === 'undo' ? undefined : rest.pop();

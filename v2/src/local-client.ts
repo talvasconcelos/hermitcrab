@@ -15,7 +15,11 @@ export interface LocalOptions {
 // The terminal is a local channel of the gateway. Start the owner-only gateway
 // when it is not already listening; it keeps the workspace lock and scheduler.
 export async function ensureGateway(ws: Workspace) {
-  if ((await gatewayState(ws)).running) return;
+  try {
+    if ((await gatewayState(ws)).running) return;
+  } catch {
+    // A transient probe failure must not abort startup; continue to spawn/wait.
+  }
   const account = gatewayConfig(ws, true).nostr?.pubkey;
   if (account) {
     const key = nostrKey(ws.root, nostrKeyPath(ws));
@@ -44,13 +48,29 @@ export async function ensureGateway(ws: Workspace) {
       env: { ...process.env, NODE_OPTIONS: '' },
     },
   );
+  let spawnError: Error | undefined;
+  child.once('error', (error) => {
+    spawnError = error;
+  });
   child.unref();
   const deadline = Date.now() + 20_000;
+  let lastError: unknown;
   while (Date.now() < deadline) {
-    if ((await gatewayState(ws)).running) return;
+    if (spawnError) break;
+    try {
+      if ((await gatewayState(ws)).running) return;
+    } catch (error) {
+      lastError = error;
+    }
     await sleep(100);
   }
-  refuse('gateway did not start; run `gateway` in another terminal to see why');
+  const detail =
+    spawnError?.message ??
+    (lastError instanceof Error ? lastError.message : undefined);
+  refuse(
+    'gateway did not start; run `gateway` in another terminal to see why' +
+      (detail ? ` (${detail})` : ''),
+  );
 }
 
 type Event = Record<string, unknown>;
@@ -95,7 +115,7 @@ export interface LocalConnection {
 
 export async function connectGateway(ws: Workspace) {
   try {
-    return await connectLocal(ws, 1_000);
+    return await connectLocal(ws, 1_000, 2_000);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'ENOENT' || code === 'ECONNREFUSED') return;
@@ -145,6 +165,7 @@ export async function gatewayState(
 export async function connectLocal(
   ws: Workspace,
   timeoutMs = 10 * 60 * 1_000,
+  requestTimeoutMs = timeoutMs,
 ): Promise<LocalConnection> {
   const socket: Socket = createConnection(localSocket(ws));
   socket.setEncoding('utf8');
@@ -167,24 +188,30 @@ export async function connectLocal(
   const deliver = (event: Event) => {
     if (event.type === 'reminder') {
       if (reminder) {
-        reminder(event);
-        if (!socket.destroyed && typeof event.id === 'string')
-          socket.write(
-            JSON.stringify({ type: 'reminder-ack', id: event.id }) + '\n',
-          );
+        try {
+          reminder(event);
+        } catch {
+          // Never let a listener failure crash the client or block acknowledgment.
+        }
       }
+      if (!socket.destroyed && typeof event.id === 'string')
+        socket.write(
+          JSON.stringify({ type: 'reminder-ack', id: event.id }) + '\n',
+        );
       return;
     }
     if (!pending) return;
     if (pending.done(event)) pending = undefined;
-    else pending.pass?.(event);
+    else {
+      try {
+        pending.pass?.(event);
+      } catch {
+        // Ignore progress listener failures.
+      }
+    }
   };
   socket.on('data', (chunk: string) => {
     buffer += chunk;
-    if (buffer.length > 4 * 1024 * 1024) {
-      socket.destroy();
-      return;
-    }
     for (;;) {
       const newline = buffer.indexOf('\n');
       if (newline === -1) break;
@@ -198,6 +225,11 @@ export async function connectLocal(
         continue;
       }
       if (typeof event === 'object' && event !== null) deliver(event as Event);
+    }
+    if (buffer.length > 4 * 1024 * 1024) {
+      pending?.fail('local gateway message too large');
+      pending = undefined;
+      socket.destroy();
     }
   });
   socket.on('close', () => {
@@ -214,14 +246,24 @@ export async function connectLocal(
     onEvent?: (event: Event) => void,
   ) =>
     new Promise<Event>((resolve, reject) => {
+      if (socket.destroyed) {
+        reject(new Error('local gateway unavailable'));
+        return;
+      }
       if (pending) {
         reject(new Error('another local request is still running'));
         return;
       }
       const timer = setTimeout(() => {
         pending = undefined;
+        try {
+          socket.write(JSON.stringify({ type: 'cancel' }) + '\n');
+        } catch {
+          /* Connection already gone. */
+        }
+        socket.destroy();
         reject(new Error('local gateway did not answer'));
-      }, timeoutMs);
+      }, requestTimeoutMs);
       pending = {
         pass: onEvent,
         done: (event) => {

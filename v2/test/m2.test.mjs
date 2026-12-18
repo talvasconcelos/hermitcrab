@@ -821,7 +821,7 @@ test(
     symlinkSync(bundle, join(paths, 'symlink'));
     refused(
       runAt(target, 'alpha', 'archive', 'import', join(paths, 'symlink')),
-      /unsafe workspace path/,
+      /archive path must be outside the workspace with a canonical parent/,
     );
     assert.equal(ok(target, 'archive', 'import', bundle).status, 'imported');
     const edited = readFileSync(fact(target), 'utf8').replace(

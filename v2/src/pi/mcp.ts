@@ -19,9 +19,15 @@ import {
   type Workspace,
 } from '../workspace.js';
 
+// Shared MCP policy limits: config read cap, per-call arguments cap and the
+// request deadline used for both the abort signal and the transport timeout.
+const mcpConfigBytes = 32 * 1024;
+const mcpArgumentsBytes = 32 * 1024;
+const mcpRequestTimeoutMs = 15_000;
+
 function routes(ws: Workspace) {
   ws.authorize();
-  const raw = boundedBytes(join(ws.state, 'mcp.json'), 32 * 1024);
+  const raw = boundedBytes(join(ws.state, 'mcp.json'), mcpConfigBytes);
   if (!raw) return [];
   let value: unknown;
   try {
@@ -100,12 +106,12 @@ export function workspaceMcpTools(
         recheck();
         if (action === 'call' && (!tool || !allowed.includes(tool)))
           refuse('MCP tool is not allowed');
-        if (args && Buffer.byteLength(JSON.stringify(args)) > 32 * 1024)
+        if (args && Buffer.byteLength(JSON.stringify(args)) > mcpArgumentsBytes)
           refuse('MCP arguments exceed the size limit');
         const token =
           tokenEnv === undefined ? undefined : process.env[tokenEnv];
         if (tokenEnv && !token) refuse('MCP server credential is missing');
-        const limit = AbortSignal.timeout(15_000);
+        const limit = AbortSignal.timeout(mcpRequestTimeoutMs);
         const signal = context.abortSignal
           ? AbortSignal.any([context.abortSignal, limit])
           : limit;
@@ -131,7 +137,7 @@ export function workspaceMcpTools(
         const client = new McpClient({
           name: 'HermitCrab',
           version: '2',
-          requestTimeoutMs: 15_000,
+          requestTimeoutMs: mcpRequestTimeoutMs,
         });
         try {
           signal.throwIfAborted();
@@ -179,9 +185,10 @@ export function workspaceMcpTools(
             ],
           };
         } finally {
-          // The config recheck below must not replace whatever this call
-          // produced; every path already rechecked before returning a result.
-          await client.close();
+          // Cleanup must not mask the result or refusal produced above: close()
+          // may send a session DELETE through fetch(), where recheck() or the
+          // abort signal can throw.
+          await client.close().catch(() => undefined);
         }
       },
     }),

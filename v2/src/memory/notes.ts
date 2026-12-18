@@ -75,9 +75,14 @@ export function claimIdOf(
 export function containsTokens(
   haystack: readonly string[],
   needle: readonly string[],
+  from = 0,
 ) {
   if (!needle.length) return -1;
-  outer: for (let i = 0; i + needle.length <= haystack.length; i++) {
+  outer: for (
+    let i = Math.max(0, from);
+    i + needle.length <= haystack.length;
+    i++
+  ) {
     for (let j = 0; j < needle.length; j++)
       if (haystack[i + j] !== needle[j]) continue outer;
     return i;
@@ -103,14 +108,16 @@ export function residualText(
   claims: readonly Pick<Claim, 'text'>[],
 ) {
   const tokens = wordTokens(body);
+  // The token list never changes across claims; searching it by offset keeps
+  // this linear instead of re-slicing (and rebuilding) per occurrence.
+  const haystack = tokens.map((token) => token.term);
   const covered = new Array<boolean>(tokens.length).fill(false);
   for (const claim of claims) {
     const needle = terms(claim.text);
     if (!needle.length) continue;
-    const haystack = tokens.map((token) => token.term);
     let from = 0;
     while (from <= haystack.length - needle.length) {
-      const at = containsTokens(haystack.slice(from), needle);
+      const at = containsTokens(haystack, needle, from);
       if (at < 0) break;
       const start = from + at;
       for (let i = start; i < start + needle.length; i++) covered[i] = true;
@@ -162,7 +169,7 @@ export function dedupeClaims(claims: readonly Claim[]): Claim[] {
 }
 
 export function informativeTerms(text: string) {
-  return [...new Set(terms(text).filter((term) => term.length > 0))];
+  return [...new Set(terms(text))];
 }
 
 export interface RelatedRecord {
@@ -240,7 +247,11 @@ export function rankRelated(
     const reasons: string[] = [];
     let score = 0;
     let exact = false;
-    if (fingerprint(doc.record.body) === inputFingerprint) {
+    if (
+      inputFingerprint &&
+      key(input.body) &&
+      fingerprint(doc.record.body) === inputFingerprint
+    ) {
       score += 1000;
       exact = true;
       reasons.push('fingerprint');
