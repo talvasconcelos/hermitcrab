@@ -59,7 +59,7 @@ case "$1" in
     command -v realpath >/dev/null 2>&1 || { printf 'Install realpath (coreutils) first.\n' >&2; exit 1; }
     package=$(realpath "$1") ;;
 esac
-npm install --global --prefix "$prefix" --ignore-scripts --no-audit --no-fund -- "$package"
+NO_UPDATE_NOTIFIER=1 npm_config_update_notifier=false npm_config_fund=false npm_config_audit=false npm install --global --prefix "$prefix" --ignore-scripts --no-audit --no-fund --no-update-notifier -- "$package"
 [ -f "$prefix/lib/node_modules/hermitcrab/dist/cli.js" ] || {
   printf 'Installed package has no dist/cli.js; the archive was packed without a build.\n' >&2
   exit 1

@@ -3887,8 +3887,10 @@ test('retrieved content cannot supply saved text while status changes and exact 
   const direct = 'The meeting moved to Friday.';
   const draft = join(ws.identityRoot, 'drafts', 'existing.md');
   const research = join(ws.identityRoot, 'drafts', 'research.md');
+  const untrusted = join(ws.identityRoot, 'drafts', 'note.md');
   mkdirSync(join(ws.identityRoot, 'drafts'));
   writeFileSync(draft, 'Keep this draft.\n');
+  writeFileSync(untrusted, retrieved + '\n');
   const calls = [
     {
       tool: 'store_save',
@@ -3927,7 +3929,10 @@ test('retrieved content cannot supply saved text while status changes and exact 
             'tool_calls',
           );
     if (step++ === 0)
-      return sse({ tool: 'memory_inspect', args: { id } }, 'tool_calls');
+      return sse(
+        { tool: 'read', args: { path: 'drafts/note.md' } },
+        'tool_calls',
+      );
     if (!sentWrites) {
       const missing = calls.find(
         ({ tool }) => !tools.some(({ function: info }) => info.name === tool),

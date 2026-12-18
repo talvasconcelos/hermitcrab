@@ -1095,15 +1095,23 @@ export async function openRuntime(
       'tool_search',
       'assistant_name',
       'remember',
+      'memory_recall',
+      'memory_inspect',
       'memory_save',
       'memory_correct',
+      'whats_left',
       'record_status',
+      'store_list',
+      'store_read',
       'store_save',
       'store_correct',
+      'list_items',
       'list_add',
       'list_check',
       'list_uncheck',
       'list_remove',
+      'follow_ups',
+      'person_profile',
       'journal_append',
       'reminder_create',
       'schedule_action',
@@ -1919,7 +1927,7 @@ export async function openRuntime(
         defineTool({
           name: 'memory_correct',
           description:
-            'Edit one inspected record. Cannot merge. Append only a detail of this fact; save independent facts separately. Use body to replace one paragraph. Preserve unrelated facts. Copy one unique exact span from current unquoted input, no rewriting; ask if missing/repeated. For a task or goal, also set due and/or priority (p1 high, p2 normal, p3 low); due and body commit atomically. Do not retry unresolved corrections.',
+            'Edit one inspected record matching the stated entity. Cannot merge. Append only a detail of this fact. Use body to replace one paragraph, with replace set to the exact old paragraph. Copy one unique exact span verbatim from current unquoted input; ask if missing or repeated. Tasks/goals: set due/priority; omit body for date-only changes. Never copy an instruction into body or append; ask for the corrected fact. Do not retry unresolved corrections.',
           parameters: obj({
             id: str(),
             revision: str(),
@@ -2122,7 +2130,7 @@ export async function openRuntime(
         defineTool({
           name: 'store_save',
           description:
-            'Save one record to an everyday store. Knowledge is a library: pass the collection that fits the material, and notes when uncertain. For a named checklist, list_add creates one by name and appends to it later. Removals and irreversible changes are owner-only and have no model tool.',
+            'Save one record to an everyday store, including a project when the user asks to create or record one. Knowledge is a library: pass the collection that fits the material, and notes when uncertain. For a named checklist, list_add creates one by name and appends to it later; use list_check, list_uncheck or list_remove to change checklist items. Deleting a whole record or other irreversible changes are owner-only and have no model tool.',
           parameters: obj({
             store: storeField,
             title: str(),
@@ -2210,12 +2218,18 @@ export async function openRuntime(
         defineTool({
           name: 'store_correct',
           description:
-            'Replace the Markdown body of a projects or lists record, or the body and/or contact role of a people record, by exact ID and revision from inspection. Copy one unique exact span from current unquoted input, no rewriting; ask if missing/repeated. Do not retry a stale correction.',
+            'Replace one line or paragraph of a projects, lists or people record by exact ID and revision from store_read; set replace to the exact old line or paragraph and body to the new text. Copy one unique exact span from current unquoted input, no rewriting; ask if missing/repeated. Do not paste an instruction sentence into the body. Do not retry a stale correction.',
           parameters: obj({
             store: oneOf(['projects', 'lists', 'people']),
             id: str(),
             revision: str(),
             body: opt(str()),
+            replace: opt(
+              str({
+                description:
+                  'Exact old line or paragraph from store_read to replace with body. Required for multi-paragraph records.',
+              }),
+            ),
             role: opt(
               str({
                 description: 'New contact role for a people record.',
@@ -2238,13 +2252,22 @@ export async function openRuntime(
                 if (args.store === 'people') {
                   if (args.body === undefined && args.role === undefined)
                     refuse('supply body or role for a people record');
+                  if (args.body === undefined && args.replace !== undefined)
+                    refuse('replace requires body', 'bad_argument');
                   const item = records.show(args.id);
+                  const edit =
+                    args.replace !== undefined
+                      ? { replace: args.replace }
+                      : args.body !== undefined
+                        ? {}
+                        : undefined;
                   return records.update(
                     args.id,
                     args.revision,
                     args.body === undefined ? item.body : args.body,
                     args.role !== undefined ? { role: args.role } : undefined,
                     source,
+                    edit,
                   );
                 }
                 if (args.role !== undefined)
@@ -2256,6 +2279,11 @@ export async function openRuntime(
                   args.body,
                   undefined,
                   source,
+                  {
+                    ...(args.replace !== undefined
+                      ? { replace: args.replace }
+                      : {}),
+                  },
                 );
               },
             ),
@@ -3590,6 +3618,49 @@ export async function openRuntime(
     await (await writer.conversation(id, ctx))!.reset(undefined, ctx);
     return { ref: scopeOf(store.ws) + id, status: 'reset' };
   };
+  const recordExchange = async (
+    id: Conversation['id'],
+    user: string,
+    reply: string,
+  ) => {
+    store.ws.authorize();
+    writer ??= await open(false);
+    const conv = await writer.conversation(id, ctx);
+    if (!conv || (await conv.commit((tx) => tx.conversation(id), ctx))?.owner)
+      return;
+    const model = (await conv.agent(ctx)).model;
+    await conv.commit(async (tx) => {
+      await tx.appendEntry(id, {
+        kind: 'hermitcrab.local-exchange',
+        model: [
+          { role: 'user', content: user, timestamp: clock() },
+          {
+            role: 'assistant',
+            content: [{ type: 'text', text: reply }],
+            api: 'hermitcrab-local',
+            provider: model?.provider ?? 'local',
+            model: model?.modelId ?? 'local',
+            usage: {
+              input: 0,
+              output: 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 0,
+              cost: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                total: 0,
+              },
+            },
+            stopReason: 'stop',
+            timestamp: clock(),
+          },
+        ],
+      });
+    }, ctx);
+  };
   const turn = async (
     input:
       | {
@@ -4177,6 +4248,7 @@ export async function openRuntime(
     harness,
     close,
     turn,
+    recordExchange,
     async usage() {
       store.ws.authorize();
       return (

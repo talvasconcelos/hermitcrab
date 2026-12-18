@@ -99,6 +99,7 @@ const sleepInputLimit = 24_000;
 const sleepResponseLimit = 16_000;
 const sleepTimeout = 90_000;
 const inputLimit = 12;
+const sleepTurnLimit = 128;
 const textLimit = 3_000;
 const sleepIdle = 30 * 60_000;
 const sha256 = /^[a-f0-9]{64}$/u;
@@ -256,7 +257,7 @@ function reviewTurn(
       sourceSentence(text, sentence) &&
       !/^[\p{Quotation_Mark}`]|[\p{Quotation_Mark}`]$/u.test(sentence),
   );
-  const excerpt = answer.slice(0, 1500).replace(/[\ud800-\udbff]$/u, '');
+  const excerpt = answer.slice(0, 160).replace(/[\ud800-\udbff]$/u, '');
   return { ref, text, answer: excerpt, sentences, tools, at: user.timestamp };
 }
 
@@ -372,6 +373,11 @@ export async function prepareSleep(store: MemoryStore) {
     refuse('Sleep suppression changed');
   const snapshot = store.readSnapshot();
   const saved = new Set<string>();
+  for (const body of store.historyBodies()) {
+    saved.add(fingerprint(body));
+    for (const sentence of splitSentences(body))
+      saved.add(fingerprint(sentence));
+  }
   const records = snapshot
     .list()
     .flatMap(({ id }) => {
@@ -474,7 +480,7 @@ export async function prepareSleep(store: MemoryStore) {
       entryId: row.entryId,
       answerId: row.answerId,
     });
-    if (turns.length === inputLimit) break;
+    if (turns.length === sleepTurnLimit) break;
   }
   const byId = new Map(records.map((record) => [record.id, record]));
   const label = (id: string) => {
@@ -852,7 +858,7 @@ function validateSleepAdmission(
         value.attempts > 1)) ||
     (value.usage !== undefined && !object(value.usage)) ||
     !Array.isArray(value.turns) ||
-    value.turns.length > inputLimit ||
+    value.turns.length > sleepTurnLimit ||
     !Array.isArray(value.notes) ||
     value.notes.length > inputLimit ||
     !Array.isArray(value.pairs) ||
@@ -1932,7 +1938,7 @@ function validateSleepJournal(
     !sleepDay.test(raw.day) ||
     !Array.isArray(raw.turns) ||
     raw.turns.length < 1 ||
-    raw.turns.length > inputLimit ||
+    raw.turns.length > sleepTurnLimit ||
     raw.turns.some(
       (label) =>
         typeof label !== 'number' ||
@@ -3068,8 +3074,7 @@ export function memoryReviewChat(store: MemoryStore, clock: Clock) {
     const tokens = trimmed ? trimmed.split(/\s+/u) : [];
     const command = tokens[0] === '/review';
     if (tokens[0] === '/cancel' && tokens.length === 1) {
-      if (preview || route.startsWith('local:'))
-        return 'Memory action cancelled.';
+      if (preview) return 'Memory action cancelled.';
       return;
     }
     if (!command) return;

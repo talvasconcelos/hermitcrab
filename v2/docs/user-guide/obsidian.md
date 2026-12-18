@@ -109,7 +109,7 @@ The body below the frontmatter is the content the assistant reads.
 
 ## Navigate memories and journal entries
 
-Start with `Index.md`. It lists generated links by category, for example `[[memory/facts/likes-oolong-tea-...]]`. Clicking one opens the record. The index is a convenience, not the source of truth: it can be rebuilt from the records at any time with `hc index rebuild`, and hand edits to it are lost the next time it is rebuilt.
+If `Index.md` is not present yet, generate it with `hc index rebuild`. Then start with `Index.md`: it lists generated links by category, for example `[[memory/facts/likes-oolong-tea-...]]`. Clicking one opens the record. The index is a convenience, not the source of truth: it can be rebuilt from the records at any time with `hc index rebuild`, and hand edits to it are lost the next time it is rebuilt.
 
 To move from a record to its day, open the `journal` property. Memory records carry a wikilink such as `"[[journal/2026-12-13]]"`; clicking it opens that day's journal. Journal files are append-only narratives with a timestamped heading per entry. They are not rewritten by the assistant, so editing an old entry is possible but unusual; prefer adding a new note.
 

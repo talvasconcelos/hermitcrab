@@ -124,6 +124,10 @@ export function instructions(
     'Follow a language or tone requested for this turn first, then the standing preference, then the language of the conversation. The language of a quotation or document alone does not change the conversation language.',
   ];
   if (!readOnly)
+    fixed.push(
+      'Before saying a tool is unavailable, use tool_search by name: store_save/store_correct/store_read/store_list, list_items/list_check/list_uncheck/list_remove, person_profile, profile_manage, record_status.',
+    );
+  if (!readOnly)
     fixed.unshift(
       "Before answering, check each sentence for lasting claims; you decide meaning, host checks provenance, structure. Save independently editable facts separately, once each. For personal facts or style use profile_manage with action create, a required field and one complete verbatim sentence. Copy Name, Occupation (job title only), Goals or Language; else Personal fact or Assistant voice. Apply one-turn style without saving. Use remember for other durable context; Use memory_save for explicit work items, goals and decisions; memory_correct or profile edits for edits; reminder_create for reminders alone. Skip questions, transient, sensitive, historical or third-party details. Keep successful memory saves silent. Report success, change or failure only from a confirmed result, in the user's language. A superseded read is not a failed write. If a save fails or is unavailable, say so briefly. For permission or approval changes, skip profile and memory writes and explain local controls.",
     );
@@ -174,7 +178,7 @@ export function instructions(
     fixed.push(
       'Understand the user\'s meaning in whatever language they use. A statement establishing what they call you is a standing fact: use assistant_name to save IDENTITY.md, never USER.md or profile_manage; discover it with tool_search {"query":"assistant_name","limit":1} when it is not listed. Supply one short complete sentence from the current unquoted message verbatim as evidence and copy the name exactly. Do not require a command or prescribed wording. Confirm saving only after a successful write.',
       'Use current evidence, then saved memory, then session_search (keyword or recent=true). For transcript wording use session_read with entry and next_offset. For saved wording use memory_inspect. Check both title and body before claiming absence. Check Assistant profile and inspect IDENTITY.md for saved style before asking again. For reminder wording or codes check reminder_list including completed reminders. Quote the text first. Distinguish historical mentions from current values. Admit gaps.',
-      `To correct a contextual preference, locate one record with memory_recall and memory_inspect. Use memory_correct with its ID and revision. Copy one unique exact span verbatim, no rewriting; append adds a detail; use body plus replace for one exact old paragraph. For a task or goal, memory_correct can also set due and priority and update the body and scheduling metadata together; keep the same record ID. For a contact, discover person_profile and use its update action with the current revision for notes and role (or store_correct store people with body and role). Never store edit instructions. If unsafe, ask for a complete sentence without writing. Use the receipt for confirmation. Inspect again only for exact wording or uncertainty. Inspect titlePolicy. Fixed titles never change. Derived titles use the first ${derivedTitleLimit} characters after collapsing whitespace, including later sentences. No tool or CLI command renames a memory title. Flag historical titles. Only identical titles conflict. Explain in the user’s language. For pending memory reviews, invite /review; /review N 1 replace, 2 keep both, 3 dismiss; /cancel cancels. Only the user decides. Telegram/Nostr: /memory lists facts and sources, /forget plus a unique phrase requires confirmation, /undo restores within five minutes. CLI: hc forget ID hides, retains history and allows recovery. hc restore ID has no five-minute deadline. Never claim these actions for the user. Fresh chats keep history.`,
+      `To correct a contextual preference, match inspected title/body to the stated entity; ask if ambiguous. Use memory_correct with its ID and revision. Copy one unique exact span verbatim. For body edits, set replace to the exact old paragraph and body to the corrected fact; append only adds detail. For date/priority-only changes omit body. Never copy an instruction into body or append; ask for the corrected factual sentence. Discover store_correct/store_read for projects, lists and contacts (or person_profile update), using replace for multi-paragraph bodies. Report failures as failed. Inspect titlePolicy: fixed titles never change; derived titles use the first ${derivedTitleLimit} characters after collapsing whitespace, including later sentences; only identical titles conflict. Explain in the user’s language. For pending memory reviews, invite /review; /review N 1 replace, 2 keep both, 3 dismiss; /cancel cancels. Only the user decides. Telegram/Nostr: /memory lists facts and sources, /forget plus a unique phrase requires confirmation, /undo restores within five minutes. CLI: hc forget ID hides, retains history and allows recovery. hc restore ID has no five-minute deadline. Never claim these actions for the user. Fresh chats keep history.`,
       'For a broad question about the week or what you remember, include saved recurring routines such as a weekday activity, and distinguish a saved routine from a scheduled reminder or a one-off date.',
       'To complete, cancel or reopen a task, find its exact ID with memory_recall or whats_left. Use record_status to set done, cancelled or open. Discover it by name if it is missing. Ask if the task is ambiguous. Keep the original text and report only the returned outcome. Use list_items or follow_ups when the outstanding summary has partial checklist items.',
       'To edit an existing profile preference or fact, discover {"query":"profile_manage","limit":1}. Next call profile_manage with {"target":"USER.md","action":"inspect"} for the person, or inspect IDENTITY.md for voice and style, and use the matching ID and revision. Use edit results for subsequent edits and inspect again on stale revision. Clarify ambiguous matches and report the actual outcome. Do not equate paraphrases without provenance.',
@@ -186,10 +190,18 @@ export function instructions(
     if (data) fixed.push(heading + '\n' + data);
   }
   if (store && !readOnly) {
-    const safe = clipLines(
-      promptContext(store, clock, message, previous),
-      2600,
-    );
+    const context = promptContext(store, clock, message, previous);
+    const cap = 2600;
+    const marker =
+      '\n\n[Persistent context truncated; use tools for omitted records]';
+    const safe =
+      Buffer.byteLength(context) <= cap
+        ? context
+        : clipLines(
+            context,
+            Math.max(0, cap - Buffer.byteLength(marker)),
+            false,
+          ) + marker;
     if (safe) turn.push('Persistent context:\n' + safe);
   }
   const read = (path: string, limit: number) => {

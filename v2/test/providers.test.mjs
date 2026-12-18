@@ -476,7 +476,7 @@ test('a refused correction exposes only current source sentences and accepts an 
   });
   const calls = [
     {
-      name: 'memory_recall',
+      name: 'session_search',
       arguments: JSON.stringify({ query: 'hallway paint' }),
     },
     correct('Hallway paint: Dune-48.'),

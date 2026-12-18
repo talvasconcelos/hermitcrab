@@ -144,7 +144,7 @@ and relevant changed notes, then may save grounded facts, reversible topic
 merges, one behaviour lesson, a profile promotion and a partial-day journal entry.
 It runs at most once per local day after 30 minutes of inactivity, including manual
 `hc tick`, and never retries automatically. Input is capped at 24,000 characters,
-output at 2,048 tokens, and elapsed time at 90 seconds.
+output at 16,384 tokens, and elapsed time at 90 seconds.
 
 If the model is hosted, that combined evidence leaves the machine. Selecting a
 hosted Sleep model requires separate combined-evidence and cost disclosure and

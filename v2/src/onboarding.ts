@@ -177,7 +177,11 @@ export function personalProfileTitle(
   evidence: string,
 ) {
   const text = label(value, 180);
-  if (text && evidence.includes(text) && !text.includes('<!--'))
+  if (
+    text &&
+    evidence.toLowerCase().includes(text.toLowerCase()) &&
+    !text.includes('<!--')
+  )
     return `${field}: ${text}`;
 }
 
@@ -477,11 +481,11 @@ export class Onboarding {
   private factLookup() {
     const facts = new Map<
       string,
-      ReturnType<MemoryStore['show']> | undefined
+      ReturnType<MemoryStore['showSource']> | undefined
     >();
     return (source: string) => {
       if (!facts.has(source)) {
-        let value: ReturnType<MemoryStore['show']> | undefined;
+        let value: ReturnType<MemoryStore['showSource']> | undefined;
         try {
           value = new MemoryStore(this.ws).showSource(source);
         } catch (error) {
@@ -495,19 +499,23 @@ export class Onboarding {
   private visibleLine(
     target: Target,
     line: string,
-    facts: (source: string) => ReturnType<MemoryStore['show']> | undefined,
+    facts: (
+      source: string,
+    ) => ReturnType<MemoryStore['showSource']> | undefined,
   ) {
     if (target === 'USER.md' && blankPersonalField(line)) return;
     const source = preferenceSource.exec(line)?.[1];
     if (!source) return line;
     const fact = facts(source);
+    const display = displayLine(line);
     if (
       fact?.category === 'facts' &&
-      (bullet(fact.body) === displayLine(line) ||
+      (bullet(fact.body) === display ||
         (target === 'USER.md' &&
-          sourcedPersonalBullet(fact.title, fact.body) === displayLine(line)))
+          sourcedPersonalBullet(fact.title, fact.body) === display) ||
+        fact.claims?.some((claim) => bullet(claim.text) === display))
     )
-      return displayLine(line);
+      return display;
     return undefined;
   }
 

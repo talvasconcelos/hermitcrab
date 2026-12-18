@@ -888,6 +888,10 @@ export class MemoryStore {
     const fact = active ?? archived;
     if (!fact || this.suppressed(id, fact.body))
       refuse('fact not found', 'fact_not_found');
+    const claims = claimsOf(fact).map(({ id: claimId, text }) => ({
+      id: claimId,
+      text,
+    }));
     return {
       id,
       category: fact.category,
@@ -897,7 +901,35 @@ export class MemoryStore {
       body: fact.body,
       status: statusOf(fact, fact.category),
       ...scheduleOf(fact),
+      ...(claims.length ? { claims } : {}),
     };
+  }
+
+  // Current and historical record bodies for foreground-aware background work.
+  // This is identity-local read data; it never leaks into prompts on its own.
+  historyBodies() {
+    const bodies = new Set<string>();
+    const active = this.scan();
+    const archived = this.archivedScan();
+    const seen = new Set<string>();
+    for (const fact of [...active.values(), ...archived.values()]) {
+      bodies.add(fact.body);
+      if (seen.has(fact.id)) continue;
+      seen.add(fact.id);
+      const dir = this.versions(fact.id);
+      if (!dir) continue;
+      for (const name of readdirSync(folder(dir))) {
+        if (!name.endsWith('.md')) continue;
+        const raw = bytes(join(dir, name));
+        if (!raw) continue;
+        try {
+          bodies.add(record(raw).body);
+        } catch (error) {
+          if (!(error instanceof Refusal)) throw error;
+        }
+      }
+    }
+    return [...bodies];
   }
 
   // Resolve optional claim metadata to original record revisions without
@@ -1970,7 +2002,14 @@ export class MemoryStore {
       facts.some((fact) => fact.category !== category)
     )
       refuse('consolidation requires one durable note category');
-    for (const fact of facts) this.clearToWrite(fact.id);
+    for (const fact of facts) {
+      if (!claimsOf(fact).length && /\r?\n[ \t]*\r?\n/u.test(fact.body.trim()))
+        refuse(
+          'consolidation requires claim metadata for a multi-paragraph note; review the mixed note first',
+          'unsupported_proposal',
+        );
+      this.clearToWrite(fact.id);
+    }
     const survivor = facts.find((fact) => fact.id === survivorId)!;
     const ordered = [
       survivor,

@@ -654,6 +654,7 @@ export class RecordStore {
     body: string,
     contact?: ContactFields,
     source?: string,
+    edit?: { replace?: string },
   ) {
     if (
       (this.name !== 'lists' && this.name !== 'scratchpads' && !body.trim()) ||
@@ -672,10 +673,47 @@ export class RecordStore {
     const facts = this.requireReadable();
     const item = this.item(id, facts);
     if (item.revision !== revision) refuse('stale revision');
+    let nextBody = body;
+    if (edit) {
+      if (edit.replace !== undefined) {
+        const target = edit.replace.trim();
+        const parts = item.body.split(/(\r?\n[ \t]*\r?\n)/u);
+        const paragraphMatches = parts.flatMap((part, index) =>
+          index % 2 === 0 && part.trim() && part.trim() === target
+            ? [index]
+            : [],
+        );
+        if (paragraphMatches.length === 1) {
+          parts[paragraphMatches[0]] = body;
+          nextBody = parts.join('');
+        } else {
+          const lines = item.body.split(/(\r?\n)/u);
+          const lineMatches = lines.flatMap((part, index) =>
+            index % 2 === 0 && part.trim() && part.trim() === target
+              ? [index]
+              : [],
+          );
+          if (lineMatches.length !== 1)
+            refuse(
+              'Nothing changed. Set replace to one unique complete old line or paragraph from store_read, and body to the new user text. Never replace the entire multi-paragraph record.',
+              'bad_argument',
+            );
+          lines[lineMatches[0]] = body;
+          nextBody = lines.join('');
+        }
+      } else if (/\r?\n[ \t]*\r?\n/u.test(item.body.trim())) {
+        refuse(
+          'Nothing changed. Multi-paragraph corrections require replace set to one unique complete old line or paragraph from store_read.',
+          'bad_argument',
+        );
+      }
+    }
+    if (nextBody.length > 32_768 || nextBody.includes('\0'))
+      refuse('invalid correction body');
     let raw: Buffer =
       this.name === 'people' && contact
-        ? contactRecord(item, body, contact)
-        : Buffer.from(item.header + body);
+        ? contactRecord(item, nextBody, contact)
+        : Buffer.from(item.header + nextBody);
     if (raw.equals(item.raw)) return { status: 'unchanged', id, revision };
     if (source !== undefined) raw = withSourceOnce(raw, source);
     this.snapshot(item);

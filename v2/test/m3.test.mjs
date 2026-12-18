@@ -20,7 +20,7 @@ import { sha } from '../dist/workspace.js';
 const base = fileURLToPath(new URL('.', import.meta.url));
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const id = '448cede0-ec61-42b1-83c0-95bd861533a4';
-const body = 'ALPHA_PRIVATE prefers oolong tea. See [[fixture-note]].\n';
+const body = 'ALPHA_PRIVATE prefers oolong tea. See [[fixture-note]]';
 const trail = (root) =>
   join(root, 'system', 'hermitcrab', 'audit', 'audit.jsonl');
 const env = {

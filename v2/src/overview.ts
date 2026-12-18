@@ -280,6 +280,18 @@ export function promptContext(
       shownIds.add(row.id);
       return true;
     });
+    const people = new RecordStore(store.ws, 'people').search(query, 3);
+    if (people.length) supplied = true;
+    if (people.length)
+      sections.push(
+        'Relevant people:\n' +
+          people
+            .map(
+              (row) =>
+                `- ${subjectLabel('contact', 'none')}: ${line(row.title, 120)}: ${line(row.excerpt, 160)}`,
+            )
+            .join('\n'),
+      );
     if (kept.length)
       sections.push(
         'Relevant memory records (saved by the user):\n' +
@@ -329,18 +341,6 @@ export function promptContext(
             .map(
               (row) =>
                 `- ${subjectLabel('project', 'project detail')}: ${line(row.title, 120)}: ${line(row.excerpt, 200)} (project ${row.id})`,
-            )
-            .join('\n'),
-      );
-    const people = new RecordStore(store.ws, 'people').search(query, 3);
-    if (people.length) supplied = true;
-    if (people.length)
-      sections.push(
-        'Relevant people:\n' +
-          people
-            .map(
-              (row) =>
-                `- ${subjectLabel('contact', 'none')}: ${line(row.title, 120)}: ${line(row.excerpt, 160)}`,
             )
             .join('\n'),
       );

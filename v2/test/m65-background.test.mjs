@@ -195,7 +195,7 @@ test('Sleep scans bounded pages and retains unseen turns across restart', async 
       if (seen.length >= 130) break;
       continue;
     }
-    assert.ok(plan.turns.length <= 12);
+    assert.ok(plan.turns.length <= 128);
     assert.ok(plan.prompt.length <= 24000 - sleepInstructions.length);
     const evidence = JSON.parse(plan.prompt);
     for (const [index, turn] of plan.turns.entries()) {
