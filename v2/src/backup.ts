@@ -6,9 +6,9 @@ import {
   cpSync,
   createReadStream,
   createWriteStream,
-  existsSync,
   fstatSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -30,6 +30,7 @@ import {
   object,
   publish,
   refuse,
+  Refusal,
   stat,
   uuid,
   type Workspace,
@@ -63,14 +64,48 @@ async function backupPassphrase(confirm: boolean) {
   }
 }
 
-function safePath(path: string) {
+function safePath(path: string, options: { createParents?: boolean } = {}) {
   const target = resolve(path);
   if (critical.some((root) => target === root || target.startsWith(root + sep)))
-    refuse('path is outside every allowed root');
-  let existing = target;
-  while (!existsSync(existing)) existing = dirname(existing);
-  if (realpathSync(existing) !== existing)
+    refuse('backup path is on a protected system location');
+  const parent = dirname(target);
+  if (!stat(parent)?.isDirectory()) {
+    if (!options.createParents) refuse('backup path parent must exist');
+    // Walk up to the deepest existing ancestor, verify it is a real directory,
+    // then create the missing chain one private directory at a time. A symlink
+    // anywhere in the existing chain, or one planted in a new slot, is refused.
+    const missing: string[] = [];
+    let ancestor = parent;
+    while (!lstatSync(ancestor, { throwIfNoEntry: false })) {
+      missing.unshift(ancestor);
+      const next = dirname(ancestor);
+      if (next === ancestor) break;
+      ancestor = next;
+    }
+    const base = lstatSync(ancestor, { throwIfNoEntry: false });
+    if (!base?.isDirectory() || base.isSymbolicLink())
+      refuse('backup path parent must exist');
+    if (realpathSync(ancestor) !== ancestor)
+      refuse('backup path must not use symlinks');
+    for (const dir of missing) {
+      mkdirSync(dir, { mode: 0o700 });
+      const made = lstatSync(dir, { throwIfNoEntry: false });
+      if (!made?.isDirectory() || made.isSymbolicLink())
+        refuse('backup path must not use symlinks');
+      if (realpathSync(dir) !== dir)
+        refuse('backup path must not use symlinks');
+    }
+  }
+  if (!stat(parent)?.isDirectory()) refuse('backup path parent must exist');
+  if (realpathSync(parent) !== parent)
     refuse('backup path must not use symlinks');
+  const leaf = lstatSync(target, { throwIfNoEntry: false });
+  if (leaf) {
+    if (leaf.isSymbolicLink()) refuse('backup path must not use symlinks');
+    if (leaf.isFile() && leaf.nlink !== 1) refuse('unsafe backup path');
+    if (leaf.isDirectory() && realpathSync(target) !== target)
+      refuse('backup path must not use symlinks');
+  }
   return target;
 }
 
@@ -115,7 +150,7 @@ function treeDigest(root: string) {
 function backupDestination(ws: Workspace, input: string) {
   ws.authorize();
   if (!isOwner(ws)) refuse('owner administration required');
-  const destination = safePath(input);
+  const destination = safePath(input, { createParents: true });
   if (destination.startsWith(ws.root + sep) || destination === ws.root)
     refuse('backup destination must be outside the workspace');
   if (stat(join(ws.root, manifest)))
@@ -170,14 +205,24 @@ function copyDirectoryContents(source: string, destination: string) {
 
 export function createBackup(ws: Workspace, input: string) {
   const destination = backupDestination(ws, input);
-  if (existsSync(destination) && readdirSync(destination).length)
+  const existing = lstatSync(destination, { throwIfNoEntry: false });
+  if (existing && (!existing.isDirectory() || existing.isSymbolicLink()))
+    refuse('backup destination must be a new or empty directory');
+  if (existing && readdirSync(destination).length)
     refuse('backup destination must be empty');
   const checksum = treeDigest(ws.root);
-  mkdirSync(destination, { recursive: true, mode: 0o700 });
+  if (!lstatSync(destination, { throwIfNoEntry: false }))
+    mkdirSync(destination, { mode: 0o700 });
+  if (
+    realpathSync(destination) !== destination ||
+    !stat(destination)?.isDirectory()
+  )
+    refuse('backup path must not use symlinks');
   try {
     copyDirectoryContents(ws.root, destination);
     if (treeDigest(destination) !== checksum)
       refuse('backup copy digest mismatch');
+    publish(join(destination, manifest), manifestFor(ws, checksum));
   } catch (error) {
     // A failed copy must stay retryable: the next attempt requires an empty
     // destination, so remove whatever this one wrote.
@@ -185,7 +230,6 @@ export function createBackup(ws: Workspace, input: string) {
       rmSync(join(destination, name), { recursive: true, force: true });
     throw error;
   }
-  publish(join(destination, manifest), manifestFor(ws, checksum));
   return created(ws, destination, checksum, false);
 }
 
@@ -199,8 +243,12 @@ export async function createEncryptedBackup(
   const encrypter = new Encrypter();
   encrypter.setPassphrase(await passphrase());
   const checksum = treeDigest(ws.root);
-  mkdirSync(dirname(destination), { recursive: true, mode: 0o700 });
-  const stage = mkdtempSync(join(dirname(destination), '.hc-seal-'));
+  const parent = dirname(destination);
+  if (!stat(parent)?.isDirectory() || realpathSync(parent) !== parent)
+    refuse('backup path must not use symlinks');
+  const stage = mkdtempSync(join(parent, '.hc-seal-'));
+  if (realpathSync(stage) !== stage)
+    refuse('backup path must not use symlinks');
   try {
     publish(join(stage, manifest), manifestFor(ws, checksum));
     const manifestArchive = join(stage, 'manifest.tar');
@@ -294,18 +342,21 @@ export async function restoreBackup(
   if (readdirSync(target).length)
     refuse('restore target must be an empty directory');
   const encrypted = kind.isFile();
+  let encryptedFd: number | undefined;
   if (encrypted) {
-    const fd = openSync(
+    encryptedFd = openSync(
       source,
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
     );
     try {
       const header = Buffer.alloc(ageHeader.length);
-      readSync(fd, header);
+      readSync(encryptedFd, header, 0, header.length, 0);
       if (!header.equals(ageHeader))
         refuse('expected a HermitCrab backup directory or an age backup file');
-    } finally {
-      closeSync(fd);
+    } catch (error) {
+      closeSync(encryptedFd);
+      encryptedFd = undefined;
+      throw error;
     }
   }
   const original = encrypted ? undefined : verifyClone(source, identity);
@@ -315,11 +366,10 @@ export async function restoreBackup(
       const decrypter = new Decrypter();
       decrypter.addPassphrase(await passphrase());
       const sealed = createReadStream(source, {
-        fd: openSync(
-          source,
-          constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-        ),
+        fd: encryptedFd,
+        autoClose: true,
       });
+      encryptedFd = undefined;
       try {
         const archive = await decrypter.decrypt(
           Readable.toWeb(sealed) as ReadableStream<Uint8Array>,
@@ -346,7 +396,8 @@ export async function restoreBackup(
             },
           }),
         );
-      } catch {
+      } catch (error) {
+        if (error instanceof Refusal) throw error;
         refuse(
           'could not decrypt or unpack the backup; check the passphrase and file',
         );
@@ -371,6 +422,7 @@ export async function restoreBackup(
       note: 'Start the gateway on this copy. Do not run the old copy against the same channel bindings.',
     };
   } finally {
+    if (encryptedFd !== undefined) closeSync(encryptedFd);
     rmSync(stage, { recursive: true, force: true });
   }
 }

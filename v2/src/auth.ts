@@ -21,9 +21,18 @@ function credential(value: unknown): Credential {
   if (value.type === 'api_key') {
     if (value.key !== undefined && typeof value.key !== 'string')
       refuse('invalid stored credential');
-    if (value.env !== undefined && !object(value.env))
+    if (
+      value.env !== undefined &&
+      (!object(value.env) ||
+        !Object.values(value.env).every((item) => typeof item === 'string'))
+    )
       refuse('invalid stored credential');
     if (value.key === undefined && value.env === undefined)
+      refuse('invalid stored credential');
+    if (
+      value.key === '' ||
+      (object(value.env) && !Object.keys(value.env).length)
+    )
       refuse('invalid stored credential');
     return value as unknown as Credential;
   }
@@ -97,9 +106,11 @@ export class FileCredentialStore implements CredentialStore {
           if (code === 0) resolve();
           else reject(new Error('credential writer lock unavailable'));
         });
-      }).catch((error: unknown) => {
+      }).catch(() => {
         options?.signal?.throwIfAborted();
-        throw error;
+        refuse(
+          'credential writer lock unavailable (requires util-linux flock or another writer holding the lock)',
+        );
       });
       options?.signal?.throwIfAborted();
       return await work();

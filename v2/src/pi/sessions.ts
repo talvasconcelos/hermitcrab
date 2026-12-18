@@ -201,7 +201,11 @@ export async function histories(
     (count, row) => count + row.entries.length,
     0,
   );
-  let totalBytes = raw?.length ?? 0;
+  let totalBytes = 0;
+  const countEntry = () => {
+    if (++scanned > maxScannedEntries)
+      refuse('session view exceeds raw entry scan limit');
+  };
   const conversations = async function* () {
     if (target) {
       if (!live) return;
@@ -222,27 +226,22 @@ export async function histories(
     if (row.owner || row.parent) continue;
     const conv = await harness.conversation(row.id, ctx);
     if (!conv) refuse('session disappeared during read');
-    // Keep earlier text and saved-memory evidence readable, but never project
-    // the file or later paraphrases into another model's context or an archive.
-    const file = await inboundFileScope((cursor) =>
-      conv.entries({ order: 'ascending' }, 64, cursor, ctx),
-    );
-    if (file && target?.entry !== undefined && Number(target.entry) >= file.id)
-      continue;
     const ref = scopeOf(ws) + row.id;
     if (!all.has(ref) && all.size >= maxSessions)
       refuse('session view exceeds size limit');
-    projected -= all.get(ref)?.entries.length ?? 0;
+    const previousCount = all.get(ref)?.entries.length ?? 0;
     const entries: History['entries'] = [];
+    let boundary = false;
+    // Keep earlier text and saved-memory evidence readable, but never project
+    // the file or later paraphrases into another model's context or an archive.
+    // Detect the boundary inline so a file entry committed during the scan is
+    // never missed; an explicit earlier entry only needs entries up to it.
     for await (const entry of pages((cursor) =>
       conv.entries(
         {
           order: 'ascending',
           ...(target?.entry !== undefined
-            ? {
-                minEntryId: target.entry as EntryId,
-                maxEntryId: target.entry as EntryId,
-              }
+            ? { maxEntryId: target.entry as EntryId }
             : {}),
         },
         100,
@@ -250,9 +249,13 @@ export async function histories(
         ctx,
       ),
     )) {
-      if (++scanned > maxScannedEntries)
-        refuse('session view exceeds raw entry scan limit');
-      if (file && entry.id >= file.id) break;
+      countEntry();
+      if (InboundFileEntry.is(entry)) {
+        boundary = true;
+        break;
+      }
+      if (target?.entry !== undefined && entry.id !== target.entry) continue;
+      if (target?.entry !== undefined && entry.id > target.entry) break;
       let kind: 'user' | 'assistant' | 'reset' | undefined;
       if (UserEntry.is(entry) || QuotedChannelEntry.is(entry)) kind = 'user';
       else if (AssistantEntry.is(entry)) kind = 'assistant';
@@ -274,11 +277,15 @@ export async function histories(
       if (kind !== 'reset' && !text) continue; // No tool calls, reasoning, usage, provider metadata or non-text blocks.
       const item: History['entries'][number] = { id: entry.id, kind, text };
       totalBytes += Buffer.byteLength(JSON.stringify(item)) + 1;
-      if (++projected > maxEntries || totalBytes > historyBytes)
+      if (
+        projected - previousCount + entries.length + 1 > maxEntries ||
+        totalBytes > historyBytes
+      )
         refuse('session view exceeds size limit');
       entries.push(item);
     }
-    if (file && !entries.length) continue;
+    if (boundary && (target?.entry !== undefined || !entries.length)) continue;
+    projected = projected - previousCount + entries.length;
     all.set(ref, { ref, live: true, entries });
   }
   return [...all.values()];
@@ -290,6 +297,11 @@ export async function sessionView(
   action: 'list' | 'search' | 'show' | 'export' | 'failure',
   arg?: string,
 ) {
+  if (
+    (action === 'show' || action === 'export' || action === 'failure') &&
+    typeof arg !== 'string'
+  )
+    refuse('invalid session or entry reference');
   if (action === 'failure') {
     ws.authorize();
     // A submission reference uses the same scoped numeric ID format as a session.
@@ -311,17 +323,21 @@ export async function sessionView(
     );
     if (!conv || !record || record.owner || record.parent)
       refuse('submission not found');
-    // One bounded read, not a transcript copy. Never project error text, arguments,
+    // Bounded scan, not a transcript copy. Never project error text, arguments,
     // results, detail, or opaque trace carriers, which may contain credentials.
-    const page = await conv.entries(
-      { order: 'ascending', minEntryId: submission.entry },
-      100,
-      undefined,
-      ctx,
-    );
     let model: string | undefined;
     const errorDiagnostics: unknown[] = [];
-    for (const entry of page.items) {
+    let scannedEntries = 0;
+    for await (const entry of pages((cursor) =>
+      conv.entries(
+        { order: 'ascending', minEntryId: submission.entry },
+        100,
+        cursor,
+        ctx,
+      ),
+    )) {
+      if (++scannedEntries > maxScannedEntries)
+        refuse('session view exceeds raw entry scan limit');
       if (
         ((UserEntry.is(entry) || QuotedChannelEntry.is(entry)) &&
           entry.id !== submission.entry) ||
@@ -372,7 +388,7 @@ export async function sessionView(
       entries: entries.length,
     }));
   if (action === 'search') {
-    const needle = arg!.toLowerCase();
+    const needle = arg!.trim().replace(/\s+/gu, ' ').toLowerCase();
     return rows.flatMap(({ ref, live, entries }) =>
       entries
         .filter((e) => e.text.toLowerCase().includes(needle))
@@ -427,7 +443,19 @@ export async function searchTranscript(
           continue;
         }
         const display = entry.text.trim().replace(/\s+/gu, ' ');
-        const match = args.recent ? 0 : display.toLowerCase().indexOf(needle);
+        const folded = display.toLowerCase();
+        const rawMatch = args.recent ? 0 : folded.indexOf(needle);
+        let match = rawMatch;
+        if (rawMatch > 0) {
+          let original = 0;
+          let lower = 0;
+          for (const char of display) {
+            if (lower >= rawMatch) break;
+            lower += char.toLowerCase().length;
+            original += char.length;
+          }
+          match = original;
+        }
         const source = `${ref}:${entry.id}`;
         if (match < 0 || !allows(entry.text, `pi:${source}`)) continue;
         const start = Math.max(0, match - 80);

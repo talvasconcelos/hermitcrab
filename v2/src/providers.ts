@@ -105,6 +105,9 @@ type StructuredProviderCause = {
   status?: number;
 };
 
+// Default model limits for loopback providers configured in models.json.
+const localDefaultContextWindow = 128_000;
+const localDefaultMaxTokens = 16_384;
 const providerFailureDiagnosticType = 'hermitcrab.provider_failure';
 const providerFailureMaxDepth = 4;
 const providerFailureMaxCauses = 16;
@@ -126,6 +129,8 @@ function failureCodeFlags(value: string) {
   switch (value) {
     case 'ETIMEDOUT':
     case 'UND_ERR_CONNECT_TIMEOUT':
+    case 'UND_ERR_HEADERS_TIMEOUT':
+    case 'UND_ERR_BODY_TIMEOUT':
       return failureTimeout;
     case 'ECONNREFUSED':
     case 'ENOTFOUND':
@@ -159,6 +164,8 @@ function failureStatusFlags(value: number) {
       return failureAuth;
     case 429:
       return failureRateLimit;
+    case 408:
+      return failureTimeout;
     default:
       return 0;
   }
@@ -182,31 +189,48 @@ function structuredProviderCauses(error: unknown): StructuredProviderCause[] {
       return;
     }
     const record = value as Record<string, unknown>;
+    const read = (key: string): unknown => {
+      try {
+        return record[key];
+      } catch {
+        return undefined;
+      }
+    };
     const cause: StructuredProviderCause = {};
-    if (typeof record.name === 'string') cause.name = record.name;
-    if (typeof record.code === 'string' || typeof record.code === 'number')
-      cause.code = record.code;
-    if (typeof record.status === 'number') cause.status = record.status;
+    const name = read('name');
+    const code = read('code');
+    const status = read('status');
+    if (typeof name === 'string') cause.name = name;
+    if (typeof code === 'string' || typeof code === 'number') cause.code = code;
+    if (typeof status === 'number') cause.status = status;
     if (
-      cause.name !== undefined ||
-      cause.code !== undefined ||
-      cause.status !== undefined
+      causes.length < providerFailureMaxCauses &&
+      (cause.name !== undefined ||
+        cause.code !== undefined ||
+        cause.status !== undefined)
     )
       causes.push(cause);
-    if ('cause' in record) walk(record.cause, depth + 1);
-    if (record.error && typeof record.error === 'object')
-      walk(record.error, depth + 1);
-    if (
-      record.details &&
-      typeof record.details === 'object' &&
-      !Array.isArray(record.details)
-    ) {
-      const details = record.details as Record<string, unknown>;
-      if (Array.isArray(details.causes)) walk(details.causes, depth + 1);
-      if (typeof details.status === 'number')
-        causes.push({ status: details.status });
-      if (typeof details.errorCode === 'string')
-        causes.push({ code: details.errorCode });
+    walk(read('cause'), depth + 1);
+    const nested = read('error');
+    if (nested && typeof nested === 'object') walk(nested, depth + 1);
+    const detail = read('details');
+    if (detail && typeof detail === 'object' && !Array.isArray(detail)) {
+      const details = detail as Record<string, unknown>;
+      try {
+        if (Array.isArray(details.causes)) walk(details.causes, depth + 1);
+        if (
+          causes.length < providerFailureMaxCauses &&
+          typeof details.status === 'number'
+        )
+          causes.push({ status: details.status });
+        if (
+          causes.length < providerFailureMaxCauses &&
+          typeof details.errorCode === 'string'
+        )
+          causes.push({ code: details.errorCode });
+      } catch {
+        // Ignore hostile details objects.
+      }
     }
   };
   walk(error, 0);
@@ -251,18 +275,29 @@ type ProviderFailureCapture = {
 
 function providerFailureCapture(): ProviderFailureCapture {
   let causes: StructuredProviderCause[] = [];
+  const add = (cause: StructuredProviderCause) => {
+    if (
+      causes.length >= providerFailureMaxCauses ||
+      causes.some(
+        (existing) =>
+          existing.name === cause.name &&
+          existing.code === cause.code &&
+          existing.status === cause.status,
+      )
+    )
+      return;
+    causes.push(cause);
+  };
   return {
     begin() {
-      causes = [];
+      // Retries within one stream accumulate their causes until the error event.
     },
     response(status) {
-      causes =
-        Number.isSafeInteger(status) && status >= 100 && status <= 599
-          ? [{ status }]
-          : [];
+      if (Number.isSafeInteger(status) && status >= 400 && status <= 599)
+        add({ status });
     },
     error(value) {
-      causes = boundedProviderCauses(value);
+      for (const cause of boundedProviderCauses(value)) add(cause);
     },
     causes: () => causes.map((cause) => ({ ...cause })),
   };
@@ -291,7 +326,7 @@ function withProviderFailureDiagnostic<T extends object>(
 ): T {
   const target = stream as unknown as { push: (event: unknown) => void };
   const push = target.push.bind(stream);
-  target.push = (event: unknown) => {
+  const patched = (event: unknown) => {
     if (
       event &&
       typeof event === 'object' &&
@@ -306,18 +341,37 @@ function withProviderFailureDiagnostic<T extends object>(
         const diagnostics = Array.isArray(failure.error.diagnostics)
           ? failure.error.diagnostics
           : [];
-        failure.error.diagnostics = [
-          ...diagnostics,
-          {
-            type: providerFailureDiagnosticType,
-            timestamp: Date.now(),
-            details: { version: 1, causes },
-          },
-        ];
+        if (
+          !diagnostics.some(
+            (item) =>
+              item &&
+              typeof item === 'object' &&
+              'type' in item &&
+              item.type === providerFailureDiagnosticType,
+          )
+        ) {
+          try {
+            failure.error.diagnostics = [
+              ...diagnostics,
+              {
+                type: providerFailureDiagnosticType,
+                timestamp: Date.now(),
+                details: { version: 1, causes },
+              },
+            ];
+          } catch {
+            // Frozen error objects still propagate the original failure event.
+          }
+        }
       }
     }
     push(event);
   };
+  try {
+    target.push = patched;
+  } catch {
+    // Frozen streams cannot be instrumented; keep the original stream.
+  }
   return stream;
 }
 
@@ -333,16 +387,11 @@ export function classifyProviderFailure(error: unknown): {
     if (cause.code !== undefined) flags |= failureCodeFlags(String(cause.code));
     if (cause.status !== undefined) flags |= failureStatusFlags(cause.status);
   }
-  const kind: ProviderFailureKind =
-    flags & failureTimeout
-      ? 'timeout'
-      : flags & failureConnectivity
-        ? 'connectivity'
-        : flags & failureRateLimit
-          ? 'rate_limit'
-          : flags & failureAuth
-            ? 'auth'
-            : 'unknown';
+  let kind: ProviderFailureKind = 'unknown';
+  if (flags & failureTimeout) kind = 'timeout';
+  else if (flags & failureAuth) kind = 'auth';
+  else if (flags & failureRateLimit) kind = 'rate_limit';
+  else if (flags & failureConnectivity) kind = 'connectivity';
   const messages: Record<ProviderFailureKind, string> = {
     connectivity:
       'Model endpoint unreachable (connectivity failure). Check the endpoint and network connection.',
@@ -369,8 +418,8 @@ export async function boundedProviderFetch(
   try {
     return await fetchImpl(input, { ...init, signal });
   } catch (error) {
-    if (deadline.aborted && !init?.signal?.aborted && !extra?.aborted) {
-      const timeout = new Error('model request timed out');
+    if (deadline.aborted && error === deadline.reason) {
+      const timeout = new Error('model request timed out', { cause: error });
       timeout.name = 'TimeoutError';
       throw timeout;
     }
@@ -384,8 +433,20 @@ export function supportsGuardedTransport(api: string) {
 
 function guardProvider(
   provider: Provider,
-  fetch: typeof globalThis.fetch,
+  fetch?: typeof globalThis.fetch,
 ): Provider {
+  if (!fetch) {
+    const unavailable = (model: { api: string }) => {
+      if (!supportsGuardedTransport(model.api))
+        refuse(`Pi adapter ${model.api} does not support guarded transport`);
+      refuse('guarded model transport was not configured');
+    };
+    return {
+      ...provider,
+      stream: (model) => unavailable(model),
+      streamSimple: (model) => unavailable(model),
+    };
+  }
   const transport = (
     api: string,
     headers: Record<string, string | null | undefined> | undefined,
@@ -444,6 +505,7 @@ export function registerAll(
 ) {
   const builtin = builtinProviders();
   const local = new Set<string>();
+  const localProviders: { id: string; provider: Provider }[] = [];
   for (const [id, config] of configuredLocal(ws)) {
     if (
       !registryName.test(id) ||
@@ -474,8 +536,8 @@ export function registerAll(
         name: model.id,
         input: ['text'],
         reasoning: false,
-        contextWindow: 128000,
-        maxTokens: 16384,
+        contextWindow: localDefaultContextWindow,
+        maxTokens: localDefaultMaxTokens,
         ...model,
         api,
         provider: id,
@@ -485,12 +547,15 @@ export function registerAll(
       })),
       api: openAICompletionsApi(),
     });
-    models.setProvider(fetch ? guardProvider(provider, fetch) : provider);
+    localProviders.push({ id, provider });
+  }
+  for (const { id, provider } of localProviders) {
+    models.setProvider(guardProvider(provider, fetch));
     local.add(id);
   }
   for (const provider of builtin)
     if (provider.getModels().length || provider.refreshModels)
-      models.setProvider(fetch ? guardProvider(provider, fetch) : provider);
+      models.setProvider(guardProvider(provider, fetch));
   return local;
 }
 
@@ -507,15 +572,10 @@ export function hostedAllowed(
   selected: { provider: string; modelId: string },
 ) {
   if (!policy.hosted.enabled) return false;
-  if (policy.hosted.models.includes(`${selected.provider}/${selected.modelId}`))
-    return true;
-  // Some OpenRouter routes are written as `openrouter/<model>`, which is also
-  // the stored short form for provider `openrouter`. Accept only that shape: a
-  // direct-provider grant such as `anthropic/<model>` must never authorize the
-  // same model id through OpenRouter.
-  return (
-    selected.provider === 'openrouter' &&
-    selected.modelId.startsWith('openrouter/') &&
-    policy.hosted.models.includes(selected.modelId)
+  // Consent entries use the single canonical provider/model route. A second
+  // spelling such as the bare `openrouter/<model>` would silently authorize a
+  // distinct model id that happens to begin with `openrouter/`.
+  return policy.hosted.models.includes(
+    `${selected.provider}/${selected.modelId}`,
   );
 }

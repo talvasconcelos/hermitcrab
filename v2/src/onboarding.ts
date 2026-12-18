@@ -65,7 +65,7 @@ const about = '## About the person';
 const normalize = (text: string) =>
   text.normalize('NFKC').replace(/\s+/gu, ' ').trim();
 const key = (text: string) => normalize(text).toLowerCase();
-const preferenceSource = / <!-- memory:([a-f0-9-]{36}) -->$/u;
+const preferenceSource = / <!-- memory:([a-f0-9-]{36}) -->(?=\r?$)/u;
 const displayLine = (line: string) => line.replace(preferenceSource, '');
 const printable = (text: string) => !/[\p{C}\p{Zl}\p{Zp}]/u.test(text);
 const count = (n: unknown, min: number, max: number): n is number =>
@@ -169,6 +169,13 @@ function bullet(value: unknown) {
   if (typeof value !== 'string' || value.length > 1000) return;
   const body = normalize(value).replace(/^- /u, '');
   if (body && printable(body) && [...body].length <= 198) return '- ' + body;
+}
+
+// Tombstone lines stay raw: hand-edited and long bullets must remain
+// forgettable. Only control characters and unbounded length are refused;
+// ids key on the normalised display text, so matching is unaffected.
+function recordableProfileLine(line: string) {
+  return printable(line) && [...line].length <= 1000;
 }
 
 export function personalProfileTitle(
@@ -391,6 +398,8 @@ export class Onboarding {
       this.save(fresh(this.now()));
       return { status: 'active', turns: 0, sessions: 1 };
     }
+    if (!['status', 'resume', 'pause', 'complete'].includes(action))
+      refuse('unknown onboarding action');
     const previous = this.state(action !== 'status');
     if (action === 'status')
       return previous ?? { status: 'completed', turns: 0, sessions: 0 };
@@ -404,6 +413,7 @@ export class Onboarding {
         last_conversation: null,
         last_extraction_turn: 0,
         learning_retry: 0,
+        retried_submissions: undefined,
       });
     else if (action === 'pause') next.status = 'paused';
     else if (action === 'complete') next.status = 'completed';
@@ -469,7 +479,7 @@ export class Onboarding {
               (row.heading === undefined ||
                 (target === 'USER.md' && row.heading === about)) &&
               typeof row.line === 'string' &&
-              bullet(displayLine(row.line)) === displayLine(row.line) &&
+              recordableProfileLine(displayLine(row.line)) &&
               this.id(target, row.line) === id)
           ),
       )
@@ -788,9 +798,10 @@ export class Onboarding {
     const { raw, text } = this.read(target);
     const kept = text.replace(/^(?:Name:|Style:)[^\n]*(?:\n|$)/gmu, '');
     const retainedStyle = s ?? identityLabels(text).style;
+    const eol = text.includes('\r\n') ? '\r\n' : '\n';
     const next =
-      `Name: ${n}\n` +
-      (retainedStyle ? `Style: ${retainedStyle}\n` : '') +
+      `Name: ${n}${eol}` +
+      (retainedStyle ? `Style: ${retainedStyle}${eol}` : '') +
       kept;
     if (next !== text) {
       this.write(target, raw, next);
@@ -1006,7 +1017,9 @@ export class Onboarding {
         args.action === 'correct' ? bullet(args.bullet) : undefined;
       if (
         args.action === 'correct' &&
-        (!replacement || Object.hasOwn(removed, this.id(target, replacement)))
+        (!replacement ||
+          replacement.includes('<!--') ||
+          Object.hasOwn(removed, this.id(target, replacement)))
       )
         refuse('invalid or suppressed profile replacement');
       if (replacement && this.id(target, replacement) === id)
@@ -1050,6 +1063,11 @@ export class Onboarding {
           };
         }
       }
+      if (
+        args.action === 'forget' &&
+        !recordableProfileLine(displayLine(item.line))
+      )
+        refuse('profile insight cannot be recorded for suppression');
       removed[id] =
         args.action === 'forget'
           ? {

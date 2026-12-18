@@ -64,10 +64,10 @@ export function scriptedProvider() {
   });
   const respond: FauxResponseFactory = (context) => {
     const start = context.messages.findLastIndex((m) => m.role === 'user');
-    const input = context.messages[start];
-    const results = context.messages
-      .slice(start + 1)
-      .filter((m) => m.role === 'toolResult');
+    const input = start >= 0 ? context.messages[start] : undefined;
+    const tail = start >= 0 ? context.messages.slice(start + 1) : [];
+    const stepBase = start >= 0 ? start : context.messages.length;
+    const results = tail.filter((m) => m.role === 'toolResult');
     let result = results.at(-1);
     const inputText =
       input?.role === 'user'
@@ -108,10 +108,13 @@ export function scriptedProvider() {
       const parsed = parseFixtureInput(inputText);
       command = (parsed?.command ?? {}) as typeof command;
       if (parsed?.source && command.call) {
-        const args = command.call.arguments as Record<string, unknown>;
-        if (args.body === 0) args.body = parsed.source;
-        if (args.append === 0) args.append = parsed.source;
-        if (args.notes === 0) args.notes = parsed.source;
+        const rawArgs = command.call.arguments;
+        if (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
+          const args = rawArgs as Record<string, unknown>;
+          if (args.body === 0) args.body = parsed.source;
+          if (args.append === 0) args.append = parsed.source;
+          if (args.notes === 0) args.notes = parsed.source;
+        }
       }
     }
     if (
@@ -120,7 +123,7 @@ export function scriptedProvider() {
     )
       result = results.findLast((m) => m.toolName !== 'tool_search');
     const call = (name: string, args: ToolCall['arguments'], step: string) =>
-      fauxToolCall(name, args, { id: `fixture_${step}_${start}` });
+      fauxToolCall(name, args, { id: `fixture_${step}_${stepBase}` });
     let content: FauxContentBlock[] = [
       { type: 'text', text: 'No fixture action requested.' },
     ];
@@ -150,8 +153,9 @@ export function scriptedProvider() {
         },
       ];
     } else if (typeof command.rounds === 'number' && command.rounds >= 0) {
-      if (results.length < command.rounds)
-        content = [call('whats_left', {}, `round${results.length}`)];
+      const roundResults = results.filter((m) => m.toolName !== 'tool_search');
+      if (roundResults.length < command.rounds)
+        content = [call('whats_left', {}, `round${roundResults.length}`)];
       else if (command.write && !results.some((m) => m.toolName === 'write'))
         content = [call('write', command.write, 'write')];
       else
@@ -159,8 +163,8 @@ export function scriptedProvider() {
           {
             type: 'text',
             text: command.write
-              ? `Finished after ${results.length} tool rounds and wrote ${command.write.path}.`
-              : `Finished after ${results.length} tool rounds.`,
+              ? `Finished after ${roundResults.length} tool rounds and wrote ${command.write.path}.`
+              : `Finished after ${roundResults.length} tool rounds.`,
           },
         ];
     } else if (!result && command.call)
@@ -177,14 +181,28 @@ export function scriptedProvider() {
         result.toolName === 'memory_inspect' &&
         typeof command.body === 'string'
       ) {
-        const fact = JSON.parse(text);
-        content = [
-          call(
-            'memory_correct',
-            { id: fact.id, revision: fact.revision, body: command.body },
-            'correct',
-          ),
-        ];
+        let fact: { id: string; revision: string } | undefined;
+        try {
+          const parsedFact: unknown = JSON.parse(text);
+          if (
+            parsedFact &&
+            typeof parsedFact === 'object' &&
+            typeof (parsedFact as { id?: unknown }).id === 'string' &&
+            typeof (parsedFact as { revision?: unknown }).revision === 'string'
+          )
+            fact = parsedFact as { id: string; revision: string };
+        } catch {
+          /* Malformed inspect payload: fall back to a plain text reply. */
+        }
+        content = fact
+          ? [
+              call(
+                'memory_correct',
+                { id: fact.id, revision: fact.revision, body: command.body },
+                'correct',
+              ),
+            ]
+          : [{ type: 'text', text }];
       } else
         content = [
           {
@@ -194,9 +212,7 @@ export function scriptedProvider() {
         ];
     }
     const pending = content.find((part) => part.type === 'toolCall');
-    const last = context.messages
-      .slice(start + 1)
-      .findLast((m) => m.role === 'toolResult');
+    const last = tail.findLast((m) => m.role === 'toolResult');
     const tools = getCurrentTools(context.messages);
     if (
       pending?.type === 'toolCall' &&

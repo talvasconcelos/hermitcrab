@@ -1,11 +1,13 @@
 import { createModels } from '@earendil-works/pi-ai/models';
 import { fuzzyFilter } from '@earendil-works/pi-tui';
+import { existsSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { generateSecretKey, getPublicKey } from 'nostr-tools';
 import { decode, npubEncode, nsecEncode } from 'nostr-tools/nip19';
 import { gatewayConfig } from './channel.js';
 import {
+  nostrKeyPath,
   numericId,
   provisionNostrKey,
   pubkey,
@@ -118,6 +120,7 @@ export async function setup(
       title: string,
       choices: { id: string; label: string }[],
     ) => {
+      if (!choices.length) refuse(`No options available: ${title}`);
       let matches = choices;
       while (true) {
         const visible = matches.slice(0, 8);
@@ -228,14 +231,13 @@ export async function setup(
             scope === 'inherit'
               ? '--clear'
               : await choose('Chat model', choices);
-          const defaultName = ws.config().defaultModel;
-          const model =
-            scope === 'inherit'
-              ? defaultName
-                ? configured[defaultName]
-                : undefined
-              : configured[name];
-          if (model) await consent(model);
+          // Clearing an override only follows the workspace default, which
+          // was consented to when it was set; egress re-checks consent at
+          // every request, so this action must not re-prompt or rewrite it.
+          if (scope !== 'inherit') {
+            const model = configured[name];
+            if (model) await consent(model);
+          }
           if (scope === 'workspace') await run('model', ['set-default', name]);
           else await run('users', ['model', ws.identity, name]);
         } else if (action === 'connection') {
@@ -297,10 +299,10 @@ export async function setup(
             },
           ],
         );
-        const models = createModels({
+        let models = createModels({
           credentials: new FileCredentialStore(ws),
         });
-        const local = registerAll(models, ws);
+        let local = registerAll(models, ws);
         const path = join(ws.root, 'models.json');
         // Only chat models: an image or classifier entry cannot run this
         // assistant's tool-using loop.
@@ -342,18 +344,29 @@ export async function setup(
               'Choose an installed local model',
               choices,
             );
-            let id = 'local';
-            for (let i = 2; local.has(id); i++) id = `local-${i}`;
-            selected = modelSpec({ provider: id, modelId });
             const row = { identity: ws.identity, command: 'setup.local' };
             options.trail.record('owner.attempt', row);
             const lock = lockWorkspace(ws.system);
             try {
               const current = registerAll(createModels(), ws);
-              if (current.has(id)) refuse('local connection already exists');
-              const saved = JSON.parse(
-                bytes(path)?.toString() ?? '{"providers":{}}',
-              );
+              let id = 'local';
+              for (let i = 2; current.has(id); i++) id = `local-${i}`;
+              selected = modelSpec({ provider: id, modelId });
+              let parsed: unknown;
+              try {
+                parsed = JSON.parse(
+                  bytes(path)?.toString() ?? '{"providers":{}}',
+                );
+              } catch {
+                refuse(
+                  'models.json is not valid JSON. Fix or remove it, then run setup again.',
+                );
+              }
+              if (!object(parsed) || !object(parsed.providers))
+                refuse(
+                  'models.json is invalid. Fix or remove it, then run setup again.',
+                );
+              const saved = parsed as { providers: Record<string, unknown> };
               saved.providers[id] = {
                 api: 'openai-completions',
                 baseUrl,
@@ -404,6 +417,11 @@ export async function setup(
             );
             closeInput();
             await run('provider', ['login', provider, method]);
+            // Rebuild the registry so credentials saved by the subprocess are visible.
+            models = createModels({
+              credentials: new FileCredentialStore(ws),
+            });
+            local = registerAll(models, ws);
             process.stderr.write(
               'Sign-in saved locally. If you cancel, setup can reuse it next time.\n',
             );
@@ -510,23 +528,31 @@ export async function setup(
         await telegram({ botId }, token, new AbortController().signal);
         const row = { identity: ws.identity, command: 'setup.telegram' };
         options.trail.record('owner.attempt', row);
-        await credentials.modify('telegram', async () => ({
-          type: 'api_key',
-          key: token,
-        }));
-        if (!config.telegram) {
-          config.telegram = { botId };
-          config.bindings.push({
-            channel: 'telegram',
-            account: botId,
-            sender: sender!,
-            chat: sender!,
-            identity: ws.identity,
-          });
-          publish(
-            join(ws.root, 'gateway.json'),
-            JSON.stringify(config, null, 2) + '\n',
-          );
+        const lock = lockWorkspace(ws.system);
+        try {
+          const locked = gatewayConfig(ws, true);
+          if (locked.telegram && locked.telegram.botId !== botId)
+            refuse('Telegram token does not match the configured bot');
+          if (!locked.telegram) {
+            locked.telegram = { botId };
+            locked.bindings.push({
+              channel: 'telegram',
+              account: botId,
+              sender: sender!,
+              chat: sender!,
+              identity: ws.identity,
+            });
+            publish(
+              join(ws.root, 'gateway.json'),
+              JSON.stringify(locked, null, 2) + '\n',
+            );
+          }
+          await credentials.modify('telegram', async () => ({
+            type: 'api_key',
+            key: token,
+          }));
+        } finally {
+          lock.close();
         }
         telegramBotId = botId;
         options.trail.record('owner.result', { ...row, status: 'configured' });
@@ -553,6 +579,9 @@ export async function setup(
             const key = generateSecretKey();
             try {
               sender = getPublicKey(key);
+              // `nsecEncode(key)` produces an immutable string that cannot be
+              // zeroed by `key.fill(0)`; the secret stays in memory and terminal
+              // scrollback by design until the user clears them.
               process.stderr.write(
                 `Your public key: ${npubEncode(sender)}\nYour private key: ${nsecEncode(key)}\n` +
                   'Back up the private key securely and import it into your NIP-17 client. Never send it in chat. HermitCrab cannot recover it. Clear terminal scrollback when done.\n',
@@ -589,29 +618,50 @@ export async function setup(
             : true;
           const row = { identity: ws.identity, command: 'setup.nostr' };
           options.trail.record('owner.attempt', row);
+          const keyPath = nostrKeyPath(ws);
+          const hadKey = existsSync(keyPath);
           nostrPubkey = provisionNostrKey(ws);
-          if (sender === nostrPubkey)
-            refuse('use your own public key, not the assistant key');
-          config.nostr = {
-            pubkey: nostrPubkey,
-            relays: [
-              ...new Set([
-                ...(relay ? [relay] : []),
-                ...(defaults ? defaultNostrRelays.map(relayURL) : []),
-              ]),
-            ],
-          };
-          config.bindings.push({
-            channel: 'nostr',
-            account: nostrPubkey,
-            sender,
-            chat: sender,
-            identity: ws.identity,
-          });
-          publish(
-            join(ws.root, 'gateway.json'),
-            JSON.stringify(config, null, 2) + '\n',
-          );
+          try {
+            if (sender === nostrPubkey)
+              refuse('use your own public key, not the assistant key');
+            const lock = lockWorkspace(ws.system);
+            try {
+              const locked = gatewayConfig(ws, true);
+              if (locked.nostr)
+                refuse('Nostr configuration changed; run setup again.');
+              locked.nostr = {
+                pubkey: nostrPubkey,
+                relays: [
+                  ...new Set([
+                    ...(relay ? [relay] : []),
+                    ...(defaults ? defaultNostrRelays.map(relayURL) : []),
+                  ]),
+                ],
+              };
+              locked.bindings.push({
+                channel: 'nostr',
+                account: nostrPubkey,
+                sender,
+                chat: sender,
+                identity: ws.identity,
+              });
+              publish(
+                join(ws.root, 'gateway.json'),
+                JSON.stringify(locked, null, 2) + '\n',
+              );
+            } finally {
+              lock.close();
+            }
+          } catch (error) {
+            if (!hadKey) {
+              try {
+                unlinkSync(keyPath);
+              } catch {
+                // The assistant key was never bound to gateway configuration.
+              }
+            }
+            throw error;
+          }
           options.trail.record('owner.result', {
             ...row,
             status: 'configured',

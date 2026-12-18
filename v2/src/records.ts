@@ -6,6 +6,7 @@ import {
   filename,
   folder,
   object,
+  publish,
   refuse,
   Refusal,
   sha,
@@ -49,13 +50,13 @@ export const collectionOf = (
     ? (value as KnowledgeCollection)
     : undefined;
 
-const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const utf8 = new TextDecoder('utf-8', { fatal: true });
 
-// Exact-content suppression compares this fingerprint; a revision compares raw bytes.
-export const fingerprint = (body: string) =>
-  sha(body.normalize('NFKC').toLowerCase().trim().replace(/\s+/gu, ' '));
 export const key = (text: string) =>
   text.normalize('NFKC').toLowerCase().trim().replace(/\s+/gu, ' ');
+
+// Exact-content suppression compares this fingerprint; a revision compares raw bytes.
+export const fingerprint = (body: string) => sha(key(body));
 
 // Filenames are human hints. The UUID in the frontmatter is record identity, so a
 // rename never changes which record a file holds.
@@ -96,7 +97,7 @@ export function record(raw: Buffer): Item {
   } catch {
     refuse('invalid fact encoding');
   }
-  const match = /^(---\r?\n([\s\S]*?)\r?\n---\r?\n)([\s\S]*)$/.exec(text);
+  const match = /^(---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$))([\s\S]*)$/.exec(text);
   if (!match) refuse('invalid fact frontmatter');
   const meta = metaOf(match[2]);
   if (typeof meta.id !== 'string' || !uuid.test(meta.id))
@@ -109,7 +110,7 @@ export function record(raw: Buffer): Item {
     type: typeof meta.type === 'string' ? meta.type : undefined,
     collection: collectionOf(meta.collection),
     frontmatter: match[2],
-    header: match[1],
+    header: /\r?\n$/u.test(match[1]) ? match[1] : match[1] + '\n',
     body: match[3],
     raw,
     revision: sha(raw),
@@ -177,12 +178,46 @@ function documentOf(item: Pick<Item, 'frontmatter'>) {
   return doc;
 }
 
+function validateProvenanceValues(values: readonly string[]) {
+  const unique = [...new Set(values)];
+  if (
+    unique.length > 50 ||
+    unique.some(
+      (source) =>
+        typeof source !== 'string' ||
+        !source.trim() ||
+        source.length > 500 ||
+        /[\u0000\r\n]/u.test(source),
+    )
+  )
+    refuse('invalid fact provenance');
+  return unique;
+}
+
+function validateClaimsForWrite(claims: readonly Claim[]) {
+  const serialized = claims.map((claim) => ({
+    id: claim.id,
+    text: claim.text,
+    record: claim.record,
+    revision: claim.revision,
+    ...(claim.sources.length ? { sources: claim.sources } : {}),
+  }));
+  if (serialized.length)
+    claimsOf({ frontmatter: stringify({ claims: serialized }) });
+  return serialized;
+}
+
 // Keep unrelated frontmatter fields and body bytes while replacing one managed field.
 function withField(
   item: Pick<Item, 'frontmatter' | 'body'> & { raw?: Buffer },
   field: string,
   value: unknown,
 ) {
+  const current = metaOf(item.frontmatter)[field];
+  if (JSON.stringify(current ?? null) === JSON.stringify(value ?? null))
+    return (
+      item.raw ?? Buffer.from(`---\n${item.frontmatter}\n---\n${item.body}`)
+    );
   const doc = documentOf(item);
   if (value === undefined) doc.delete(field);
   else doc.set(field, value);
@@ -195,26 +230,15 @@ export function withClaims(
   item: Pick<Item, 'frontmatter' | 'body'> & { raw?: Buffer },
   claims: readonly Claim[],
 ) {
-  return withField(
-    item,
-    'claims',
-    claims.length
-      ? claims.map((claim) => ({
-          id: claim.id,
-          text: claim.text,
-          record: claim.record,
-          revision: claim.revision,
-          ...(claim.sources.length ? { sources: claim.sources } : {}),
-        }))
-      : undefined,
-  );
+  const serialized = validateClaimsForWrite(claims);
+  return withField(item, 'claims', claims.length ? serialized : undefined);
 }
 
 export function withProvenance(
   item: Pick<Item, 'frontmatter' | 'body'> & { raw?: Buffer },
   values: readonly string[],
 ) {
-  const unique = [...new Set(values)];
+  const unique = validateProvenanceValues(values);
   return withField(
     item,
     'provenance',
@@ -366,6 +390,21 @@ export function compose(
   },
   body: string,
 ) {
+  if (typeof fields.id !== 'string' || !uuid.test(fields.id))
+    refuse('invalid fact ID');
+  if (
+    typeof fields.title !== 'string' ||
+    !fields.title.trim() ||
+    fields.title.length > 200 ||
+    /[\u0000\r\n]/u.test(fields.title)
+  )
+    refuse('invalid fact title');
+  const claims = fields.claims
+    ? validateClaimsForWrite(fields.claims)
+    : undefined;
+  const provenance = fields.provenance
+    ? validateProvenanceValues(fields.provenance)
+    : undefined;
   const meta: Record<string, unknown> = {
     id: fields.id,
     title: fields.title,
@@ -379,16 +418,9 @@ export function compose(
   if (fields.relatedGoal) meta.related_goal = fields.relatedGoal;
   if (fields.due !== undefined) meta.due = fields.due;
   if (fields.priority !== undefined) meta.priority = fields.priority;
-  if (fields.provenance?.length)
-    meta.provenance = fields.provenance.map((source) => ({ source }));
-  if (fields.claims?.length)
-    meta.claims = fields.claims.map((claim) => ({
-      id: claim.id,
-      text: claim.text,
-      record: claim.record,
-      revision: claim.revision,
-      ...(claim.sources.length ? { sources: claim.sources } : {}),
-    }));
+  if (provenance?.length)
+    meta.provenance = provenance.map((source) => ({ source }));
+  if (claims?.length) meta.claims = claims;
   return Buffer.from(`---\n${stringify(meta).trimEnd()}\n---\n${body}`);
 }
 
@@ -435,7 +467,12 @@ function validateDueDate(value: string) {
       refuse('invalid due date');
     return;
   }
-  if (/^\d[\d\s.,/-]*$/u.test(value)) refuse('invalid due date');
+  if (
+    /^\d[\d\s.,/-]*$/u.test(value) ||
+    /^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:\b|\s)/u.test(value) ||
+    /^\d{1,2}[-/.]\d{1,2}[-/.]\d{4}(?:\b|\s)/u.test(value)
+  )
+    refuse('invalid due date');
 }
 
 export function priorityRank(priority?: string) {
@@ -518,8 +555,10 @@ export function correctedRecord(
   schedule?: { due?: string | null; priority?: string | null },
 ) {
   let updated: Buffer = Buffer.from(item.header + body);
-  if (titleFollowsBody(item))
-    updated = withTitle(record(updated), derivedTitle(body));
+  if (titleFollowsBody(item)) {
+    const title = derivedTitle(body);
+    updated = withTitle(record(updated), title || item.title);
+  }
   if (schedule && schedule.due !== undefined)
     updated = withField(
       record(updated),
@@ -546,6 +585,29 @@ export function allocate(dir: string, title: string) {
   return join(dir, name);
 }
 
+export function publishAllocated(
+  dir: string,
+  title: string,
+  raw: string | Buffer,
+) {
+  const base = slug(title);
+  for (let n = 1; ; n++) {
+    const name = n === 1 ? `${base}.md` : `${base}-${n}.md`;
+    if (!filename(name)) refuse('invalid record filename');
+    const path = join(dir, name);
+    try {
+      if (stat(path)) continue;
+      publish(path, raw, true);
+      return path;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
+      if (error instanceof Refusal && error.message === 'unsafe workspace path')
+        continue;
+      throw error;
+    }
+  }
+}
+
 export type Unreadable = { file: string; message: string };
 
 // Records are found by frontmatter ID, never by path. `depth` is the number of
@@ -562,18 +624,41 @@ export function scan(dir: string, depth = 0, invalid?: Unreadable[]) {
     path: string;
     name: string;
   }[] = [];
+  const seen = new Map<string, string>();
+  const complain = (file: string, error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!invalid)
+      throw error instanceof Refusal
+        ? new Refusal(`${error.message}: ${file}`, error.code)
+        : error;
+    invalid.push({ file, message });
+  };
   if (!stat(dir)) return rows;
   const walk = (at: string, prefix: string, left: number) => {
-    for (const name of readdirSync(folder(at)).sort()) {
+    let names: string[];
+    try {
+      names = readdirSync(folder(at)).sort();
+    } catch (error) {
+      complain(prefix || at, error);
+      return;
+    }
+    for (const name of names) {
       if (name.startsWith('.')) continue;
       const path = join(at, name);
-      const info = stat(path);
+      const file = prefix ? join(prefix, name) : name;
+      let info: ReturnType<typeof stat>;
+      try {
+        info = stat(path);
+      } catch (error) {
+        if (!invalid) throw error;
+        complain(file, error);
+        continue;
+      }
       if (info?.isDirectory()) {
         if (left > 0) walk(path, join(prefix, name), left - 1);
         continue;
       }
       if (!info || !filename(name)) continue;
-      const file = prefix ? join(prefix, name) : name;
       let item: ReturnType<typeof record>;
       try {
         const raw = bytes(path);
@@ -582,12 +667,17 @@ export function scan(dir: string, depth = 0, invalid?: Unreadable[]) {
         if (!raw) refuse('memory file unavailable');
         item = record(raw);
       } catch (error) {
-        if (!(error instanceof Refusal)) throw error;
-        if (!invalid)
-          throw new Refusal(`${error.message}: ${file}`, error.code);
-        invalid.push({ file, message: error.message });
+        if (!invalid && !(error instanceof Refusal)) throw error;
+        complain(file, error);
         continue;
       }
+      if (seen.has(item.id)) {
+        const message = `ambiguous record ID (also in ${seen.get(item.id)})`;
+        if (!invalid) refuse(message);
+        invalid.push({ file, message });
+        continue;
+      }
+      seen.set(item.id, file);
       rows.push({ record: item, path, name: file });
     }
   };

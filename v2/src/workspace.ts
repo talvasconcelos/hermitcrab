@@ -58,7 +58,14 @@ export function bytes(path: string): Buffer | undefined {
   const info = stat(path);
   if (!info) return undefined;
   if (!info.isFile()) refuse('expected workspace file');
-  return readFileSync(path);
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.nlink !== 1) refuse('unsafe workspace path');
+    return readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
 }
 export function boundedBytes(path: string, limit: number) {
   if (!stat(path)) return undefined;
@@ -90,8 +97,8 @@ export function publish(
   exclusive = false,
 ) {
   const tmp = join(dirname(path), `.hc-${randomUUID()}.tmp`);
-  writeFileSync(tmp, data, { flag: 'wx', mode: 0o600 });
   try {
+    writeFileSync(tmp, data, { flag: 'wx', mode: 0o600 });
     if (exclusive) linkSync(tmp, path);
     else {
       stat(path);
@@ -150,7 +157,13 @@ export interface Identity {
   model?: unknown;
   timezone?: string;
   background?: Partial<
-    Record<BackgroundJob | (typeof legacyMemoryJobs)[number], boolean | string>
+    Record<
+      | BackgroundJob
+      | (typeof legacyMemoryJobs)[number]
+      // The retired heartbeat key stays valid in legacy workspaces.
+      | 'heartbeat',
+      boolean | string
+    >
   >;
 }
 export interface Binding {
@@ -362,7 +375,13 @@ export function validateWorkspace(
 }
 export function lockWorkspace(input: string) {
   const root = resolve(input);
-  if (!stat(root)?.isDirectory() || realpathSync(root) !== root)
+  let real: string;
+  try {
+    real = realpathSync(root);
+  } catch {
+    refuse('invalid workspace path');
+  }
+  if (!stat(root)?.isDirectory() || real !== root)
     refuse('invalid workspace path');
   // Child locks the parent's open file description (fd 3); the parent retains it until exit.
   const fd = openSync(root, 'r');
@@ -374,7 +393,16 @@ export function lockWorkspace(input: string) {
       refuse('workspace already has a writer', 'writer_busy');
     if (lock.status !== 0)
       refuse('workspace writer lock unavailable (requires util-linux flock)');
-    return { root, close: () => closeSync(fd) };
+    let open = true;
+    return {
+      root,
+      // Release the advisory lease explicitly; repeated close calls are harmless.
+      close: () => {
+        if (!open) return;
+        open = false;
+        closeSync(fd);
+      },
+    };
   } catch (error) {
     closeSync(fd);
     throw error;
@@ -393,29 +421,35 @@ export class Workspace {
     readonly identity: string,
   ) {
     const { id } = this.config();
-    // Roots are derived from slugs, not configurable aliases or paths.
-    this.identityRoot = folder(
-      join(folder(join(root, 'identities')), identity),
-    );
     this.binding = { workspace: id, identity, root: `identities/${identity}` };
-    this.system = folder(
-      join(folder(join(root, 'system'), true), 'hermitcrab'),
-      true,
-    );
-    const registry = join(this.system, 'workspace-id');
+    // Roots are derived from slugs, not configurable aliases or paths.
+    const identities = join(root, 'identities');
+    const system = join(root, 'system', 'hermitcrab');
+    const registry = join(system, 'workspace-id');
     const previous = bytes(registry);
-    if (!previous) publish(registry, id, true);
-    else if (previous.toString() !== id) refuse('workspace binding changed');
+    if (previous && previous.toString() !== id)
+      refuse('workspace binding changed');
+    if (!previous) {
+      folder(join(root, 'system'), true);
+      folder(system, true);
+      try {
+        publish(registry, id, true);
+      } catch {
+        const current = bytes(registry);
+        if (current?.toString() !== id) refuse('workspace binding changed');
+      }
+    }
+    this.identityRoot = folder(join(folder(identities), identity));
+    this.system = folder(system, true);
     this.state = folder(join(this.system, identity), true);
     this.database = join(this.system, 'pi.sqlite');
   }
 
   config(): WorkspacePolicy {
     let value: unknown;
+    const raw = bytes(join(this.root, 'workspace.json'));
     try {
-      value = JSON.parse(
-        bytes(join(this.root, 'workspace.json'))?.toString() ?? '',
-      );
+      value = JSON.parse(raw?.toString() ?? '');
     } catch {
       refuse('invalid workspace.json');
     }
@@ -450,7 +484,8 @@ export class Workspace {
     folder(this.system);
     for (const suffix of ['', '-wal', '-shm', '-journal']) {
       const path = this.database + suffix;
-      if (stat(path) && !stat(path)?.isFile()) refuse('invalid SQLite path');
+      const info = stat(path);
+      if (info && !info.isFile()) refuse('invalid SQLite path');
     }
   }
 }
@@ -472,18 +507,32 @@ function timeMs(at: number | Date) {
 }
 
 // Calendar dates and times follow the identity's configured time zone.
+// Formatters are comparatively expensive, so one is cached per time zone.
+const dayFormats = new Map<string, Intl.DateTimeFormat>();
+const timeFormats = new Map<string, Intl.DateTimeFormat>();
+
 export function localDay(at: number | Date, timeZone = 'UTC') {
-  return new Intl.DateTimeFormat('sv-SE', {
-    dateStyle: 'short',
-    timeZone,
-  }).format(timeMs(at));
+  let format = dayFormats.get(timeZone);
+  if (!format) {
+    format = new Intl.DateTimeFormat('sv-SE', {
+      dateStyle: 'short',
+      timeZone,
+    });
+    dayFormats.set(timeZone, format);
+  }
+  return format.format(timeMs(at));
 }
 
 export function localTime(at: number | Date, timeZone = 'UTC') {
-  return new Intl.DateTimeFormat('sv-SE', {
-    timeZone,
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).format(timeMs(at));
+  let format = timeFormats.get(timeZone);
+  if (!format) {
+    format = new Intl.DateTimeFormat('sv-SE', {
+      timeZone,
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    });
+    timeFormats.set(timeZone, format);
+  }
+  return format.format(timeMs(at));
 }

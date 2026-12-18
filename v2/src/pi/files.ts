@@ -247,7 +247,11 @@ export function workspaceFileTools(
             preimage = boundedBytes(pinned, editableBytes);
             if (!preimage || preimage.includes(0))
               refuse('expected a UTF-8 workspace text file');
-            return ok(utf8.decode(preimage));
+            try {
+              return ok(utf8.decode(preimage));
+            } catch {
+              refuse('expected a UTF-8 workspace text file');
+            }
           });
         },
         async writeFile(path, content) {
@@ -527,6 +531,10 @@ export function workspaceFileTools(
               args,
               effect.approval,
             );
+            if (!boundedBytes(path, editableBytes)?.equals(before!))
+              refuse(
+                'workspace file changed after approval; request a new approval',
+              );
             if (next) publish(path, next);
             else unlinkSync(path);
           },
@@ -568,8 +576,15 @@ export function workspaceFileTools(
       // A knowledge record lives in its collection folder; the split keeps the
       // delivered name a bare filename while the lookup stays inside the store.
       const parts = item
-        ? ['knowledge', ...item.name.split('/')]
+        ? relative(ws.identityRoot, item.path).split(sep)
         : scope(args.path!).parts;
+      if (
+        item &&
+        parts.some(
+          (part) => !part || part === '.' || part === '..' || hidden(part),
+        )
+      )
+        refuse('knowledge record path is outside the knowledge store');
       const name = parts.pop();
       if (!name || !name.endsWith('.md') || /[\x00-\x1f\x7f/\\]/u.test(name))
         refuse('only Markdown files may be sent');
@@ -580,7 +595,11 @@ export function workspaceFileTools(
           const raw = boundedBytes(join(fdPath(fd), name), editableBytes);
           if (!raw?.length || raw.includes(0))
             refuse('expected a UTF-8 Markdown file');
-          utf8.decode(raw);
+          try {
+            utf8.decode(raw);
+          } catch {
+            refuse('expected a UTF-8 Markdown file');
+          }
           return raw;
         } finally {
           closeSync(fd);

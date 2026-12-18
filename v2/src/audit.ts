@@ -1,9 +1,15 @@
 import {
-  appendFileSync,
+  closeSync,
+  constants,
+  fchmodSync,
+  fstatSync,
+  fsyncSync,
+  openSync,
   readFileSync,
   readdirSync,
   renameSync,
   unlinkSync,
+  writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { folder, refuse, stat } from './workspace.js';
@@ -13,9 +19,17 @@ export const debugEnabled = () => process.env.HERMITCRAB_DEBUG === '1';
 
 let build: string | undefined;
 function debugBuild() {
-  return (build ??= JSON.parse(
-    readFileSync(new URL('./build.json', import.meta.url), 'utf8'),
-  ) as string);
+  if (build === undefined) {
+    try {
+      const raw: unknown = JSON.parse(
+        readFileSync(new URL('./build.json', import.meta.url), 'utf8'),
+      );
+      if (typeof raw === 'string' && raw.trim()) build = raw;
+    } catch {
+      // The audit trail must keep working when the build stamp is unavailable.
+    }
+  }
+  return build;
 }
 const event = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*$/u;
 const field = /^[a-z][a-z0-9_]{0,47}$/u;
@@ -65,7 +79,9 @@ export class Audit {
       } else if (typeof item === 'string') {
         if (/[\u0000-\u001f\u007f]/u.test(item)) refuse('invalid audit value');
         const limit =
-          name === 'tool.egress' ? (egressLimits[key] ?? maxValue) : maxValue;
+          name === 'tool.egress' && Object.hasOwn(egressLimits, key)
+            ? egressLimits[key]
+            : maxValue;
         row[key] = item.slice(0, limit);
       } else if (typeof item === 'number') {
         if (!Number.isFinite(item)) refuse('invalid audit value');
@@ -78,9 +94,24 @@ export class Audit {
       refuse('audit row exceeds the trail size limit');
     try {
       const path = this.file(true);
-      stat(path);
       this.rotate(path, Buffer.byteLength(line));
-      appendFileSync(path, line, { mode: 0o600 });
+      const fd = openSync(
+        path,
+        constants.O_WRONLY |
+          constants.O_CREAT |
+          constants.O_APPEND |
+          constants.O_NOFOLLOW,
+        0o600,
+      );
+      try {
+        const info = fstatSync(fd);
+        if (!info.isFile() || info.nlink !== 1) refuse('unsafe workspace path');
+        fchmodSync(fd, 0o600);
+        writeFileSync(fd, line);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
     } catch {
       refuse('audit trail unavailable');
     }
@@ -100,9 +131,10 @@ export class Audit {
     if (!info || info.size + incoming <= this.maxBytes) return;
     const dir = folder(join(this.dir, 'archive'), true);
     const stamp = new Date().toISOString().replace(/[^0-9A-Za-z]/gu, '');
-    let name = `audit-${stamp}.jsonl`;
-    for (let n = 1; stat(join(dir, name)); n++)
-      name = `audit-${stamp}-${n}.jsonl`;
+    let n = 0;
+    let name = `audit-${stamp}-${String(n).padStart(4, '0')}.jsonl`;
+    while (stat(join(dir, name)))
+      name = `audit-${stamp}-${String(++n).padStart(4, '0')}.jsonl`;
     renameSync(path, join(dir, name));
     const names = readdirSync(dir)
       .filter((name) => archive.test(name))

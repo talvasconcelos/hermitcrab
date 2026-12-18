@@ -78,12 +78,19 @@ export function approve(
   const dir = folder(join(ws.system, 'approvals'), true);
   // A consumed token is recorded in the audit ledger and an expired one can no
   // longer be spent, so neither has to stay on disk for the workspace lifetime.
+  const validTokenName = (name: string) =>
+    /^[a-f0-9-]{36}\.json(?:\.used)?$/u.test(name) &&
+    uuid.test(name.slice(0, 36));
   for (const name of readdirSync(dir)) {
-    if (/^[a-f0-9-]{36}\.json\.used$/u.test(name)) {
-      unlinkSync(join(dir, name));
+    if (!validTokenName(name)) continue;
+    if (name.endsWith('.used')) {
+      try {
+        unlinkSync(join(dir, name));
+      } catch {
+        // Another process may already have removed the marker.
+      }
       continue;
     }
-    if (!/^[a-f0-9-]{36}\.json$/u.test(name)) continue;
     let row: unknown;
     try {
       row = JSON.parse(boundedBytes(join(dir, name), 8192)?.toString() ?? '');
@@ -94,8 +101,13 @@ export function approve(
       !object(row) ||
       typeof row.expires !== 'string' ||
       !(Date.parse(row.expires) > Date.now())
-    )
-      unlinkSync(join(dir, name));
+    ) {
+      try {
+        unlinkSync(join(dir, name));
+      } catch {
+        // Another process may already have removed the expired token.
+      }
+    }
   }
   publish(join(dir, `${value.id}.json`), JSON.stringify(value, null, 2), true);
   audit.record('approval.issued', {
@@ -138,7 +150,11 @@ export function consume(
     !(Date.parse(value.expires) > Date.now())
   )
     refuse('approval does not match this action');
-  renameSync(path, `${path}.used`);
+  try {
+    renameSync(path, `${path}.used`);
+  } catch {
+    refuse('approval not found or already used');
+  }
   audit.record('approval.used', {
     identity: ws.identity,
     action,

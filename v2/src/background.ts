@@ -344,7 +344,9 @@ export async function prepareSleep(store: MemoryStore) {
         undefined,
         ctx,
       );
-      if (entries.next) refuse('Sleep turn exceeds the scan limit');
+      // A turn larger than the scan window cannot be grounded; skip it rather
+      // than blocking every later tick on the same refusal.
+      if (entries.next) continue;
       if (entries.items.some((entry) => QuotedChannelEntry.is(entry))) continue;
       const turn = reviewTurn(
         entries.items,
@@ -602,7 +604,10 @@ export async function prepareSleep(store: MemoryStore) {
     }
     if (pairs.length === inputLimit) break;
   }
-  position.save(turns.length ? undefined : next, anchors.at(-1)?.id);
+  position.save(
+    turns.length ? undefined : next,
+    anchors.at(-1)?.id ?? position.pivot,
+  );
   const selected = new Set([...turns, ...pairs].map((item) => item.key));
   return {
     suppression: guard.revision,
@@ -1191,14 +1196,19 @@ async function verifySleepTurn(
         )
       )
         return [false];
-      const recent = await storage.scanEntries(
-        { conversationId: parsed.conversation, order: 'descending' },
-        256,
-        undefined,
-        ctx,
-      );
-      const reset = recent.items.find((entry) => ResetEntry.is(entry));
-      if (reset && Number(parsed.entry) <= Number(reset.id)) return [false];
+      let reset = 0;
+      await inboundFileScope(async (cursor) => {
+        const entries = await storage.scanEntries(
+          { conversationId: parsed.conversation, order: 'ascending' },
+          256,
+          cursor,
+          ctx,
+        );
+        for (const entry of entries.items)
+          if (ResetEntry.is(entry)) reset = Number(entry.id);
+        return entries;
+      });
+      if (Number(parsed.entry) <= reset) return [false];
       const entries = await storage.scanEntries(
         {
           conversationId: parsed.conversation,
@@ -2707,7 +2717,7 @@ async function runSleepAdmission(
   };
   const failureReason = (error: unknown) =>
     error instanceof Refusal && error.code.startsWith('sleep_')
-      ? error.code.slice(6).replace(/^sleep_/u, '')
+      ? error.code.slice(6)
       : 'refused';
   const failed = (
     reason: string,
@@ -2945,17 +2955,15 @@ export async function runSleep(
   if (active.length > 1) refuse('ambiguous pending Sleep admission');
   if (active[0]) {
     if (active[0].timezone !== timezone) {
-      if (active[0].status === 'admitted') {
-        active[0].status = 'failed';
-        active[0].reason = 'route';
-        saveSleepAdmission(ws, active[0]);
-        new Audit(join(ws.system, 'audit')).record('background.failed', {
-          identity: ws.identity,
-          kind: 'sleep',
-          batch: sha(active[0].request),
-          reason: 'route',
-        });
-      }
+      active[0].status = 'failed';
+      active[0].reason = 'route';
+      saveSleepAdmission(ws, active[0]);
+      new Audit(join(ws.system, 'audit')).record('background.failed', {
+        identity: ws.identity,
+        kind: 'sleep',
+        batch: sha(active[0].request),
+        reason: 'route',
+      });
       refuse('Sleep timezone changed', 'sleep_route');
     }
     return runSleepAdmission(store, active[0], clock, model, options);
@@ -3179,6 +3187,15 @@ export function memoryReviewChat(store: MemoryStore, clock: Clock) {
     if (action === 'replace' && !canReplace)
       return 'I can’t identify one matching record to replace. Send /review again.';
     authorize();
+    const { path, rows: queued } = reviewQueue(store.ws);
+    const at = queued.findIndex(
+      (candidate) =>
+        candidate.batch === row.batch &&
+        candidate.draft === row.draft &&
+        candidate.source === row.source &&
+        candidate.body === row.body,
+    );
+    if (at < 0) return 'That list changed. Send /review again.';
     if (action === 'replace' && current) {
       const result = await store.correct(
         current.id,
@@ -3201,6 +3218,8 @@ export function memoryReviewChat(store: MemoryStore, clock: Clock) {
         return 'I couldn’t save a separate memory. The review is still pending.';
     }
     authorize();
+    queued.splice(at, 1);
+    publish(path, JSON.stringify(queued) + '\n');
     for (const key of row.sleep ?? [])
       sleepSubmissionKey(
         store.ws,
@@ -3211,14 +3230,6 @@ export function memoryReviewChat(store: MemoryStore, clock: Clock) {
             ? 'unchanged'
             : 'applied',
       );
-    const { path, rows: queued } = reviewQueue(store.ws);
-    const at = queued.findIndex(
-      (candidate) => JSON.stringify(candidate) === JSON.stringify(row),
-    );
-    if (at >= 0) {
-      queued.splice(at, 1);
-      publish(path, JSON.stringify(queued) + '\n');
-    }
     return (
       (action === 'both'
         ? 'Kept both memories.'
@@ -3281,21 +3292,10 @@ export async function tickBackground(
         ['admitted', 'sending', 'applying'].includes(admission.status),
       );
       if (!active) return {};
-      if (active.status !== 'admitted') {
-        active.status = 'failed';
-        active.reason = 'settings_disabled';
-        saveSleepAdmission(ws, active);
-        new Audit(join(ws.system, 'audit')).record('background.failed', {
-          identity: ws.identity,
-          kind: 'sleep',
-          batch: sha(active.request),
-          reason: 'settings_disabled',
-        });
-        return {};
-      }
       await runSleep(store, clock, () => active.model, {
         signal,
-        authorize: () => refuse('Sleep settings disabled'),
+        authorize: () =>
+          refuse('Sleep settings disabled', 'sleep_settings_disabled'),
       });
     } catch (error) {
       if (!(error instanceof Refusal)) throw error;

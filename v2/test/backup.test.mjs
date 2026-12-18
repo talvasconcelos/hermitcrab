@@ -10,6 +10,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -168,6 +169,41 @@ test('backup creates a full clone and restore recovers into an empty directory',
   );
 });
 
+test('backup create makes missing parent directories private and refuses symlink ancestors', (t) => {
+  const root = fixture(t);
+  const out = mkdtempSync(join(tmpdir(), 'hc-backup-nested-'));
+  t.after(() => rmSync(out, { recursive: true, force: true }));
+  const nested = join(out, 'missing', 'parents', 'backup');
+  const created = run(root, ['backup', 'create', nested, '--json']);
+  assert.equal(created.status, 0, created.stderr);
+  assert.equal(statSync(join(out, 'missing')).mode & 0o777, 0o700);
+  assert.equal(statSync(join(out, 'missing', 'parents')).mode & 0o777, 0o700);
+  assert.equal(statSync(nested).mode & 0o777, 0o700);
+  assert.equal(existsSync(join(nested, 'backup.json')), true);
+  const link = join(out, 'link');
+  symlinkSync(join(out, 'missing'), link);
+  const denied = run(root, [
+    'backup',
+    'create',
+    join(link, 'nested', 'k', 'backup2'),
+  ]);
+  assert.equal(denied.status, 1);
+  assert.match(denied.stderr, /must not use symlinks|parent must exist/);
+  assert.equal(existsSync(join(out, 'missing', 'nested')), false);
+});
+
+test('backup create refuses an existing regular-file destination without writing', (t) => {
+  const root = fixture(t);
+  const out = mkdtempSync(join(tmpdir(), 'hc-backup-file-'));
+  t.after(() => rmSync(out, { recursive: true, force: true }));
+  const file = join(out, 'existing-file');
+  writeFileSync(file, 'occupied');
+  const refused = run(root, ['backup', 'create', file]);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /new or empty directory/);
+  assert.equal(readFileSync(file, 'utf8'), 'occupied');
+});
+
 test('restore refuses a non-empty target and a bad bundle', (t) => {
   const root = fixture(t);
   const bundle = mkdtempSync(join(tmpdir(), 'hc-backup-out-'));
@@ -206,10 +242,10 @@ test('an encrypted backup restores only with the passphrase and publishes a veri
   const fact = join('identities', 'alpha', 'memory', 'facts', 'tea.md');
   const original = readFileSync(join(root, fact));
   const driver = fileURLToPath(new URL('./backup_pty.py', import.meta.url));
-  const runSecret = (workspace, action) => {
+  const runSecret = (workspace, action, path = file) => {
     const result = spawnSync(
       'python3',
-      [driver, process.execPath, cli, workspace, action, file],
+      [driver, process.execPath, cli, workspace, action, path],
       { encoding: 'utf8', env, timeout: 25_000 },
     );
     assert.equal(result.status, 0, result.stderr || result.stdout);
@@ -236,4 +272,11 @@ test('an encrypted backup restores only with the passphrase and publishes a veri
   assert.equal(result.digest, created.digest);
   assert.deepEqual(readFileSync(join(target, fact)), original);
   assert.equal(existsSync(join(target, 'backup.json')), false);
+  const nestedOut = mkdtempSync(join(tmpdir(), 'hc-encrypted-nested-'));
+  t.after(() => rmSync(nestedOut, { recursive: true, force: true }));
+  const nestedFile = join(nestedOut, 'a', 'b', 'bundle.tar.age');
+  const nestedCreated = runSecret(root, 'create', nestedFile);
+  assert.equal(nestedCreated.encrypted, true);
+  assert.equal(statSync(join(nestedOut, 'a')).mode & 0o777, 0o700);
+  assert.equal(statSync(nestedFile).mode & 0o777, 0o600);
 });

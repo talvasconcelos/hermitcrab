@@ -1,4 +1,5 @@
 import {
+  lstatSync,
   mkdirSync,
   readdirSync,
   renameSync,
@@ -70,6 +71,13 @@ function archivePath(ws: Workspace, input: string) {
     refuse(error);
   }
   if (parent !== dirname(path)) refuse(error);
+  try {
+    if (realpathSync(path) !== path) refuse(error);
+  } catch (caught) {
+    if (caught instanceof Refusal) throw caught;
+    if ((caught as NodeJS.ErrnoException)?.code !== 'ENOENT') refuse(error);
+    if (lstatSync(path, { throwIfNoEntry: false })) refuse(error);
+  }
   // A non-owner identity has no path outside its own root, including a bundle path.
   return { path, placement: zone(ws, path) };
 }
@@ -367,6 +375,7 @@ export async function archive(
     files.set(row.path, raw);
   }
   const extras = new Map<string, Buffer>();
+  let storeSize = 0;
   for (const row of Array.isArray(value.stores) ? value.stores : []) {
     if (
       !object(row) ||
@@ -374,11 +383,20 @@ export async function archive(
       typeof row.path !== 'string' ||
       row.path.length > 255 ||
       (!storePath.test(row.path) && !storeVersionPath.test(row.path)) ||
+      row.path
+        .split('/')
+        .some(
+          (part) =>
+            !part ||
+            part.startsWith('.') ||
+            part.length > 200 ||
+            /[\\\u0000-\u001f\u007f]/u.test(part),
+        ) ||
       extras.has(row.path)
     )
       refuse('invalid or duplicate archive path');
     const raw = unpack(row.file, fileLimit);
-    if ((size += raw.length) > memoryLimit)
+    if ((storeSize += raw.length) > memoryLimit)
       refuse('store archive exceeds size limit');
     if (!journalPath.test(row.path)) {
       const bound = /^[^/]+\/versions\/([a-f0-9-]{36})\/[0-9]{12}\.md$/u.exec(
@@ -407,7 +425,11 @@ export async function archive(
   // any divergence is reported and left untouched.
   const prior = readdirSync(ws.identityRoot);
   if (prior.length) {
-    const existing = validateMemory(readMemory(memory, ws.state)).keys;
+    const validatedExisting = validateMemory(readMemory(memory, ws.state));
+    const existing = validatedExisting.keys;
+    const existingByPath = new Map(
+      [...validatedExisting.paths].map(([key, path]) => [path, key]),
+    );
     for (const [key, incoming] of keys) {
       const old = existing.get(key);
       if (old && !old.equals(incoming))
@@ -469,6 +491,11 @@ export async function archive(
       for (const [key] of keys) {
         if (existing.has(key)) continue;
         const file = paths.get(key)!;
+        const occupant = existingByPath.get(file);
+        if (occupant && occupant !== key)
+          refuse(
+            `archive conflict ${file}: destination holds a different record`,
+          );
         const target = memoryPath(memory, ws.state, file);
         mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
         publish(target, keys.get(key)!, true);
@@ -532,15 +559,15 @@ export async function archive(
       mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
       publish(target, data, true);
     }
-    internal.set(
-      join(ws.state, historyFile),
-      Buffer.from(JSON.stringify(rows)),
-    );
+    const historyData = Buffer.from(JSON.stringify(rows));
+    if (historyData.length > historyBytes)
+      refuse('archive history exceeds limits');
+    const historyTarget = join(ws.state, historyFile);
+    const oldHistory = boundedBytes(historyTarget, historyBytes);
+    if (oldHistory && !oldHistory.equals(historyData))
+      refuse('archive internal state conflict');
     for (const [target, data] of internal) {
-      const old = boundedBytes(
-        target,
-        target === join(ws.state, historyFile) ? historyBytes : fileLimit,
-      );
+      const old = boundedBytes(target, fileLimit);
       if (old && !old.equals(data)) refuse('archive internal state conflict');
     }
     await boundary?.('archive-staged');
@@ -555,9 +582,16 @@ export async function archive(
       }
       renameSync(stage, ws.identityRoot);
     } catch (error) {
-      for (const target of written) unlinkSync(target);
+      for (const target of written) {
+        try {
+          unlinkSync(target);
+        } catch {
+          // Best-effort rollback; keep the original failure.
+        }
+      }
       throw error;
     }
+    if (!oldHistory) publish(historyTarget, historyData, true);
   } finally {
     if (stat(stage)) rmSync(stage, { recursive: true });
   }

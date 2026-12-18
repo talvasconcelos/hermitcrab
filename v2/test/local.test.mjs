@@ -47,9 +47,42 @@ const pty = fileURLToPath(new URL('./pty_driver.py', import.meta.url));
 const env = { ...process.env, NODE_OPTIONS: '', OPENROUTER_API_KEY: '' };
 delete env.NODE_TEST_CONTEXT;
 
+const trackedGateways = new Map();
+
+async function stopGatewayChild(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const exited = once(child, 'exit');
+  child.kill('SIGTERM');
+  await Promise.race([
+    exited,
+    sleep(5_000).then(() => {
+      if (child.exitCode === null && child.signalCode === null)
+        child.kill('SIGKILL');
+    }),
+  ]);
+  if (child.exitCode === null && child.signalCode === null)
+    await Promise.race([once(child, 'exit'), sleep(2_000)]);
+}
+
 function workspace(t) {
   const root = mkdtempSync(join(tmpdir(), 'hc-local-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(async () => {
+    // The workspace hook runs before later gateway hooks (Node runs after-hooks
+    // FIFO), so stop any tracked child for this root before deleting its files.
+    const children = trackedGateways.get(root);
+    if (children)
+      await Promise.all([...children].map((child) => stopGatewayChild(child)));
+    try {
+      rmSync(root, {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 100,
+      });
+    } catch {
+      // Temp cleanup is best effort and must not skip later hooks or mask the result.
+    }
+  });
   const init = spawnSync(
     process.execPath,
     [
@@ -118,14 +151,16 @@ async function gateway(t, root, gatewayEnv = {}) {
   );
   let stderr = '';
   child.stderr.on('data', (chunk) => (stderr += chunk));
+  const tracked = trackedGateways.get(root) ?? new Set();
+  trackedGateways.set(root, tracked);
+  tracked.add(child);
+  child.once('exit', () => {
+    tracked.delete(child);
+    if (!tracked.size && trackedGateways.get(root) === tracked)
+      trackedGateways.delete(root);
+  });
   t.after(async () => {
-    if (child.exitCode !== null || child.signalCode !== null) return;
-    const exited = once(child, 'exit');
-    child.kill('SIGTERM');
-    await Promise.race([
-      exited,
-      sleep(5_000).then(() => child.kill('SIGKILL')),
-    ]);
+    await stopGatewayChild(child);
   });
   const socket = localSocket({
     state: join(root, 'system', 'hermitcrab', 'alpha'),
@@ -1481,7 +1516,7 @@ test(
             apiKey: 'local',
             baseUrl: 'http://127.0.0.1:1234/v1',
             models: [
-              { id: model.modelId, contextWindow: 8192, maxTokens: 1024 },
+              { id: model.modelId, contextWindow: 16384, maxTokens: 1024 },
             ],
           },
         },
