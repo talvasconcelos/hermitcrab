@@ -48,6 +48,8 @@ Installation cannot start without the private-beta kit. Before you run anything,
 
 Stop here if any item is missing or unclear. Do not guess a download URL, a digest or an API key: ask your inviter. A local archive does not need a digest, but an HTTPS URL is refused without one.
 
+The package archive also contains `README.md`, `QUICKSTART.md`, the `docs/` folder and the `LICENSE` file, so a tester with only the archive can read the guides offline. After installation they are under the program directory (`docs/`, `README.md`, `QUICKSTART.md`, `LICENSE`).
+
 ## What installation will place on your computer
 
 | Thing | Default location | Notes |
@@ -149,7 +151,7 @@ Reinstalling with a newer archive replaces only the program and its dependencies
 
 Run `hc` with no command. On a fresh home with no model configured, it starts the setup wizard. You can also run `hc setup` explicitly. If the installer opened `hc` for you, the wizard is already running.
 
-The wizard reads the controlling terminal, so it works when the installer was piped from a URL as well. It refuses to continue when there is no terminal; use `hc setup` in a terminal rather than piped input.
+The installer attaches the wizard to the controlling terminal when one is available, so the wizard works after a piped install as well. `hc setup` itself reads standard input, so it accepts piped answers for scripted setup and cancels cleanly when input ends or `0` is chosen.
 
 ### The wizard step by step
 

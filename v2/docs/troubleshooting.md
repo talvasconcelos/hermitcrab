@@ -19,11 +19,11 @@ record or deliver a message, and most work while the gateway runs.
 | `hc list`, `hc show ID`, `hc recall QUERY` | Saved records and recall results. |
 | `hc config show`, `hc profile review` | Effective settings and learned profile items. |
 
-**`hc doctor` exits with code 0 even when it prints `FAIL` lines.** Read the lines,
-not the exit code, and add `--json` for scriptable output. To hear why the gateway
-disabled a channel or refused to start, run `hc gateway` in the foreground. Never
-delete `system/hermitcrab/`, remove locks, reset the database or paste a token into
-chat as a first step.
+**`hc doctor` exits with code 1 when it prints a `FAIL` line, and 0 when checks
+are only `ok` or `warn`.** Read the lines for the reason, and add `--json` for
+scriptable output. To hear why the gateway disabled a channel or refused to start,
+run `hc gateway` in the foreground. Never delete `system/hermitcrab/`, remove
+locks, reset the database or paste a token into chat as a first step.
 
 > **Commands that change something:** if a command prints
 > `workspace already has a writer`, the gateway holds the workspace. Make the
@@ -55,8 +55,8 @@ chat as a first step.
   installer reports a missing `dist/cli.js` or launcher after a clean reinstall.
 
 > **Private beta:** independent installation from a public link is not available
-> yet. Testers receive a built archive and its 128-character SHA-512 digest, then
-> run `sh install.sh /absolute/path/archive.tgz` or
+> yet. Testers receive a built archive, plus its 128-character SHA-512 digest when
+> downloaded over HTTPS, then run `sh install.sh /absolute/path/archive.tgz` or
 > `sh install.sh HTTPS_URL DIGEST`. See
 > [Installation](getting-started/installation.md).
 
@@ -234,8 +234,9 @@ chat as a first step.
   `hc gateway status`, `hc gateway receipts`, `hc doctor`, and `hc gateway`
   in the foreground for relay and key warnings.
 - **Recovery (changes state).** Use `hc channels npub` as the recipient. Stop the
-  gateway and re-run `hc setup --nostr` to rebind your public key or add a reachable
-  inbox relay. Restore the key file from its separate backup or point
+  gateway and edit `gateway.json` directly to rebind your public key or add a
+  reachable inbox relay; re-running `hc setup --nostr` preserves the existing
+  binding. Restore the key file from its separate backup or point
   `HERMITCRAB_NOSTR_KEY_FILE` at the absolute path. Restart and send a new DM.
 - **Verify and escalate.** A reply and receipt, then one offline DM for catch-up
   without duplicates; escalate if relays are unreachable from this machine.

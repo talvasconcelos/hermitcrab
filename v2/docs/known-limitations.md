@@ -14,11 +14,12 @@ These are descriptions of the current product, not promises about later releases
 - **No Docker support.** There is no supported container image or Compose setup.
 - **No public download.** Public download hosting is not configured, so a normal
   user cannot yet install from a public link. A private-beta tester installs from a
-  built archive plus its 128-character SHA-512 digest.
+  built archive, plus its 128-character SHA-512 digest when downloaded over HTTPS.
 - **Node.js 22.19+ with `npm`, and util-linux `flock`, are required.** Older
   Node, a missing `npm` and minimal systems that lack `flock` are refused.
-- **No version flag.** There is no `hc --version` or version command. Identify a
-  build from `dist/build.json` or `package.json` in the installed package.
+- **Version and build stamp.** `hc --version` (or `hc version`) prints the
+  installed build stamp; `--json` returns `{version, build}`. The same stamp is
+  stored in `dist/build.json`, and the release number is in `package.json`.
 
 > **Private beta only:** installation instructions for testers are kept in
 > [Installation](getting-started/installation.md) and on the

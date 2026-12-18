@@ -22,7 +22,7 @@ Read-only commands never take the workspace writer lease, so an idle gateway doe
 
 ## Read `hc doctor`
 
-`hc doctor` checks configuration without spending a model request. It exits `0` even when it prints `FAIL`, so read the lines, not the exit code. A typical output:
+`hc doctor` checks configuration without spending a model request. It exits `1` when any check reports `FAIL` and `0` when checks are only `ok` or `warn`; read the lines for the reason. A typical output:
 
 ```text
 Doctor found problems.
@@ -166,9 +166,9 @@ Representative events:
 | `gateway.warning`, `gateway.error`, `gateway.stopping` | Gateway lifecycle and warnings; richer with debug enabled. |
 | `approval.issued`, `approval.used` | Single-use owner approvals. |
 
-Owner CLI commands are recorded as `owner.attempt`/`owner.result` events when they use the audited command path, but `hc config set` changes (including hosted consent) are not currently audited. Rows contain metadata and digests, not message bodies, prompts, raw tool arguments or credentials. Two exceptions matter for privacy: web-search egress records the authorized phrase or host, and receipts can contain reminder text. Treat the audit trail as private operational data and never paste a full log into a public forum.
+Owner CLI commands are recorded as `owner.attempt`/`owner.result` events when they use the audited command path, including `hc config set` changes such as hosted consent. Rows contain metadata and digests, not message bodies, prompts, raw tool arguments or credentials. Two exceptions matter for privacy: web-search egress records the authorized phrase or host, and receipts can contain reminder text. Treat the audit trail as private operational data and never paste a full log into a public forum.
 
-Retention is short: about 256 KiB per file plus at most five archives. To keep longer evidence, copy `audit/audit.jsonl` and the `audit/archive/` directory into your backups or a log store on a schedule; a workspace backup captures only the files present at that moment. Consent and configuration changes are not currently audited.
+Retention is short: about 256 KiB per file plus at most five archives. To keep longer evidence, copy `audit/audit.jsonl` and the `audit/archive/` directory into your backups or a log store on a schedule; a workspace backup captures only the files present at that moment. Consent and configuration changes are recorded through the same owner command events.
 
 ## Inspect conversations
 
@@ -297,9 +297,10 @@ If a terminal reply is missing, run `hc chat REF` with the reference from `sessi
 
 ### Identify the build
 
-There is no `hc --version` or version command. Record the installed package metadata and the build stamp instead:
+`hc --version` prints the installed build stamp (`--json` adds `{version, build}`). You can also record the installed package metadata and `dist/build.json` directly:
 
 ```sh
+hc --version
 cat ~/.local/lib/node_modules/hermitcrab/package.json
 cat ~/.local/lib/node_modules/hermitcrab/dist/build.json
 ```

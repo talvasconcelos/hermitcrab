@@ -157,7 +157,7 @@ model. Retry later, or switch models with `/new NAME`. See
 ## How do I install it?
 
 For now the supported path is Linux with Node.js 22.19+ and util-linux `flock`, using
-a built archive and its SHA-512 digest. There is no public download link yet. See
+a built archive and its SHA-512 digest when downloaded over HTTPS. There is no public download link yet. See
 [Installation](getting-started/installation.md) and
 [Known limitations](known-limitations.md).
 

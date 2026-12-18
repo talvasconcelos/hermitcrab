@@ -216,7 +216,7 @@ Run `hc gateway stop` and then `hc gateway start`.
 | A second account gets nothing | Only the bound public key is authorised | Expected. Edit the binding if you want a different account. |
 | Client says it cannot send | Client does not support NIP-17, or cannot find a usable inbox relay | Use a NIP-17-capable client; check that a configured relay is reachable. |
 | Reply not visible | Your client sent or receives on different relays, or only supports NIP-04 | Check the client's relay list and protocol support; compare with `gateway.json`. |
-| Gateway logs relay unavailable | Relay is down, blocked or refusing the connection | Wait for reconnection, or add a trusted relay with `hc setup --nostr`. |
+| Gateway logs relay unavailable | Relay is down, blocked or refusing the connection | Wait for reconnection, or add a trusted relay in `gateway.json` (see below). |
 | Assistant key unavailable | Key file missing, moved, wrong permissions, or not matching the configured public key | Restore it from your separate backup, or point `HERMITCRAB_NOSTR_KEY_FILE` at the correct absolute path. |
 | No typing indicator | Client does not display NIP-59 activity events | Not a failure by itself; judge by the actual reply. |
 

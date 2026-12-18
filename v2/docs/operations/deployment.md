@@ -259,9 +259,9 @@ Alert on these signals rather than only looking when something feels wrong:
 | Gateway not running | `running` in `hc gateway status` | `false` while the machine is up |
 | Channel silently degraded | `transports` in `hc gateway status`; `hc channels status` | a configured Telegram or Nostr transport is missing from `transports`, or bindings disappear |
 | Delivery stopped | `hc gateway receipts`, `hc reminder receipts` | new `failed` or `uncertain` rows appear, or the receipt count stops growing after work you know was due |
-| Queued send stuck | `pending` and other `FAIL` lines in `hc doctor` | a queued send persists across restarts, or a `FAIL` appears; the exit code stays `0` |
+| Queued send stuck | `pending` and other `FAIL` lines in `hc doctor` | a queued send persists across restarts, or a `FAIL` appears; `hc doctor` exits `1` on a failed check |
 
-`hc gateway status` is the liveness probe: it is JSON, and it confirms the gateway over the local socket instead of trusting a stale PID file. A bad channel credential does not stop the process. Telegram can be disabled while local chat, reminders and Nostr continue, so watch the transport field and receipts, not only the unit. Point your existing monitoring at a probe on a timer: `hc doctor` cannot be the only probe because it exits `0` even with `FAIL` lines.
+`hc gateway status` is the liveness probe: it is JSON, and it confirms the gateway over the local socket instead of trusting a stale PID file. A bad channel credential does not stop the process. Telegram can be disabled while local chat, reminders and Nostr continue, so watch the transport field and receipts, not only the unit. Point your existing monitoring at a probe on a timer: `hc doctor` exits `1` when a check fails, so it can gate a configuration health check, but it does not replace the liveness probe.
 
 A minimal systemd user timer probe, assuming the default prefix and unit:
 

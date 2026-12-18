@@ -23,9 +23,10 @@ Upgrading means installing a newer package over the old one under the same prefi
 
    A failure from either line means there was nothing running under that manager; continue. Confirm the result with `hc gateway status`: `running` must be `false` before you replace the program or open the workspace with a newer build.
 
-2. Record what is running. There is no `hc --version` command; the installed program records its version in its `package.json` and its build stamp in `dist/build.json`, and reading those files is the supported way to identify the build:
+2. Record what is running. `hc --version` prints the installed build stamp; the installed program also records its version in its `package.json` and its build stamp in `dist/build.json`:
 
    ```sh
+   hc --version
    cat ~/.local/lib/node_modules/hermitcrab/package.json
    cat ~/.local/lib/node_modules/hermitcrab/dist/build.json
    node --version
@@ -105,7 +106,7 @@ hc session list
 
 What to look for:
 
-- `hc doctor` has no `FAIL` line. Read the lines; the command exits `0` even when it reports a failure.
+- `hc doctor` has no `FAIL` line. It exits `1` when a check fails and `0` when checks are only `ok` or `warn`.
 - `hc status` shows the expected workspace, identity, model and memory-job destinations.
 - `hc gateway status` reports `running: true` and the expected transports.
 - `hc channels status` shows the local socket present and the remote bindings you expect.

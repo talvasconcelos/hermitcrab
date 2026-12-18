@@ -154,7 +154,7 @@ Authorized search phrases are recorded as egress evidence in the audit trail. Re
 - Only `http` and `https`; URLs with embedded credentials are refused.
 - The hostname is resolved first, and the connection is pinned to the resolved address. Private, loopback, link-local, reserved and non-global addresses are refused, so a public name that resolves to `127.0.0.1` or a private range does not become a way into your machine.
 - Redirects are followed up to five times, each hop revalidated.
-- The response body is capped at 2 MB and extracted text at 50,000 characters; content types are limited to HTML, XHTML, plain text, JSON and Markdown. Other formats are refused.
+- The response body is capped at 2 MB and extracted text at 50,000 characters; content types are limited to HTML, XHTML, plain text, JSON and Markdown. Other formats are refused. `web_fetch` shows at most 12,000 characters of the extracted text, labelled untrusted; knowledge ingest stores at most 32,768 characters in a knowledge record and reports the stored character count.
 - The request has a 15-second timeout and identifies as `HermitCrab`.
 
 Fetched content is injected as untrusted. After a fetch, the assistant's writes are constrained: it must ask you to state the exact change in your own words, and the host verifies that write payloads come from your unquoted message. Saved details are never sent to another service without your explicit approval.
