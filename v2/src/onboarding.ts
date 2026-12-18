@@ -512,7 +512,13 @@ export class Onboarding {
       fact?.category === 'facts' &&
       (bullet(fact.body) === display ||
         (target === 'USER.md' &&
-          sourcedPersonalBullet(fact.title, fact.body) === display) ||
+          (sourcedPersonalBullet(fact.title, fact.body) === display ||
+            (display.startsWith('- ') &&
+              fact.claims?.some(
+                (claim) =>
+                  sourcedPersonalBullet(display.slice(2), claim.text) ===
+                  display,
+              )))) ||
         fact.claims?.some((claim) => bullet(claim.text) === display))
     )
       return display;
@@ -830,8 +836,16 @@ export class Onboarding {
     if (!raw) refuse('profile file is unavailable');
     const heading = field ? about : section;
     const { lines, start, bullets } = managed(text, heading);
-    if (lines.some((line) => key(displayLine(line)) === key(entry)))
+    const seen = join(folder(join(dir, 'promotions'), true), sha(key(entry)));
+    const taggedHere = lines.some(
+      (line) =>
+        preferenceSource.exec(line)?.[1] === id &&
+        key(displayLine(line)) === key(entry),
+    );
+    if (lines.some((line) => key(displayLine(line)) === key(entry))) {
+      if (!stat(seen) && taggedHere) publish(seen, id, true);
       return 'unchanged';
+    }
     if (!field && lines.some((line) => preferenceSource.exec(line)?.[1] === id))
       return 'unchanged';
     if (field && bullets.some((line) => line.startsWith(`- ${field}: `)))
@@ -872,15 +886,15 @@ export class Onboarding {
     }
     if (Buffer.byteLength(next) > profilePromptCaps[target])
       refuse('profile prompt limit reached');
-    const seen = join(folder(join(dir, 'promotions'), true), sha(key(entry)));
     if (stat(seen)) return;
     this.audit('proposed', 'sourced profile entry', target, entry);
-    // Reserve the claim before publishing so owner removal cannot be replayed.
-    // shortcut: interruption before publish leaves the preference in memory only.
-    publish(seen, id, true);
     if (sha(this.read(target).raw ?? '') !== sha(raw))
       refuse('profile changed during promotion');
+    // Publish the entry before the marker. A crash before the marker leaves
+    // the entry visible and the next promotion reconciles the marker.
     publish(this.path(target), next);
+    this.boundary?.('profile-write');
+    if (!stat(seen)) publish(seen, id, true);
     this.audit('promoted', 'sourced profile entry', target, entry);
     return 'created';
   }

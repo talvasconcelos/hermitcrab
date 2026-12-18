@@ -15070,7 +15070,7 @@
       "kind": "switch",
       "operation": "switch",
       "field": "code",
-      "fingerprint": "208ef07f76a964d2",
+      "fingerprint": "2e2791997680bd20",
       "occurrence": 1,
       "note": "reviewed typed Refusal code to Sleep outcome enum"
     },
@@ -15413,6 +15413,16 @@
       "fingerprint": "72d312639c79f42a",
       "occurrence": 1,
       "note": "reviewed path, ID, schema, timestamp, control-character, URL/HTML or Markdown structural pattern"
+    },
+    {
+      "file": "src/onboarding.ts",
+      "symbol": "Onboarding.anonymous",
+      "kind": "call",
+      "operation": "startsWith",
+      "field": "display",
+      "fingerprint": "56cbd2b38068266e",
+      "occurrence": 1,
+      "note": "reviewed filesystem, Markdown, CLI/chat command, URL/HTML or schema protocol operation"
     }
   ],
   "violations": [],

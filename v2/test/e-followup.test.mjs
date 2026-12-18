@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -18,7 +21,7 @@ import { instructions } from '../dist/pi/guidance.js';
 import { openRuntime } from '../dist/pi/runtime.js';
 import { scriptedRef } from '../dist/pi/scripted.js';
 import { RecordStore } from '../dist/stores.js';
-import { Workspace } from '../dist/workspace.js';
+import { Refusal, Workspace } from '../dist/workspace.js';
 import { sse } from './helpers.mjs';
 
 const model = { provider: 'ollama', modelId: 'lfm3:1.7b' };
@@ -519,6 +522,347 @@ test('E4 tool_search discovers deferred store, list and contact tools by name', 
     'person_profile',
   ])
     assert.ok(result.includes(name), `${name} in ${result.slice(0, 400)}`);
+});
+
+test('Review fix consolidation refuses an unclaimed single-newline mixed note', async (t) => {
+  const { ws } = fixture(t);
+  const store = new MemoryStore(ws);
+  const polluted = await store.create({
+    category: 'facts',
+    title: 'Dog walk',
+    body: 'I walk my dog every morning\nPlease change the dog walk to weekdays',
+    source: 'owner:fixture',
+  });
+  const clean = await store.create({
+    category: 'facts',
+    title: 'Print shop',
+    body: 'I own a small print shop.',
+    source: 'owner:fixture',
+  });
+  const unit = (id) => {
+    const [claim] = store.claimUnits(id);
+    return {
+      id: claim.id,
+      record: claim.record,
+      revision: claim.revision,
+      text: claim.text,
+    };
+  };
+  await assert.rejects(
+    () =>
+      store.consolidate({
+        participants: [
+          { id: polluted.id, revision: polluted.revision },
+          { id: clean.id, revision: clean.revision },
+        ],
+        relations: [
+          {
+            left: unit(polluted.id),
+            right: unit(clean.id),
+            relation: 'compatible',
+          },
+        ],
+      }),
+    (error) =>
+      error instanceof Refusal &&
+      error.code === 'unsupported_proposal' &&
+      /claim metadata/u.test(error.message),
+  );
+  assert.equal(store.list('facts').length, 2);
+});
+
+test('Review fix personal field bullet stays visible after its merge survivor gets a new title', async (t) => {
+  const { ws } = fixture(t);
+  const store = new MemoryStore(ws);
+  const source = `pi:${ws.binding.workspace}:${ws.identity}:3`;
+  const evidence = 'I work as an illustrator.';
+  const personal = await store.create({
+    category: 'facts',
+    title: 'Occupation: Illustrator',
+    body: evidence,
+    source,
+  });
+  const onboarding = new Onboarding(ws, clock);
+  assert.equal(
+    onboarding.promote(
+      'USER.md',
+      store,
+      personal.id,
+      source,
+      evidence,
+      'Occupation',
+    ),
+    'created',
+  );
+  const other = await store.create({
+    category: 'facts',
+    title: 'Linocut class',
+    body: 'I teach a linocut class on Wednesdays.',
+    source: 'owner:fixture',
+  });
+  const unit = (id) => {
+    const [claim] = store.claimUnits(id);
+    return {
+      id: claim.id,
+      record: claim.record,
+      revision: claim.revision,
+      text: claim.text,
+    };
+  };
+  await store.consolidate({
+    participants: [
+      { id: personal.id, revision: store.show(personal.id).revision },
+      { id: other.id, revision: other.revision },
+    ],
+    survivor: personal.id,
+    title: 'Print shop and linocut class',
+    relations: [
+      {
+        left: unit(personal.id),
+        right: unit(other.id),
+        relation: 'compatible',
+      },
+    ],
+  });
+  const inspect = await onboarding.profile({
+    target: 'USER.md',
+    action: 'inspect',
+  });
+  assert.ok(
+    inspect.items.some((item) => item.bullet === '- Occupation: Illustrator'),
+  );
+  assert.match(
+    onboarding.projection('USER.md', 2048),
+    /- Occupation: Illustrator/,
+  );
+});
+
+test('Review fix interrupted profile promotion recovers idempotently', async (t) => {
+  const { ws } = fixture(t);
+  const store = new MemoryStore(ws);
+  const source = `pi:${ws.binding.workspace}:${ws.identity}:4`;
+  const body = 'I prefer concise answers.';
+  const fact = await store.create({
+    category: 'facts',
+    title: body,
+    body,
+    source,
+  });
+  let interrupted = false;
+  const crashing = new Onboarding(ws, clock, (step) => {
+    if (step === 'profile-write' && !interrupted) {
+      interrupted = true;
+      throw new Error('interrupted promotion');
+    }
+  });
+  assert.throws(
+    () => crashing.promote('USER.md', store, fact.id, source, body),
+    /interrupted promotion/,
+  );
+  const markerDir = join(ws.state, 'onboarding', 'promotions');
+  assert.equal(existsSync(markerDir) ? readdirSync(markerDir).length : 0, 0);
+  const recovered = new Onboarding(ws, clock);
+  assert.equal(
+    recovered.promote('USER.md', store, fact.id, source, body),
+    'unchanged',
+  );
+  assert.equal(readdirSync(markerDir).length, 1);
+  const inspect = await recovered.profile({
+    target: 'USER.md',
+    action: 'inspect',
+  });
+  assert.equal(
+    inspect.items.filter((item) => item.bullet === `- ${body}`).length,
+    1,
+  );
+});
+
+test('Review fix Sleep ignores hand-edited and deleted saved sentences', async (t) => {
+  const seedTurn = async (store, prompt, requestId) => {
+    const runtime = await openRuntime(store, scriptedRef, clock);
+    try {
+      const result = await runtime.turn({ request: requestId, prompt });
+      assert.equal(result.status, 'done');
+    } finally {
+      await runtime.close();
+    }
+  };
+
+  // Hand edit removes the saved sentence from the Markdown file.
+  const edited = fixture(t);
+  const editedStore = new MemoryStore(edited.ws);
+  const saved = await editedStore.create({
+    category: 'facts',
+    title: 'Morning drink',
+    body: 'I prefer green tea in the morning.',
+    source:
+      'pi:' + edited.ws.binding.workspace + ':' + edited.ws.identity + ':1:1',
+  });
+  const savedPath = join(edited.ws.identityRoot, 'memory', 'facts', saved.name);
+  writeFileSync(
+    savedPath,
+    readFileSync(savedPath, 'utf8').replace(
+      'I prefer green tea in the morning.',
+      'I prefer coffee in the morning.',
+    ),
+  );
+  await seedTurn(
+    new MemoryStore(edited.ws),
+    'I prefer green tea in the morning.',
+    'edited-old',
+  );
+  await seedTurn(
+    new MemoryStore(edited.ws),
+    'I water the balcony plants on Sunday.',
+    'edited-new',
+  );
+  const editedPlan = await prepareSleep(new MemoryStore(edited.ws));
+  assert.ok(editedPlan.prompt);
+  assert.ok(!editedPlan.prompt.includes('green tea in the morning'));
+  assert.ok(editedPlan.prompt.includes('balcony plants'));
+
+  // Deleting the record file must not let its sentence be learned again.
+  const deleted = fixture(t);
+  const deletedStore = new MemoryStore(deleted.ws);
+  const removed = await deletedStore.create({
+    category: 'facts',
+    title: 'Dog walk',
+    body: 'I walk my dog after dinner.',
+    source:
+      'pi:' + deleted.ws.binding.workspace + ':' + deleted.ws.identity + ':2:1',
+  });
+  unlinkSync(join(deleted.ws.identityRoot, 'memory', 'facts', removed.name));
+  await seedTurn(
+    new MemoryStore(deleted.ws),
+    'I walk my dog after dinner.',
+    'deleted-old',
+  );
+  await seedTurn(
+    new MemoryStore(deleted.ws),
+    'I keep my bicycle in the hallway.',
+    'deleted-new',
+  );
+  const deletedPlan = await prepareSleep(new MemoryStore(deleted.ws));
+  assert.ok(deletedPlan.prompt);
+  assert.ok(!deletedPlan.prompt.includes('walk my dog after dinner'));
+  assert.ok(deletedPlan.prompt.includes('bicycle in the hallway'));
+});
+
+test('Review fix Sleep backfills saved history for existing records', async (t) => {
+  const { ws } = fixture(t);
+  const id = '11111111-1111-4111-8111-111111111111';
+  const dir = join(ws.identityRoot, 'memory', 'facts');
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, 'legacy.md');
+  writeFileSync(
+    path,
+    `---\nid: ${id}\ntitle: Commute\ntype: facts\n---\nI take the bus to work.\n`,
+  );
+  const runTurn = async (prompt, requestId) => {
+    const runtime = await openRuntime(new MemoryStore(ws), scriptedRef, clock);
+    try {
+      const result = await runtime.turn({ request: requestId, prompt });
+      assert.equal(result.status, 'done');
+    } finally {
+      await runtime.close();
+    }
+  };
+  await runTurn('I take the bus to work.', 'legacy-old');
+  await runTurn('I read before bed.', 'legacy-new');
+  await prepareSleep(new MemoryStore(ws));
+  const store = new MemoryStore(ws);
+  assert.ok(
+    store
+      .historyBodies()
+      .some((body) => body.includes('I take the bus to work.')),
+  );
+  unlinkSync(path);
+  const plan = await prepareSleep(new MemoryStore(ws));
+  assert.ok(plan.prompt);
+  assert.ok(!plan.prompt.includes('I take the bus to work'));
+  assert.ok(plan.prompt.includes('I read before bed'));
+});
+
+test('Review fix forgotten material cannot re-enter embedded in saves or corrections', async (t) => {
+  const { ws } = fixture(t);
+  const store = new MemoryStore(ws);
+  const secret = await store.create({
+    category: 'facts',
+    title: 'Residence',
+    body: 'I live in Lisbon.',
+    source: 'owner:fixture',
+  });
+  await store.forget(secret.id);
+  await assert.rejects(
+    () =>
+      store.create({
+        category: 'facts',
+        title: 'Mixed details',
+        body: 'I live in Lisbon. I also like coffee.',
+        source: 'owner:new',
+      }),
+    (error) => error instanceof Refusal && error.code === 'suppressed',
+  );
+  const note = await store.create({
+    category: 'facts',
+    title: 'Tea',
+    body: 'I prefer tea.',
+    source: 'owner:fixture',
+  });
+  await assert.rejects(
+    () =>
+      store.correct(
+        note.id,
+        note.revision,
+        'I live in Lisbon.',
+        undefined,
+        'owner:new',
+        {
+          append: true,
+        },
+      ),
+    (error) => error instanceof Refusal && error.code === 'suppressed',
+  );
+  const unrelated = await store.create({
+    category: 'facts',
+    title: 'Coffee',
+    body: 'I also like coffee.',
+    source: 'owner:new',
+  });
+  assert.equal(unrelated.status, 'created');
+});
+
+test('Review fix Sleep related-note overflow keeps notes and claimBindings aligned', async (t) => {
+  const { ws } = fixture(t);
+  const store = new MemoryStore(ws);
+  const note = await store.create({
+    category: 'facts',
+    title: 'Zebra notes',
+    body: `Zebra notes ${'zebra '.repeat(400)}`,
+    source: 'owner:fixture',
+  });
+  const runTurn = async (prompt, n) => {
+    const runtime = await openRuntime(store, scriptedRef, clock);
+    try {
+      const result = await runtime.turn({
+        request: `overflow-${n}`,
+        prompt,
+      });
+      assert.equal(result.status, 'done');
+    } finally {
+      await runtime.close();
+    }
+  };
+  for (let i = 0; i < 30; i++)
+    await runTurn(`Zebra note ${i}: ${'detail '.repeat(180)}`, i);
+  const plan = await prepareSleep(new MemoryStore(ws));
+  assert.ok(plan.prompt);
+  assert.equal(plan.claimBindings.length, plan.notes.length);
+  const evidence = JSON.parse(plan.prompt);
+  assert.equal(evidence.notes.length, plan.notes.length);
+  assert.ok(
+    plan.notes.every((row) => row.id !== note.id) || plan.notes.length === 1,
+  );
 });
 
 test('E5 docs match the Sleep cap, truthful task-link preview and Index.md workflow', () => {
