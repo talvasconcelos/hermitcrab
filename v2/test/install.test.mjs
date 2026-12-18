@@ -17,6 +17,21 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
+test('beta package manifest declares docs, quickstart, README and LICENSE', () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  assert.equal(pkg.license, 'MIT');
+  for (const entry of ['docs/', 'LICENSE', 'QUICKSTART.md', 'README.md'])
+    assert.ok(pkg.files.includes(entry), entry);
+  for (const name of [
+    'docs/README.md',
+    'LICENSE',
+    'QUICKSTART.md',
+    'README.md',
+  ])
+    assert.equal(existsSync(join(root, name)), true, name);
+});
+
 test(
   'HTTPS installation requires a matching digest before invoking npm',
   { skip: process.platform !== 'linux' },
@@ -298,6 +313,17 @@ test('standalone Linux package installs offline, completes setup and starts/stop
   assert.equal(
     existsSync(join(installed, 'node_modules', 'typescript')),
     false,
+  );
+  for (const name of [
+    'docs/README.md',
+    'LICENSE',
+    'QUICKSTART.md',
+    'README.md',
+  ])
+    assert.equal(existsSync(join(installed, name)), true, name);
+  assert.equal(
+    JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8')).license,
+    'MIT',
   );
   const manifest = JSON.parse(
     readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
