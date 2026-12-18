@@ -2,6 +2,7 @@
   "name": "hermitcrab",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "bin": {
     "hc": "dist/cli.js"
@@ -9,7 +10,11 @@
   "files": [
     "dist/",
     "deploy/hermitcrab.service",
-    "install.sh"
+    "docs/",
+    "install.sh",
+    "LICENSE",
+    "QUICKSTART.md",
+    "README.md"
   ],
   "bundleDependencies": true,
   "engines": {
