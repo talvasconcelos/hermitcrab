@@ -38,6 +38,8 @@ printf '%s' '${archive}' > "$2"
     writeFileSync(
       join(home, 'npm'),
       `#!/bin/sh
+printf '%s\n' "$@" > "$INSTALL_ARGS"
+printf 'NO_UPDATE_NOTIFIER=%s\nnpm_config_update_notifier=%s\n' "$NO_UPDATE_NOTIFIER" "$npm_config_update_notifier" > "$INSTALL_ENV"
 for package do :; done
 cat "$package" > "$INSTALL_RECORD"
 [ -n "$INSTALL_NO_DIST" ] && exit 0
@@ -71,6 +73,8 @@ chmod 700 "$HERMITCRAB_INSTALL_PREFIX/bin/hc"
             PATH: `${home}:${process.env.PATH}`,
             HERMITCRAB_INSTALL_PREFIX: home,
             INSTALL_RECORD: record,
+            INSTALL_ARGS: join(home, 'npm-args'),
+            INSTALL_ENV: join(home, 'npm-env'),
             ...extra,
           },
         },
@@ -92,6 +96,17 @@ chmod 700 "$HERMITCRAB_INSTALL_PREFIX/bin/hc"
     const valid = run([digest]);
     assert.equal(valid.status, 0, valid.stderr);
     assert.equal(readFileSync(record, 'utf8'), archive);
+    const args = readFileSync(join(home, 'npm-args'), 'utf8');
+    for (const flag of [
+      '--no-audit',
+      '--no-fund',
+      '--no-update-notifier',
+      '--ignore-scripts',
+    ])
+      assert.match(args, new RegExp(flag));
+    const npmEnv = readFileSync(join(home, 'npm-env'), 'utf8');
+    assert.match(npmEnv, /NO_UPDATE_NOTIFIER=1/);
+    assert.match(npmEnv, /npm_config_update_notifier=false/);
     // Captured output is not a terminal, so the wizard stays closed.
     assert.match(valid.stdout, /Installed HermitCrab\. Run:/);
     assert.match(valid.stdout, /bin\/hc setup/);

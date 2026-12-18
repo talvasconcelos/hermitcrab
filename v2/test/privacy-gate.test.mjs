@@ -603,7 +603,7 @@ for (const isError of [false, true]) {
                 model: [
                   {
                     role: 'toolResult',
-                    toolName: 'memory_inspect',
+                    toolName: 'web_search',
                     toolCallId: 'earlier-read',
                     content: [{ type: 'text', text: 'Synthetic note.' }],
                     isError,

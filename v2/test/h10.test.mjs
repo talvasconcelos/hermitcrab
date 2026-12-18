@@ -2769,28 +2769,29 @@ if (process.argv[2] === '--crash-sleep') {
     const first = JSON.parse(
       requests[0].messages.findLast((m) => m.role === 'user').content,
     );
-    assert.ok(first.turns.length <= 12);
-    assert.equal(first.turns[0].user, 'I prefer backlog item number 0.');
+    assert.equal(first.turns.length, 15);
+    assert.deepEqual(
+      first.turns.map((turn) => turn.user),
+      Array.from(
+        { length: 15 },
+        (_, index) => `I prefer backlog item number ${index}.`,
+      ),
+    );
     assert.deepEqual(await tick(Date.parse('2026-03-09T13:00:00Z')), {
       sleep: 'budget',
     });
     assert.equal(requests.length, 1);
     assert.deepEqual(await tick(Date.parse('2026-03-10T12:00:00Z')), {
-      sleep: 'complete',
+      sleep: 'unchanged',
     });
-    assert.equal(requests.length, 2);
-    const second = JSON.parse(
-      requests[1].messages.findLast((m) => m.role === 'user').content,
-    );
-    assert.equal(second.turns.length, first.turns.length < 12 ? 0 : 3);
-    assert.equal(second.turns[0].user, 'I prefer backlog item number 12.');
+    assert.equal(requests.length, 1);
     assert.deepEqual(await tick(Date.parse('2026-03-11T12:00:00Z')), {
       sleep: 'unchanged',
     });
-    assert.equal(requests.length, 2);
+    assert.equal(requests.length, 1);
     assert.deepEqual(
       readdirSync(join(store.ws.state, 'sleep', 'admissions')).sort(),
-      ['2026-03-09.json', '2026-03-10.json'],
+      ['2026-03-09.json'],
     );
   });
 }

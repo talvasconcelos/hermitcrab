@@ -41,7 +41,7 @@ Ask in the conversation where you want the result. The assistant uses `reminder_
 Wording matters in two cases:
 
 - **Exact text.** If you need the reminder to say something precise, include it as a single fenced `text` block and ask to use it verbatim. HermitCrab then copies that block rather than paraphrasing.
-- **Linked tasks.** Linking a task to a reminder requires confirmation in the same chat. The host previews the task, reminder, destination, schedule and exact effect with a single-use `/confirm <opaque-id>` token valid for five minutes. Nothing is created or linked before you send that command; `/cancel` discards the proposal. The task must still match the approved revision when you confirm.
+- **Linked tasks.** Linking an existing task to a reminder requires confirmation in the same chat. The host previews the task, pending reminder, destination, schedule and exact effect with a single-use `/confirm <opaque-id>` token valid for five minutes. No reminder is created and no link is applied before you send that command; `/cancel` discards the proposal and leaves the existing task unchanged. The task must still match the approved revision when you confirm.
 
 ### From the command line
 

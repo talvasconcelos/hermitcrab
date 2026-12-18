@@ -224,6 +224,22 @@ test(
 );
 
 test(
+  'real terminal forwards /confirm to the host and documents it in help',
+  { timeout: 45_000, skip: skipWithoutPython },
+  async (t) => {
+    const f = await fixture(t);
+    const frames = f.terminal([
+      { command: '/help', expect: 'approve a pending proposal' },
+      { command: '/confirm deadbeef', expect: 'No matching confirmation' },
+    ]);
+    assert.match(frames[1], /\/confirm/);
+    assert.match(frames[1], /approve a pending proposal/);
+    assert.match(frames[2], /No matching confirmation/);
+    assert.doesNotMatch(frames[2], /Unknown command \/confirm/);
+  },
+);
+
+test(
   'real terminal review uses /review grammar, renders choices and cancels',
   { timeout: 60_000, skip: skipWithoutPython },
   async (t) => {

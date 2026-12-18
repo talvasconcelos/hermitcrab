@@ -134,7 +134,7 @@ test(
       'scripted',
       'fixture',
       'chat-3',
-      JSON.stringify({ id, body: 'Synthetic interactive correction.\n' }),
+      JSON.stringify({ id, body: 'Synthetic interactive correction.' }),
     ]);
     await kill();
     const changed = readFileSync(fact(root));
@@ -173,7 +173,7 @@ test(
       [
         'first line',
         'second line',
-        JSON.stringify({ id, body: 'Synthetic interactive correction.\n' }),
+        JSON.stringify({ id, body: 'Synthetic interactive correction.' }),
       ],
     );
 
@@ -1024,7 +1024,7 @@ test(
       'scripted',
       'fixture',
       'pending',
-      JSON.stringify({ id, body: 'Synthetic change.\n' }),
+      JSON.stringify({ id, body: 'Synthetic change.' }),
     ]);
     const stopped = await boundary();
     const token = /^submission (.+)$/m.exec(stopped)?.[1];

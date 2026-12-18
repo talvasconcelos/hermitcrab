@@ -1,7 +1,7 @@
 {
   "version": 1,
   "baselineCommit": "31e9b33287c7db08bf7caa1fbe0b87320a1c8c5f",
-  "generatedAt": "2026-12-16",
+  "generatedAt": "2026-12-17",
   "scope": "v2/src/**/*.ts",
   "protocol": [
     {
@@ -1603,16 +1603,6 @@
       "fingerprint": "d291a017f2f59fa8",
       "occurrence": 1,
       "note": "reviewed protocol enum/status/configuration/CLI value comparison"
-    },
-    {
-      "file": "src/background.ts",
-      "symbol": "<module>.memoryReviewChat.anonymous",
-      "kind": "call",
-      "operation": "startsWith",
-      "field": "route",
-      "fingerprint": "d810669786ea7ba7",
-      "occurrence": 1,
-      "note": "reviewed filesystem, Markdown, CLI/chat command, URL/HTML or schema protocol operation"
     },
     {
       "file": "src/background.ts",
@@ -9466,16 +9456,6 @@
     },
     {
       "file": "src/pi/runtime.ts",
-      "symbol": "<module>.openRuntime",
-      "kind": "lookup-collection",
-      "operation": "set",
-      "field": "set",
-      "fingerprint": "082c8dee20576041",
-      "occurrence": 1,
-      "note": "reviewed protocol tool/schema/status/HTML lookup table"
-    },
-    {
-      "file": "src/pi/runtime.ts",
       "symbol": "<module>.openRuntime.scratchpad",
       "kind": "equality",
       "operation": "===",
@@ -13825,16 +13805,6 @@
       "note": "reviewed filesystem, Markdown, CLI/chat command, URL/HTML or schema protocol operation"
     },
     {
-      "file": "src/terminal.ts",
-      "symbol": "<module>.interactiveChat.run",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "field": "pattern",
-      "fingerprint": "e11df3ee385cc1cf",
-      "occurrence": 1,
-      "note": "reviewed path, ID, schema, timestamp, control-character, URL/HTML or Markdown structural pattern"
-    },
-    {
       "file": "src/web.ts",
       "symbol": "<module>.unsafeAddress",
       "kind": "call",
@@ -15363,6 +15333,86 @@
       "fingerprint": "9b09e9b1a1bae060",
       "occurrence": 1,
       "note": "reviewed typed transport state enum from gateway status"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.handleMemoryAction",
+      "kind": "regex-literal",
+      "operation": "regex",
+      "field": "pattern",
+      "fingerprint": "2652012e33b91c87",
+      "occurrence": 2,
+      "note": "reviewed path, ID, schema, timestamp, control-character, URL/HTML or Markdown structural pattern"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.process.reply.anonymous",
+      "kind": "equality",
+      "operation": "===",
+      "field": "kind",
+      "fingerprint": "c921ce5e0d8746d4",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.localRequest.anonymous",
+      "kind": "equality",
+      "operation": "!==",
+      "field": "kind",
+      "fingerprint": "130f28f866612fc5",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.localRequest.anonymous",
+      "kind": "equality",
+      "operation": "===",
+      "field": "kind",
+      "fingerprint": "cde3c72c785f34a7",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
+    },
+    {
+      "file": "src/memory/store.ts",
+      "symbol": "MemoryStore.anonymous",
+      "kind": "call",
+      "operation": "endsWith",
+      "field": "name",
+      "fingerprint": "733009a965d675ea",
+      "occurrence": 1,
+      "note": "reviewed filesystem, Markdown, CLI/chat command, URL/HTML or schema protocol operation"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime",
+      "kind": "lookup-collection",
+      "operation": "set",
+      "field": "set",
+      "fingerprint": "7cc62ec196a7cfcb",
+      "occurrence": 1,
+      "note": "reviewed protocol tool/schema/status/HTML lookup table"
+    },
+    {
+      "file": "src/stores.ts",
+      "symbol": "RecordStore.anonymous",
+      "kind": "call",
+      "operation": "includes",
+      "field": "nextBody",
+      "fingerprint": "61fcebfc57da6bdc",
+      "occurrence": 1,
+      "note": "reviewed filesystem, Markdown, CLI/chat command, URL/HTML or schema protocol operation"
+    },
+    {
+      "file": "src/terminal.ts",
+      "symbol": "<module>.interactiveChat.run",
+      "kind": "regex-literal",
+      "operation": "regex",
+      "field": "pattern",
+      "fingerprint": "72d312639c79f42a",
+      "occurrence": 1,
+      "note": "reviewed path, ID, schema, timestamp, control-character, URL/HTML or Markdown structural pattern"
     }
   ],
   "violations": [],

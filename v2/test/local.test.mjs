@@ -3099,6 +3099,8 @@ test('terminal chat task links use host preview and confirm for cancel effect', 
   assert.match(first.preview, /Schedule: every 3600 seconds/);
   assert.match(first.preview, /cancel task "Call the vet"/);
   assert.match(first.preview, /when the reminder is cancelled/);
+  assert.match(first.preview, /The task already exists/);
+  assert.match(first.preview, /cancelling leaves the existing task unchanged/);
   const confirm = first.preview.match(/\/confirm [a-f0-9]+/u)[0];
   assert.match(first.preview, /\/cancel/);
   assert.equal(new Reminders(ws, Date.now).list().length, 0);
@@ -3108,8 +3110,10 @@ test('terminal chat task links use host preview and confirm for cancel effect', 
     `Link task ${task.id} to this reminder and cancel the task with it.`,
   );
   assert.equal(new Reminders(ws, Date.now).list().length, 0);
-  assert.match((await ask('/cancel')).text, /cancelled/);
-  assert.match((await ask(confirm)).text, /No matching/);
+  const cancelled = await ask('/cancel');
+  assert.match(cancelled.text, /cancelled/);
+  assert.match(cancelled.text, /existing task was not changed/);
+  assert.match((await ask(confirm)).text, /No matching confirmation/);
   assert.equal(store.show(task.id).status, 'open');
 
   const second = await ask(proposal(task, 'Call the vet reminder'));

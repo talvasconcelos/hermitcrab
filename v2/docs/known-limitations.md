@@ -129,8 +129,8 @@ HermitCrab does **not** provide:
   scheduled action in a conversation with a delivery route (terminal chat,
   Telegram or Nostr); the result returns to that conversation. Completing a task
   when a reminder is delivered is offered only in Telegram and Nostr chats;
-  cancelling a task with its reminder is available in any conversation when you
-  include the exact approved sentence.
+  cancelling a task with its reminder is available in any chat conversation
+  through the host preview and `/confirm <opaque-id>` token.
 
 It does provide a useful subset: conversation with memory, reminders and scheduled
 actions, lists and tasks, web research, local files and documents, a terminal chat,

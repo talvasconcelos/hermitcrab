@@ -522,14 +522,14 @@ export async function runGateway(
           ? `create the reminder and mark task ${JSON.stringify(task.title)} (${task.id}) done when it is delivered`
           : `create the reminder and cancel task ${JSON.stringify(task.title)} (${task.id}) when the reminder is cancelled`;
       const previewText = [
-        'Task link confirmation required within five minutes; nothing has been created yet.',
+        'Task link confirmation required within five minutes. The task already exists; the reminder and link are not created until you confirm.',
         `Task: ${task.title} (${task.id}, revision ${task.revision})`,
         `Reminder: ${preview.title}`,
         `Message: ${preview.body}`,
         `Destination: this chat (${route})`,
         `Schedule: ${schedule}`,
         `Effect: ${effect}`,
-        `Send ${confirm} to approve or /cancel to discard.`,
+        `Send ${confirm} to approve or /cancel to discard; cancelling leaves the existing task unchanged.`,
       ].join('\n\n');
       const action: PendingMemoryAction = {
         kind: 'task-link',
@@ -567,7 +567,9 @@ export async function runGateway(
     const action = matches.length === 1 ? matches[0] : undefined;
     authorize();
     if (!action)
-      return 'No matching memory action. That confirmation may have expired; review saved facts with /memory or ask again.';
+      return /^\/confirm(?:\s|$)/u.test(text)
+        ? 'No matching confirmation. That token may have expired, already been used, or belong to another chat. Nothing was created or changed.'
+        : 'No matching memory action. That confirmation may have expired; review saved facts with /memory or ask again.';
     if (pending?.tasks.length || pending?.submissions.length)
       return 'Finish the pending turn before changing memory.';
     removeActions(route, (existing) => existing === action);
@@ -593,7 +595,7 @@ export async function runGateway(
     if (!permitted(store.ws, 'memory:write'))
       return 'Task link is not permitted.';
     if (action.identity !== ws.identity || action.route !== route)
-      return 'No matching memory action. That confirmation may have expired; review saved facts with /memory or ask again.';
+      return 'No matching confirmation. That token may have expired, already been used, or belong to another chat. Nothing was created or changed.';
     if (sha(JSON.stringify(action.payload)) !== action.payloadDigest)
       return 'That task link proposal is no longer valid. Ask me to propose the link again.';
     const tasks = new MemoryStore(ws);
@@ -626,6 +628,19 @@ export async function runGateway(
       return `I couldn’t create the linked reminder: ${error.message}`;
     }
     return `Created reminder ${reminder.id} (${action.payload.title.trim()}) and linked task ${action.taskId}: ${action.operation === 'complete' ? 'it will be marked done when the reminder is delivered.' : 'it will be cancelled when the reminder is cancelled.'}`;
+  };
+  const recordSlash = async (
+    conversation: Conversation['id'] | undefined,
+    user: string,
+    reply: string,
+  ) => {
+    if (conversation === undefined) return;
+    const runtime = await openRuntime(store, undefined, clock);
+    try {
+      await runtime.recordExchange(conversation, user, reply);
+    } finally {
+      await runtime.close();
+    }
   };
   const audit = new Audit(join(ws.system, 'audit'));
   const debug = debugEnabled();
@@ -1353,12 +1368,24 @@ export async function runGateway(
         if (result !== undefined) {
           if (text === '/cancel') memoryActions.delete(p.route);
           else removeActions(p.route, (action) => action.kind !== 'task-link');
+          await recordSlash(conversation, text, result);
           return result;
         }
       }
       if (resetRequested || (direct && text === '/cancel')) {
+        const pendingActions = routeActions(p.route);
         memoryActions.delete(p.route);
-        if (!resetRequested) return 'Memory action cancelled.';
+        if (!resetRequested) {
+          const message = pendingActions.some(
+            (action) => action.kind === 'task-link',
+          )
+            ? 'Task link proposal cancelled. The existing task was not changed and no reminder was created.'
+            : pendingActions.length
+              ? 'Memory action cancelled.'
+              : 'Nothing to cancel.';
+          await recordSlash(conversation, text, message);
+          return message;
+        }
       }
       const review = direct
         ? /^\/(memory|forget)(?:\s+([\s\S]+))?$/u.exec(text)
@@ -1430,7 +1457,10 @@ export async function runGateway(
             guard,
             pending,
           );
-          if (handled !== undefined) return handled;
+          if (handled !== undefined) {
+            await recordSlash(conversation, text, handled);
+            return handled;
+          }
         }
         if (conversation !== undefined && typeof saved === 'string') {
           const conv = await runtime.harness?.conversation(conversation, ctx);
@@ -2322,30 +2352,56 @@ export async function runGateway(
     if (reviewed !== undefined) {
       if (localText === '/cancel')
         memoryActions.delete(localAccess.destination);
+      else
+        removeActions(
+          localAccess.destination,
+          (action) => action.kind !== 'task-link',
+        );
       localAccess.authorize();
+      await recordSlash(conversation, localText, reviewed);
       reply({ type: 'reply', text: reviewed, session: request.ref });
+      return;
+    }
+    if (localText === '/cancel') {
+      const pendingActions = routeActions(localAccess.destination);
+      memoryActions.delete(localAccess.destination);
+      const message = pendingActions.some(
+        (action) => action.kind === 'task-link',
+      )
+        ? 'Task link proposal cancelled. The existing task was not changed and no reminder was created.'
+        : pendingActions.length
+          ? 'Memory action cancelled.'
+          : 'Nothing to cancel.';
+      localAccess.authorize();
+      await recordSlash(conversation, localText, message);
+      reply({ type: 'reply', text: message, session: request.ref });
       return;
     }
     if (/^\/confirm(?:\s|$)/u.test(localText)) {
       const reader = await openRuntime(store, undefined, clock);
       let pending;
+      let handled;
       try {
         pending = await reader.harness?.inspect(ctx);
+        handled = await handleMemoryAction(
+          localAccess.destination,
+          localText,
+          localAccess.authorize,
+          pending,
+        );
+        const message =
+          handled ??
+          'No matching confirmation. That token may have expired, already been used, or belong to another chat. Nothing was created or changed.';
+        if (conversation !== undefined)
+          await reader.recordExchange(conversation, localText, message);
+        handled = message;
       } finally {
         await reader.close();
       }
-      const handled = await handleMemoryAction(
-        localAccess.destination,
-        localText,
-        localAccess.authorize,
-        pending,
-      );
       localAccess.authorize();
       reply({
         type: 'reply',
-        text:
-          handled ??
-          'No matching memory action. That confirmation may have expired; review saved facts with /memory or ask again.',
+        text: handled,
         session: request.ref,
       });
       return;
