@@ -92,7 +92,7 @@ export function enqueueReview(ws: Workspace, row: ReviewRow) {
   rows.push(row);
   const data = JSON.stringify(rows) + '\n';
   if (rows.length > 100 || Buffer.byteLength(data) > reviewBytes)
-    refuse('memory review queue full');
+    refuse('memory review queue full', 'review_limit');
   publish(path, data);
   return true;
 }

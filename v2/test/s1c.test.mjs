@@ -788,6 +788,26 @@ test('S1c tags Sleep store refusals and maps outcomes by code, not message text'
       'consent authorized suppression forgotten stale revision verbatim automatic capture refused',
       { status: 'unresolved', reason: 'store_refused' },
     ],
+    [
+      'bad_argument',
+      'opaque message',
+      { status: 'rejected', reason: 'bad_argument' },
+    ],
+    [
+      'fact_not_found',
+      'opaque message',
+      { status: 'rejected', reason: 'fact_not_found' },
+    ],
+    [
+      'memory_limit',
+      'opaque message',
+      { status: 'unresolved', reason: 'memory_limit' },
+    ],
+    [
+      'review_limit',
+      'opaque message',
+      { status: 'unresolved', reason: 'review_limit' },
+    ],
   ];
   for (const [index, [code, message, expected]] of cases.entries()) {
     const caseWs = await fixture(t);
@@ -811,7 +831,7 @@ test('S1c tags Sleep store refusals and maps outcomes by code, not message text'
     assert.equal(result.outcomes['fact:0'].reason, expected.reason, code);
     assert.equal(
       result.outcomes['fact:0'].started,
-      expected.reason === 'store_refused' ? true : undefined,
+      expected.status === 'unresolved' ? true : undefined,
       code,
     );
   }

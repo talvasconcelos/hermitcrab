@@ -165,6 +165,46 @@ test('search skips malformed result links and rejects failed Brave responses', a
   await assert.rejects(searchWeb('fixture', 5), /synthetic response failure/);
 });
 
+test('outbound User-Agent names HermitCrab without a v2 marker', async (t) => {
+  const key = process.env.BRAVE_API_KEY;
+  t.after(() => {
+    if (key === undefined) delete process.env.BRAVE_API_KEY;
+    else process.env.BRAVE_API_KEY = key;
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  process.env.BRAVE_API_KEY = '';
+  t.mock.method(dns, 'lookup', async () => [
+    { address: '93.184.216.34', family: 4 },
+  ]);
+  let agent;
+  t.mock.method(https, 'request', (options, callback) => {
+    agent = options.headers['user-agent'];
+    const req = new EventEmitter();
+    req.setTimeout = () => req;
+    req.end = () => {
+      const res = new EventEmitter();
+      res.statusCode = 200;
+      res.headers = { 'content-type': 'text/html' };
+      res.destroy = () => res;
+      callback(res);
+      res.emit(
+        'data',
+        Buffer.from(
+          '<a class="result__a" href="https://example.com/ok">Valid</a>',
+        ),
+      );
+      res.emit('end');
+    };
+    return req;
+  });
+  syncBuiltinESMExports();
+  assert.deepEqual(await searchWeb('fixture', 1), [
+    { title: 'Valid', url: 'https://example.com/ok', snippet: '' },
+  ]);
+  assert.equal(agent, 'HermitCrab');
+});
+
 test('URL ingestion keeps provenance, deduplicates and updates changed text', async (t) => {
   const root = fixture(t);
   const ws = new Workspace(root, 'alpha');

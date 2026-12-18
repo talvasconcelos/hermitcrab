@@ -289,6 +289,22 @@ export class MemoryStore {
     const path = join(folder(root, create), id);
     return !create && !stat(path) ? undefined : folder(path, create);
   }
+  private savedHistory(id: string, create = false) {
+    const memory = join(this.ws.state, 'memory');
+    if (!create && !stat(memory)) return undefined;
+    const root = join(folder(memory, create), 'saved');
+    if (!create && !stat(root)) return undefined;
+    const path = join(folder(root, create), id);
+    return !create && !stat(path) ? undefined : folder(path, create);
+  }
+  private rememberSaved(raw: Buffer, id: string) {
+    const item = record(raw);
+    if (item.id !== id) refuse('invalid saved record history');
+    const dir = this.savedHistory(id, true)!;
+    const path = join(dir, `${sha(raw)}.md`);
+    if (stat(path)) return;
+    publish(path, raw, true);
+  }
   private ledger(allowPendingName: boolean = false): Tombstone[] {
     for (const target of ['USER.md', 'IDENTITY.md']) {
       const pending = bytes(
@@ -905,27 +921,53 @@ export class MemoryStore {
     };
   }
 
-  // Current and historical record bodies for foreground-aware background work.
-  // This is identity-local read data; it never leaks into prompts on its own.
-  historyBodies() {
-    const bodies = new Set<string>();
+  // Snapshot current records into private saved history so later owner edits
+  // or deletions do not let Sleep re-learn sentences already saved once.
+  backfillSavedHistory() {
     const active = this.scan();
     const archived = this.archivedScan();
     const seen = new Set<string>();
     for (const fact of [...active.values(), ...archived.values()]) {
-      bodies.add(fact.body);
       if (seen.has(fact.id)) continue;
       seen.add(fact.id);
-      const dir = this.versions(fact.id);
-      if (!dir) continue;
-      for (const name of readdirSync(folder(dir))) {
-        if (!name.endsWith('.md')) continue;
-        const raw = bytes(join(dir, name));
-        if (!raw) continue;
-        try {
-          bodies.add(record(raw).body);
-        } catch (error) {
-          if (!(error instanceof Refusal)) throw error;
+      this.rememberSaved(fact.raw, fact.id);
+    }
+  }
+
+  // Current and historical record bodies for foreground-aware background work.
+  // This is identity-local read data; it never leaks into prompts on its own.
+  historyBodies() {
+    const bodies = new Set<string>();
+    const add = (raw: Buffer, id?: string) => {
+      try {
+        const item = record(raw);
+        if (id !== undefined && item.id !== id) return;
+        bodies.add(item.body);
+      } catch (error) {
+        if (!(error instanceof Refusal)) throw error;
+      }
+    };
+    const active = this.scan();
+    const archived = this.archivedScan();
+    const seen = new Set<string>();
+    for (const fact of [...active.values(), ...archived.values()]) {
+      if (seen.has(fact.id)) continue;
+      seen.add(fact.id);
+      add(fact.raw, fact.id);
+    }
+    for (const root of [
+      join(this.ws.state, 'memory', 'versions'),
+      join(this.ws.state, 'memory', 'saved'),
+    ]) {
+      if (!stat(root)) continue;
+      for (const id of readdirSync(folder(root))) {
+        if (!uuid.test(id)) continue;
+        const dir = join(root, id);
+        if (!stat(dir)?.isDirectory()) continue;
+        for (const name of readdirSync(folder(dir))) {
+          if (!name.endsWith('.md')) continue;
+          const raw = bytes(join(dir, name));
+          if (raw) add(raw, id);
         }
       }
     }
@@ -1356,7 +1398,7 @@ export class MemoryStore {
       refuse('due dates and priority apply to tasks and goals');
     const active = this.requireReadable();
     const dir = this.dir(category, true);
-    if (this.ledger().some((row) => row.fingerprint === fingerprint(body)))
+    if (!this.backgroundFilter().allows(body))
       refuse(
         'content was forgotten; restore the forgotten record before saving it again',
         'suppressed',
@@ -1477,6 +1519,7 @@ export class MemoryStore {
       body,
     );
     publish(path, raw, true);
+    this.rememberSaved(raw, id);
     return {
       status: 'created',
       id,
@@ -1598,7 +1641,8 @@ export class MemoryStore {
         !snapshot ||
         relative(this.ws.root, snapshot) !== intent.snapshot ||
         relative(this.ws.root, fact.path) !== intent.fact ||
-        this.suppressed(intent.id, record(intended).body)
+        this.suppressed(intent.id, record(intended).body) ||
+        !this.backgroundFilter().allows(record(intended).body)
       )
         return unresolved();
       const saved = bytes(snapshot);
@@ -1616,7 +1660,8 @@ export class MemoryStore {
           current.path !== fact.path ||
           current.revision !== intent.before ||
           !bytes(snapshot)?.equals(original) ||
-          this.suppressed(intent.id, record(intended).body)
+          this.suppressed(intent.id, record(intended).body) ||
+          !this.backgroundFilter().allows(record(intended).body)
         )
           return unresolved();
         publish(fact.path, intended);
@@ -1664,9 +1709,14 @@ export class MemoryStore {
     if (fact.revision !== revision) refuse('stale revision', 'stale_revision');
     const intended = replacement(fact);
     const next = record(intended);
-    if (next.id !== id || this.suppressed(id, next.body))
+    if (
+      next.id !== id ||
+      this.suppressed(id, next.body) ||
+      !this.backgroundFilter().allows(next.body)
+    )
       refuse('replacement is suppressed or outside fact binding', 'suppressed');
     if (fact.raw.equals(intended)) return { status: 'unchanged', id, revision };
+    this.rememberSaved(intended, id);
     const order = (this.orders(id).at(-1) ?? 0) + 1;
     const snapshot = this.snapshot(id, order, true)!;
     const data: Intent = {
@@ -2003,9 +2053,9 @@ export class MemoryStore {
     )
       refuse('consolidation requires one durable note category');
     for (const fact of facts) {
-      if (!claimsOf(fact).length && /\r?\n[ \t]*\r?\n/u.test(fact.body.trim()))
+      if (!claimsOf(fact).length && /\r?\n/u.test(fact.body.trim()))
         refuse(
-          'consolidation requires claim metadata for a multi-paragraph note; review the mixed note first',
+          'consolidation requires claim metadata for a multi-line or multi-paragraph note; review the mixed note first',
           'unsupported_proposal',
         );
       this.clearToWrite(fact.id);
@@ -2320,6 +2370,9 @@ export class MemoryStore {
       claims: combined.length,
     };
     this.writePending(manifest);
+    this.rememberSaved(nextRaw, survivor.id);
+    for (const row of manifest.absorbed)
+      this.rememberSaved(Buffer.from(row.raw, 'base64'), row.id);
     await this.boundary?.('merge-intent');
     const done = await this.applyMerge(manifest);
     new Audit(join(this.ws.system, 'audit')).record('memory.merged', {

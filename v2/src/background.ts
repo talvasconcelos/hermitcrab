@@ -371,6 +371,7 @@ export async function prepareSleep(store: MemoryStore) {
   });
   if (store.backgroundFilter().revision !== guard.revision)
     refuse('Sleep suppression changed');
+  store.backfillSavedHistory();
   const snapshot = store.readSnapshot();
   const saved = new Set<string>();
   for (const body of store.historyBodies()) {
@@ -549,10 +550,16 @@ export async function prepareSleep(store: MemoryStore) {
     for (const match of rankRelated({ title: '', body }, records, { limit: 2 })
       .candidates) {
       if (!relevant(match, body)) continue;
+      const counts = [
+        notes.length,
+        evidence.notes.length,
+        claimBindings.length,
+      ];
       label(match.id);
       if (!fits()) {
-        notes.pop();
-        evidence.notes.pop();
+        notes.length = counts[0];
+        evidence.notes.length = counts[1];
+        claimBindings.length = counts[2];
       }
     }
   }
@@ -760,6 +767,13 @@ function sleepOutcomeForRefusal(error: unknown): SleepOutcome {
       return { status: 'rejected', reason: 'stale_revision' };
     case 'unsupported_proposal':
       return { status: 'rejected', reason: 'unsupported_proposal' };
+    case 'bad_argument':
+    case 'fact_not_found':
+      return { status: 'rejected', reason: error.code };
+    case 'memory_limit':
+    case 'memory_unreadable':
+    case 'review_limit':
+      return { status: 'unresolved', reason: error.code };
     default:
       return { status: 'unresolved', reason: 'store_refused' };
   }
@@ -3401,7 +3415,7 @@ export async function sleepDiagnosis(
   else if (active)
     nextEligibility = {
       at: new Date(clock()).toISOString(),
-      reason: 'pending',
+      reason: active.reason ?? 'pending',
     };
   else if (admissions.some((admission) => admission.day === day))
     nextEligibility = {
