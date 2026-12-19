@@ -5,7 +5,8 @@
   "license": "MIT",
   "type": "module",
   "bin": {
-    "hc": "dist/cli.js"
+    "hc": "dist/cli.js",
+    "hc-demo": "scripts/demo-reliability.mjs"
   },
   "files": [
     "dist/",
@@ -14,7 +15,8 @@
     "install.sh",
     "LICENSE",
     "QUICKSTART.md",
-    "README.md"
+    "README.md",
+    "scripts/demo-reliability.mjs"
   ],
   "bundleDependencies": true,
   "engines": {

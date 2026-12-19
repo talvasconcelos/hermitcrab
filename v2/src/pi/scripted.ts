@@ -99,6 +99,7 @@ export function scriptedProvider() {
     let command: {
       id?: string;
       body?: string;
+      replace?: string;
       cutoff?: 'text' | 'thinking';
       rounds?: number;
       write?: { path: string; content: string };
@@ -198,7 +199,14 @@ export function scriptedProvider() {
           ? [
               call(
                 'memory_correct',
-                { id: fact.id, revision: fact.revision, body: command.body },
+                {
+                  id: fact.id,
+                  revision: fact.revision,
+                  body: command.body,
+                  ...(typeof command.replace === 'string'
+                    ? { replace: command.replace }
+                    : {}),
+                },
                 'correct',
               ),
             ]

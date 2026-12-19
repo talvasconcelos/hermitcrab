@@ -15953,6 +15953,16 @@
       "fingerprint": "9cc1a50198eba44d",
       "occurrence": 1,
       "note": "reviewed protocol tool/status comparison in beta reliability run; structural, not natural-language matching"
+    },
+    {
+      "file": "src/reminders.ts",
+      "symbol": "<module>.reminderScheduleIdentity.instant",
+      "kind": "regex-literal",
+      "operation": "regex",
+      "field": "pattern",
+      "fingerprint": "121e4c9f6f4378a3",
+      "occurrence": 1,
+      "note": "reviewed structural timestamp offset pattern; not natural-language matching"
     }
   ],
   "violations": [],

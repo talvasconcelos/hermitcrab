@@ -134,11 +134,16 @@ test(
       'scripted',
       'fixture',
       'chat-3',
-      JSON.stringify({ id, body: 'Synthetic interactive correction.' }),
+      JSON.stringify({
+        id,
+        body: 'Synthetic interactive correction.',
+        replace: 'ALPHA_PRIVATE prefers black tea.',
+      }),
     ]);
     await kill();
     const changed = readFileSync(fact(root));
     assert.notDeepEqual(changed, original);
+    assert.match(changed.toString('utf8'), /See \[\[fixture-note\]\]\./);
     assert.deepEqual(
       readFileSync(join(snapshots, '000000000002.md')),
       original,
@@ -173,7 +178,11 @@ test(
       [
         'first line',
         'second line',
-        JSON.stringify({ id, body: 'Synthetic interactive correction.' }),
+        JSON.stringify({
+          id,
+          body: 'Synthetic interactive correction.',
+          replace: 'ALPHA_PRIVATE prefers black tea.',
+        }),
       ],
     );
 
@@ -1024,7 +1033,11 @@ test(
       'scripted',
       'fixture',
       'pending',
-      JSON.stringify({ id, body: 'Synthetic change.' }),
+      JSON.stringify({
+        id,
+        body: 'Synthetic change.',
+        replace: 'ALPHA_PRIVATE prefers black tea.',
+      }),
     ]);
     const stopped = await boundary();
     const token = /^submission (.+)$/m.exec(stopped)?.[1];

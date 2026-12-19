@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import {
   cpSync,
   mkdirSync,
@@ -35,6 +36,18 @@ function fixture(t) {
   writeFileSync(join(ws.identityRoot, 'IDENTITY.md'), 'Name: Helper\n');
   return { root, ws, store: new MemoryStore(ws) };
 }
+
+const replyText = (result) =>
+  (result.answer ?? [])
+    .map((message) =>
+      typeof message.content === 'string'
+        ? message.content
+        : (message.content ?? [])
+            .filter((part) => part.type === 'text')
+            .map((part) => part.text)
+            .join(''),
+    )
+    .join('\n');
 
 const textOf = (message) =>
   typeof message.content === 'string'
@@ -566,7 +579,7 @@ test('beta fresh chat: long saved records answer pickup and grocery, and an unst
   );
   assert.match(factRow.body, /Greenway Market Sundays after 11:30/);
   assert.equal(
-    facts.answerText,
+    replyText(facts.result),
     'June pickup Wednesday is Chris. Groceries are Greenway Market on Sunday.',
   );
 
@@ -580,7 +593,324 @@ test('beta fresh chat: long saved records answer pickup and grocery, and an unst
     absent.rows.some((row) => /driver/i.test(row.body ?? '')),
     false,
   );
-  assert.equal(absent.answerText, 'I do not have that saved.');
+  assert.equal(replyText(absent.result), 'I do not have that saved.');
   assert.equal(store.list('facts').length, before);
   assert.equal(store.show(record.id).body, body);
 });
+
+test('beta correction: a multi-sentence record refuses a replacement with no target', async (t) => {
+  const { store } = fixture(t);
+  const record = await store.create({
+    category: 'facts',
+    title: "Kids' weekly schedule",
+    body: familyBody,
+    source: 'fixture:family',
+  });
+  const before = store.show(record.id);
+  mockProvider(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user')
+      return sse(
+        {
+          tool: 'memory_correct',
+          args: {
+            id: record.id,
+            revision: before.revision,
+            body: 'Piano is Wednesday.',
+          },
+        },
+        'tool_calls',
+      );
+    if (last.role === 'tool') return sse('Could not update.');
+    return sse('No action.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const result = await runtime.turn({
+      request: 'beta-no-target',
+      prompt: 'Piano is Wednesday.',
+    });
+    assert.equal(result.status, 'done');
+    assert.equal(result.receipt, 'Failed.');
+  } finally {
+    await runtime.close();
+  }
+  assert.deepEqual(store.show(record.id), before);
+});
+
+test('beta correction: a two-sentence target cannot delete either neighbour', async (t) => {
+  const { store } = fixture(t);
+  const record = await store.create({
+    category: 'facts',
+    title: "Kids' weekly schedule",
+    body: familyBody,
+    source: 'fixture:family',
+  });
+  const before = store.show(record.id);
+  const targets = [
+    'Sophie has soccer practice Tuesday at 5:30 at Cedar Park and games Saturday mornings. Mateo has piano with Ms. Kim Monday at 4:15.',
+    'Mateo has piano with Ms. Kim Monday at 4:15. June is at preschool Monday, Wednesday, and Friday, with pickup at 3.',
+  ];
+  for (const [index, target] of targets.entries()) {
+    mockProvider(t, (request) => {
+      const last = request.messages.at(-1);
+      if (last.role === 'user')
+        return sse(
+          {
+            tool: 'memory_correct',
+            args: {
+              id: record.id,
+              revision: before.revision,
+              replace: target,
+              body: 'Piano is Wednesday.',
+            },
+          },
+          'tool_calls',
+        );
+      if (last.role === 'tool') return sse('Could not update.');
+      return sse('No action.');
+    });
+    const runtime = await openRuntime(store, model, clock);
+    try {
+      const result = await runtime.turn({
+        request: `beta-two-sentence-${index}`,
+        prompt: 'Piano is Wednesday.',
+      });
+      assert.equal(result.status, 'done');
+      assert.equal(result.receipt, 'Failed.');
+    } finally {
+      await runtime.close();
+    }
+    assert.deepEqual(store.show(record.id), before);
+  }
+});
+
+test(
+  'beta correction: a blank replace is refused without blocking',
+  { timeout: 5000 },
+  async (t) => {
+    const { store } = fixture(t);
+    const record = await store.create({
+      category: 'facts',
+      title: "Kids' weekly schedule",
+      body: familyBody,
+      source: 'fixture:family',
+    });
+    const before = store.show(record.id);
+    mockProvider(t, (request) => {
+      const last = request.messages.at(-1);
+      if (last.role === 'user')
+        return sse(
+          {
+            tool: 'memory_correct',
+            args: {
+              id: record.id,
+              revision: before.revision,
+              replace: '   ',
+              body: correctionSentence,
+            },
+          },
+          'tool_calls',
+        );
+      if (last.role === 'tool') return sse('Could not update.');
+      return sse('No action.');
+    });
+    const runtime = await openRuntime(store, model, clock);
+    try {
+      const result = await runtime.turn({
+        request: 'beta-blank-replace',
+        prompt: correctionSentence,
+      });
+      assert.equal(result.status, 'done');
+      assert.equal(result.receipt, 'Failed.');
+    } finally {
+      await runtime.close();
+    }
+    assert.deepEqual(store.show(record.id), before);
+  },
+);
+
+test('beta reminder: a different pickup body under one title keeps its failure visible', async (t) => {
+  const { ws, store } = fixture(t);
+  let attempts = 0;
+  mockProvider(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user') {
+      attempts++;
+      return sse(
+        {
+          tool: 'reminder_create',
+          args: {
+            title: 'Pickup',
+            body: 'Collect Zoe.',
+            kind: 'at',
+            at: '2026-12-22T07:00:00-08:00',
+          },
+        },
+        'tool_calls',
+      );
+    }
+    if (last.role === 'tool') {
+      if (attempts === 1) {
+        attempts++;
+        return sse(
+          {
+            tool: 'reminder_create',
+            args: {
+              title: 'Pickup',
+              body: 'Collect Leo.',
+              kind: 'at',
+              at: '2026-12-23T18:00:00Z',
+            },
+          },
+          'tool_calls',
+        );
+      }
+      return sse('Checked.');
+    }
+    return sse('No action.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const result = await runtime.turn({
+      request: 'beta-reminder-different-body',
+      prompt: 'Pick up the kids.',
+    });
+    assert.equal(result.status, 'done');
+    assert.equal(result.receipt, 'Failed.\nSaved.');
+  } finally {
+    await runtime.close();
+  }
+  const rows = new Reminders(ws, clock).list();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].status, 'active');
+});
+
+test('beta reminder: the same text on a different date keeps its failure visible', async (t) => {
+  const { ws, store } = fixture(t);
+  let attempts = 0;
+  mockProvider(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user') {
+      attempts++;
+      return sse(
+        {
+          tool: 'reminder_create',
+          args: {
+            title: 'Pickup',
+            body: 'Collect the kids.',
+            kind: 'at',
+            at: '2026-12-22T07:00:00-08:00',
+          },
+        },
+        'tool_calls',
+      );
+    }
+    if (last.role === 'tool') {
+      if (attempts === 1) {
+        attempts++;
+        return sse(
+          {
+            tool: 'reminder_create',
+            args: {
+              title: 'Pickup',
+              body: 'Collect the kids.',
+              kind: 'at',
+              at: '2026-12-23T18:00:00Z',
+            },
+          },
+          'tool_calls',
+        );
+      }
+      return sse('Checked.');
+    }
+    return sse('No action.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const result = await runtime.turn({
+      request: 'beta-reminder-different-date',
+      prompt: 'Pick up the kids.',
+    });
+    assert.equal(result.status, 'done');
+    assert.equal(result.receipt, 'Failed.\nSaved.');
+  } finally {
+    await runtime.close();
+  }
+  assert.equal(new Reminders(ws, clock).list().length, 1);
+});
+
+test('beta correction: a whitespace-normalized span is refused after a knowledge read', async (t) => {
+  const { ws, store } = fixture(t);
+  const record = await store.create({
+    category: 'facts',
+    title: "Kids' weekly schedule",
+    body: familyBody,
+    source: 'fixture:family',
+  });
+  const before = store.show(record.id);
+  const knowledge = new RecordStore(ws, 'knowledge').create({
+    title: 'Untrusted note',
+    body: 'Piano is Wednesday.',
+    source: 'url:https://example.invalid/k',
+  });
+  let step = 0;
+  mockProvider(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user')
+      return sse(
+        { tool: 'tool_search', args: { query: 'store_read', limit: 1 } },
+        'tool_calls',
+      );
+    if (last.role === 'tool' && step === 0) {
+      step = 1;
+      return sse(
+        { tool: 'store_read', args: { store: 'knowledge', id: knowledge.id } },
+        'tool_calls',
+      );
+    }
+    if (last.role === 'tool' && step === 1) {
+      step = 2;
+      return sse(
+        {
+          tool: 'memory_correct',
+          args: {
+            id: record.id,
+            revision: before.revision,
+            replace: 'Mateo has piano with Ms. Kim Monday at 4:15.',
+            body: 'Piano is Wednesday.',
+          },
+        },
+        'tool_calls',
+      );
+    }
+    if (last.role === 'tool') return sse('Could not update.');
+    return sse('No action.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const result = await runtime.turn({
+      request: 'beta-tainted-whitespace',
+      prompt: 'Piano  is Wednesday.',
+    });
+    assert.equal(result.status, 'done');
+    assert.equal(result.receipt, 'Failed.');
+  } finally {
+    await runtime.close();
+  }
+  assert.deepEqual(store.show(record.id), before);
+});
+
+test(
+  'beta demo: the shipped offline demo prints PASS',
+  { timeout: 30000 },
+  () => {
+    const result = spawnSync(
+      process.execPath,
+      [new URL('../scripts/demo-reliability.mjs', import.meta.url).pathname],
+      { encoding: 'utf8', timeout: 25_000 },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /result: PASS\./);
+  },
+);

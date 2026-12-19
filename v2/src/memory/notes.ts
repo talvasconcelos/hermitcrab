@@ -63,6 +63,24 @@ export function sentenceSpans(text: string) {
   return spans;
 }
 
+// One edited sentence must be a complete unit. Join a very short letter token
+// before a final full stop (for example a two-letter title) with the next
+// segment so an abbreviation does not turn one sentence into two units. This
+// uses only Unicode letters and length, never a word list.
+export function sentenceUnits(text: string) {
+  const units: { start: number; end: number; text: string }[] = [];
+  for (const span of sentenceSpans(text)) {
+    const previous = units.at(-1);
+    if (previous && /(?:^|[^\p{L}])\p{Lu}\p{Ll}?\.$/u.test(previous.text)) {
+      previous.end = span.end;
+      previous.text = text.slice(previous.start, previous.end).trim();
+      continue;
+    }
+    units.push({ ...span });
+  }
+  return units;
+}
+
 export function canonicalClaim(text: string) {
   // Retrieval tokens discard signs, accents and punctuation. Evidence must not.
   return text.normalize('NFC').trim().replace(/\s+/gu, ' ');

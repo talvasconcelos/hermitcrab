@@ -49,7 +49,9 @@ if the code builds.
   can retire a model, rate-limit you, change terms or raise prices. Check the
   provider's own status and billing pages.
 - **Model quality varies.** Answers can be wrong, incomplete or inconsistent. Do
-  not treat a reply as verified fact without checking the source.
+  not treat a reply as verified fact without checking the source. Scripted checks
+  and the offline `hc-demo` prove host rules and prompts; the post-fix live hosted
+  replay is pending for this build and its results will be reported separately.
 - **No aggregate spend or usage report.** `hc status` keeps no token, cost or usage
   counters, and there is no report per conversation or per Sleep attempt. Your
   provider's own dashboard is the authority for usage and charges.

@@ -84,6 +84,7 @@ import {
 import {
   calendarWeekdays,
   Reminders,
+  reminderScheduleIdentity,
   wallClock,
   type Clock,
 } from '../reminders.js';
@@ -237,14 +238,14 @@ function receiptMutation(tool: string, args: unknown) {
 // Group retries of one logical operation so a refused attempt superseded by a
 // later success does not print a stale Failed marker. Separate operations keep
 // distinct keys and both outcomes stay visible.
-function receiptKey(tool: string, args: unknown) {
+function receiptKey(tool: string, args: unknown, timeZone: string) {
   if (!object(args)) return tool;
   if (typeof args.id === 'string' && uuid.test(args.id))
     return `${tool}:id:${args.id}`;
   if (tool === 'reminder_create' || tool === 'schedule_action') {
     const title = typeof args.title === 'string' ? args.title.trim() : '';
     const body = typeof args.body === 'string' ? args.body.trim() : '';
-    return `${tool}:task:${sha(JSON.stringify([title, title ? '' : body]))}`;
+    return `${tool}:task:${sha(JSON.stringify([title, body, reminderScheduleIdentity(args, timeZone)]))}`;
   }
   if (tool === 'remember' && typeof args.sentence === 'string')
     return `remember:${sha(args.sentence.normalize('NFC').trim())}`;
@@ -1380,7 +1381,7 @@ export async function openRuntime(
               'That span appears more than once in the current user message. Ask which one the user means or select one unique exact span verbatim from the current user message. Nothing was changed.',
               'bad_argument',
             );
-          if (at < 0 && !tainted)
+          if (at < 0)
             refuse(
               'Select one exact span copied verbatim from the current user message, excluding Markdown quotes and fences. Nothing was changed. If no exact span fits, ask the user for a complete sentence.',
               'bad_argument',
@@ -4278,7 +4279,11 @@ export async function openRuntime(
                 currentCalls.set(part.id, {
                   name: part.name,
                   mutation: receiptMutation(part.name, part.arguments),
-                  key: receiptKey(part.name, part.arguments),
+                  key: receiptKey(
+                    part.name,
+                    part.arguments,
+                    store.ws.authorize().timezone ?? 'UTC',
+                  ),
                 });
           }
           if (message.role === 'toolResult') {
