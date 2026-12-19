@@ -15973,6 +15973,26 @@
       "fingerprint": "cf2b0390f19833eb",
       "occurrence": 2,
       "note": "reviewed protocol tool name comparison in beta reliability run; structural, not natural-language matching"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.guardRetrievedWrite",
+      "kind": "equality",
+      "operation": "===",
+      "field": "name",
+      "fingerprint": "cf2b0390f19833eb",
+      "occurrence": 3,
+      "note": "reviewed protocol evidence/body comparison in beta reliability correction contract; structural, not natural-language matching"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.guardRetrievedWrite",
+      "kind": "equality",
+      "operation": "===",
+      "field": "name",
+      "fingerprint": "cf2b0390f19833eb",
+      "occurrence": 4,
+      "note": "reviewed protocol evidence/body comparison in beta reliability correction contract; structural, not natural-language matching"
     }
   ],
   "violations": [],
