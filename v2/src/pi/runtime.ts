@@ -245,16 +245,15 @@ function receiptKey(tool: string, args: unknown, timeZone: string) {
     tool === 'memory_correct' &&
     typeof args.id === 'string' &&
     uuid.test(args.id)
-  )
-    return `${tool}:id:${args.id}:op:${sha(
-      JSON.stringify([
-        args.replace ?? null,
-        args.body ?? null,
-        args.append ?? null,
-        args.due ?? null,
-        args.priority ?? null,
-      ]),
-    )}`;
+  ) {
+    const operation =
+      args.append !== undefined
+        ? ['append', args.append]
+        : args.body !== undefined
+          ? ['body', args.replace ?? null, args.body]
+          : ['metadata', args.due !== undefined, args.priority !== undefined];
+    return `${tool}:id:${args.id}:op:${sha(JSON.stringify(operation))}`;
+  }
   if (typeof args.id === 'string' && uuid.test(args.id))
     return `${tool}:id:${args.id}`;
   if (tool === 'reminder_create' || tool === 'schedule_action') {
