@@ -163,11 +163,20 @@ export function reminderScheduleIdentity(
       return text;
     }
   };
+  if (input.kind === 'at') {
+    const event = instant(input.event_at);
+    if (
+      typeof event === 'number' &&
+      typeof input.remind_before === 'number' &&
+      Number.isSafeInteger(input.remind_before) &&
+      input.remind_before > 0
+    )
+      return JSON.stringify(['at', event - input.remind_before * 60_000]);
+    const at = instant(input.at);
+    return JSON.stringify(['at', typeof at === 'number' ? at : (at ?? null)]);
+  }
   return JSON.stringify([
     input.kind,
-    instant(input.at),
-    instant(input.event_at),
-    input.remind_before,
     input.seconds,
     input.local_time,
     Array.isArray(input.days) ? [...input.days].sort() : null,

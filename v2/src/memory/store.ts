@@ -57,6 +57,7 @@ import {
   containsTokens,
   residualText,
   sentenceUnits,
+  sentenceEditUnits,
   dedupeClaimsDetailed,
   type ClaimRelation,
   fold,
@@ -2583,7 +2584,7 @@ export class MemoryStore {
             const unitMatches = parts.flatMap((part, index) => {
               if (index % 2 !== 0 || !part.trim() || paragraphs.includes(index))
                 return [];
-              return sentenceUnits(part)
+              return sentenceEditUnits(part)
                 .filter((unit) => unit.text === target)
                 .map((unit) => ({
                   part: index,
@@ -2617,10 +2618,10 @@ export class MemoryStore {
               )
                 return text;
               const candidate = beforeTarget + text + afterTarget;
-              const oldUnits = sentenceUnits(fact.body);
+              const oldUnits = sentenceEditUnits(fact.body);
               const oldCount = (sentence: string) =>
                 oldUnits.filter((unit) => unit.text === sentence).length;
-              const newUnits = sentenceUnits(candidate);
+              const newUnits = sentenceEditUnits(candidate);
               for (const unit of oldUnits) {
                 if (unit.start < end && unit.end > start) continue;
                 const count = newUnits.filter(
@@ -2654,7 +2655,10 @@ export class MemoryStore {
                 body,
               );
             }
-          } else if (parts.length > 1 || sentenceUnits(fact.body).length > 1) {
+          } else if (
+            parts.length > 1 ||
+            sentenceEditUnits(fact.body).length > 1
+          ) {
             refuse(
               'Nothing changed. Multi-sentence and multi-paragraph corrections require replace set to one unique complete old sentence or paragraph from memory_inspect.',
               'bad_argument',

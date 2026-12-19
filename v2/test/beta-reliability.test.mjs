@@ -1263,7 +1263,10 @@ test('beta correction: a whole-record body without replace gets an append retry 
       prompt,
     });
     assert.equal(result.status, 'done');
-    assert.equal(result.receipt, 'Updated.');
+    assert.equal(
+      result.receipt,
+      'Failed (operation 1: memory_correct).\nUpdated (operation 2: memory_correct).',
+    );
   } finally {
     await runtime.close();
   }
@@ -1299,6 +1302,228 @@ test('beta correction: a body that repeats an unchanged sentence is refused', as
     /must not repeat the record/,
   );
   assert.deepEqual(store.show(record.id), before);
+});
+
+test('beta correction: ambiguous initials and lowercase boundaries never lose siblings', async (t) => {
+  const { root, store } = fixture(t);
+  const gate = await store.create({
+    category: 'facts',
+    title: 'Afternoon notes',
+    body: 'Pickup is at gate B. Piano is Monday. Preschool is Friday.',
+    source: 'fixture:notes',
+  });
+  const before = store.show(gate.id);
+  await assert.rejects(
+    store.correct(
+      gate.id,
+      before.revision,
+      'Piano is Wednesday.',
+      't1',
+      'pi:t1',
+      { append: false },
+    ),
+    /Multi-sentence/,
+  );
+  await assert.rejects(
+    store.correct(
+      gate.id,
+      before.revision,
+      'Piano is Wednesday.',
+      't1',
+      'pi:t1',
+      { append: false, replace: 'Pickup is at gate B. Piano is Monday.' },
+    ),
+    /unique complete old paragraph or sentence/,
+  );
+  const fixed = await store.correct(
+    gate.id,
+    before.revision,
+    'Piano is Wednesday.',
+    't2',
+    'pi:t2',
+    { append: false, replace: 'Piano is Monday.' },
+  );
+  assert.equal(fixed.status, 'corrected');
+  assert.equal(
+    store.show(gate.id).body,
+    'Pickup is at gate B. Piano is Wednesday. Preschool is Friday.',
+  );
+  assert.equal(
+    new MemoryStore(new Workspace(root, 'alpha')).show(gate.id).body,
+    'Pickup is at gate B. Piano is Wednesday. Preschool is Friday.',
+  );
+  await store.undo(gate.id);
+  assert.deepEqual(store.show(gate.id), before);
+
+  const lower = await store.create({
+    category: 'facts',
+    title: 'Evening notes',
+    body: 'Soccer is Tuesday. piano is Monday.',
+    source: 'fixture:notes',
+  });
+  const lowerBefore = store.show(lower.id);
+  await assert.rejects(
+    store.correct(
+      lower.id,
+      lowerBefore.revision,
+      'Piano is Wednesday.',
+      't3',
+      'pi:t3',
+      { append: false },
+    ),
+    /Multi-sentence/,
+  );
+  await store.correct(
+    lower.id,
+    lowerBefore.revision,
+    'Piano is Wednesday.',
+    't4',
+    'pi:t4',
+    { append: false, replace: 'piano is Monday.' },
+  );
+  assert.equal(
+    store.show(lower.id).body,
+    'Soccer is Tuesday. Piano is Wednesday.',
+  );
+
+  const title = await store.create({
+    category: 'facts',
+    title: 'Piano notes',
+    body: "Sophie has soccer practice. Mateo's piano with Ms. Kim is Monday at 4:15. June is at preschool.",
+    source: 'fixture:notes',
+  });
+  const titleBefore = store.show(title.id);
+  await store.correct(
+    title.id,
+    titleBefore.revision,
+    "Mateo's piano with Ms. Kim is Wednesday at 4:15.",
+    't5',
+    'pi:t5',
+    {
+      append: false,
+      replace: "Mateo's piano with Ms. Kim is Monday at 4:15.",
+    },
+  );
+  assert.equal(
+    store.show(title.id).body,
+    "Sophie has soccer practice. Mateo's piano with Ms. Kim is Wednesday at 4:15. June is at preschool.",
+  );
+});
+
+test('beta receipt: different correction targets in one record stay separate', async (t) => {
+  const { store } = fixture(t);
+  const record = await store.create({
+    category: 'facts',
+    title: 'Two activities',
+    body: 'Soccer is Monday. Piano is Monday.',
+    source: 'fixture:notes',
+  });
+  const before = store.show(record.id);
+  let step = 0;
+  mockProvider(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user') {
+      step = 1;
+      return sse(
+        {
+          tool: 'memory_correct',
+          args: {
+            id: record.id,
+            revision: before.revision,
+            replace: 'Soccer is Monday.',
+            body: 'Soccer is Tuesday.',
+          },
+        },
+        'tool_calls',
+      );
+    }
+    if (last.role === 'tool' && step === 1) {
+      step = 2;
+      return sse(
+        {
+          tool: 'memory_correct',
+          args: {
+            id: record.id,
+            revision: before.revision,
+            replace: 'Piano is Monday.',
+            body: 'Piano is Wednesday.',
+          },
+        },
+        'tool_calls',
+      );
+    }
+    return sse('Done.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const result = await runtime.turn({
+      request: 'beta-distinct-corrections',
+      prompt: 'Piano is Wednesday.',
+    });
+    assert.equal(
+      result.receipt,
+      'Failed (operation 1: memory_correct).\nUpdated (operation 2: memory_correct).',
+    );
+  } finally {
+    await runtime.close();
+  }
+  assert.equal(
+    store.show(record.id).body,
+    'Soccer is Monday. Piano is Wednesday.',
+  );
+});
+
+test('beta receipt: event_at retry matching the at instant prints only Saved', async (t) => {
+  const { ws, store } = fixture(t);
+  let step = 0;
+  mockProvider(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user') {
+      step = 1;
+      return sse(
+        {
+          tool: 'reminder_create',
+          args: {
+            title: 'School form',
+            body: 'Pack the form.',
+            kind: 'at',
+            event_at: '2026-12-20T07:30:00-08:00',
+            remind_before: 15,
+          },
+        },
+        'tool_calls',
+      );
+    }
+    if (last.role === 'tool' && step === 1) {
+      step = 2;
+      return sse(
+        {
+          tool: 'reminder_create',
+          args: {
+            title: 'School form',
+            body: 'Pack the form.',
+            kind: 'at',
+            at: '2026-12-20T15:15:00Z',
+          },
+        },
+        'tool_calls',
+      );
+    }
+    return sse('Done.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const result = await runtime.turn({
+      request: 'beta-lead-retry',
+      prompt: 'Remind me 15 minutes before 7:30 tomorrow.',
+    });
+    assert.equal(result.receipt, 'Saved.');
+  } finally {
+    await runtime.close();
+  }
+  const rows = new Reminders(ws, clock).list();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].next_due_at, '2026-12-20T15:15:00.000Z');
 });
 
 test('beta provenance: a sentence with a title abbreviation stays one unit', () => {

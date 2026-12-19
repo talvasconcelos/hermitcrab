@@ -63,15 +63,17 @@ export function sentenceSpans(text: string) {
   return spans;
 }
 
-// One edited sentence must be a complete unit. Join a very short letter token
-// before a final full stop (for example a two-letter title) with the next
-// segment so an abbreviation does not turn one sentence into two units. This
-// uses only Unicode letters and length, never a word list.
+// One edited sentence must be a complete unit. Join a short title-case
+// abbreviation before a final full stop (for example a two-letter title) with
+// the next segment so an abbreviation does not turn one sentence into two
+// units. This uses only Unicode letters and case, never a word list. A
+// single-letter token before a full stop is treated as an ambiguous boundary,
+// not as a safe sentence end.
 export function sentenceUnits(text: string) {
   const units: { start: number; end: number; text: string }[] = [];
   for (const span of sentenceSpans(text)) {
     const previous = units.at(-1);
-    if (previous && /(?:^|[^\p{L}])\p{Lu}\p{Ll}?\.$/u.test(previous.text)) {
+    if (previous && /(?:^|[^\p{L}])\p{Lu}\p{Ll}\.$/u.test(previous.text)) {
       previous.end = span.end;
       previous.text = text.slice(previous.start, previous.end).trim();
       continue;
@@ -79,6 +81,64 @@ export function sentenceUnits(text: string) {
     units.push({ ...span });
   }
   return units;
+}
+
+// Editing candidates keep raw boundaries and also expose a structural split
+// inside one raw segment when terminal punctuation is followed by a letter
+// (for example a lowercase sentence after a full stop). Title-case and
+// single-letter abbreviations stay joined so a sentence containing them remains
+// one editable unit.
+export function sentenceEditUnits(text: string) {
+  const out: { start: number; end: number; text: string }[] = [];
+  for (const unit of sentenceUnits(text)) {
+    out.push({ ...unit });
+    const segment = text.slice(unit.start, unit.end);
+    const cuts: number[] = [];
+    for (const match of segment.matchAll(/[.!?]+(?=\s+\p{L})/gu)) {
+      if (match[0].length === 1) {
+        const before = segment[match.index - 1] ?? '';
+        const prior = segment[match.index - 2] ?? '';
+        if (/\p{L}/u.test(before) && !/\p{L}/u.test(prior)) continue;
+        if (/\p{Lu}/u.test(prior) && /\p{Ll}/u.test(before)) continue;
+      }
+      cuts.push(match.index + match[0].length);
+    }
+    let from = 0;
+    for (const cut of cuts) {
+      const raw = segment.slice(from, cut);
+      const trimmed = raw.trim();
+      if (trimmed) {
+        const offset = unit.start + from + raw.indexOf(trimmed);
+        out.push({
+          start: offset,
+          end: offset + trimmed.length,
+          text: trimmed,
+        });
+      }
+      from = cut;
+    }
+    if (cuts.length) {
+      const raw = segment.slice(from);
+      const trimmed = raw.trim();
+      if (trimmed) {
+        const offset = unit.start + from + raw.indexOf(trimmed);
+        out.push({
+          start: offset,
+          end: offset + trimmed.length,
+          text: trimmed,
+        });
+      }
+    }
+  }
+  return out.filter(
+    (unit, index, list) =>
+      list.findIndex(
+        (row) =>
+          row.start === unit.start &&
+          row.end === unit.end &&
+          row.text === unit.text,
+      ) === index,
+  );
 }
 
 export function canonicalClaim(text: string) {

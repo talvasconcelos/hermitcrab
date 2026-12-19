@@ -241,6 +241,20 @@ function receiptMutation(tool: string, args: unknown) {
 // distinct keys and both outcomes stay visible.
 function receiptKey(tool: string, args: unknown, timeZone: string) {
   if (!object(args)) return tool;
+  if (
+    tool === 'memory_correct' &&
+    typeof args.id === 'string' &&
+    uuid.test(args.id)
+  )
+    return `${tool}:id:${args.id}:op:${sha(
+      JSON.stringify([
+        args.replace ?? null,
+        args.body ?? null,
+        args.append ?? null,
+        args.due ?? null,
+        args.priority ?? null,
+      ]),
+    )}`;
   if (typeof args.id === 'string' && uuid.test(args.id))
     return `${tool}:id:${args.id}`;
   if (tool === 'reminder_create' || tool === 'schedule_action') {
