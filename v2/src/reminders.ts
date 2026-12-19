@@ -136,6 +136,43 @@ function atTime(value: string | undefined, tz: string) {
   if (!value || value.endsWith('Z')) return time(value);
   return wallTime(time(value + 'Z'), localClock(tz));
 }
+// Stable schedule identity for correlation of a retried reminder call, with
+// timestamps normalized to one instant even when a retry changes the format.
+export function reminderScheduleIdentity(
+  input: {
+    kind?: unknown;
+    at?: unknown;
+    event_at?: unknown;
+    remind_before?: unknown;
+    seconds?: unknown;
+    local_time?: unknown;
+    days?: unknown;
+  },
+  tz: string,
+) {
+  const instant = (value: unknown) => {
+    if (typeof value !== 'string' || !value.trim()) return value ?? null;
+    const text = value.trim();
+    if (/(?:[zZ]|[+-]\d\d:\d\d)$/u.test(text)) {
+      const parsed = Date.parse(text);
+      return Number.isFinite(parsed) ? parsed : text;
+    }
+    try {
+      return atTime(text, tz);
+    } catch {
+      return text;
+    }
+  };
+  return JSON.stringify([
+    input.kind,
+    instant(input.at),
+    instant(input.event_at),
+    input.remind_before,
+    input.seconds,
+    input.local_time,
+    Array.isArray(input.days) ? [...input.days].sort() : null,
+  ]);
+}
 function seconds(value: unknown) {
   if (
     typeof value !== 'number' ||

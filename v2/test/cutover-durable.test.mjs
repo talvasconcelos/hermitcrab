@@ -138,11 +138,16 @@ test('unanswered replay pages its own correction and excludes a later request co
   const runtime = await openRuntime(store, model, clock);
   t.after(() => runtime.close());
   const before = store.show(fact);
-  const prompt = (body) =>
+  const prompt = (body, replace) =>
     JSON.stringify({
       call: {
         name: 'memory_correct',
-        arguments: { id: fact, revision: store.show(fact).revision, body },
+        arguments: {
+          id: fact,
+          revision: store.show(fact).revision,
+          body,
+          replace,
+        },
       },
     });
   // One turn is enough for the core memory_correct call, not for answering it,
@@ -150,7 +155,13 @@ test('unanswered replay pages its own correction and excludes a later request co
   config.interactiveMaxTurns = 1;
   writeFileSync(path, JSON.stringify(config));
   const a = await runtime.turn(
-    { request: 'request-a', prompt: prompt('A corrected evidence.') },
+    {
+      request: 'request-a',
+      prompt: prompt(
+        'A corrected evidence.',
+        'ALPHA_PRIVATE prefers black tea.',
+      ),
+    },
     async (_, conv) => {
       await conv.commit(async (tx) => {
         for (let i = 0; i < 140; i++)
@@ -160,15 +171,23 @@ test('unanswered replay pages its own correction and excludes a later request co
   );
   assert.equal(a.reason, 'turn_limit');
   assert.notEqual(store.show(fact).revision, before.revision);
+  assert.equal(
+    store.show(fact).body.trimEnd(),
+    'A corrected evidence. See [[fixture-note]].',
+  );
   assert.equal(a.corrections.length, 1);
   const aOutput = a.corrections;
   config.interactiveMaxTurns = 2;
   writeFileSync(path, JSON.stringify(config));
   const b = await runtime.turn({
     request: 'request-b',
-    prompt: prompt('B corrected evidence.'),
+    prompt: prompt('B corrected evidence.', 'A corrected evidence.'),
   });
   assert.equal(b.status, 'done');
+  assert.equal(
+    store.show(fact).body.trimEnd(),
+    'B corrected evidence. See [[fixture-note]].',
+  );
   assert.equal(b.corrections.length, 1);
   assert.notDeepEqual(b.corrections, aOutput);
   const replayA = await runtime.turn({

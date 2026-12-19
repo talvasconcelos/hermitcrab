@@ -158,6 +158,19 @@ The [Quickstart](QUICKSTART.md) is the shortest path to a useful first
 conversation. The [documentation index](docs/README.md) has routes for everyday
 use, customization, operations and development.
 
+### Try it offline without a model
+
+After installing, one command runs the reliability demo in a disposable
+workspace with synthetic family data and no network traffic:
+
+```sh
+hc-demo
+```
+
+It shows a one-sentence correction that keeps the other family facts, a refused
+unsafe edit, full-record recall, a missing-detail check and a reminder delivered
+once with a receipt.
+
 ## What it is not
 
 HermitCrab is honest about its limits:
@@ -178,9 +191,10 @@ HermitCrab is honest about its limits:
   is no public download URL, no guided pairing for phones and no macOS or Windows
   installer.
 - **Live model behaviour varies between providers and runs.** The repository's
-  scripted checks prove the host rules, tool contracts and prompt content; they do
-  not guarantee every live model answer. Live-model verification is reported
-  separately and is not a promise for every conversation.
+  scripted checks and `hc-demo` prove the host rules, tool contracts and prompt
+  content; they do not guarantee every live model answer. The two-model live
+  hosted replay for this build is pending and reported separately in the local
+  beta evidence; it is not a promise for every conversation.
 
 The full list is in [Known limitations](docs/known-limitations.md).
 

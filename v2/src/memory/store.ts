@@ -56,7 +56,7 @@ import {
   composeClaimsBody,
   containsTokens,
   residualText,
-  sentenceSpans,
+  sentenceUnits,
   dedupeClaimsDetailed,
   type ClaimRelation,
   fold,
@@ -2570,41 +2570,36 @@ export class MemoryStore {
           const parts = fact.body.split(/(\r?\n[ \t]*\r?\n)/u);
           if (chat.replace !== undefined) {
             const target = chat.replace.trim();
+            if (!target)
+              refuse(
+                'Nothing changed. Set replace to one unique complete old paragraph or sentence from memory_inspect, and body to the new user text. Never replace the entire multi-paragraph record.',
+                'bad_argument',
+              );
             const paragraphs = parts.flatMap((part, index) =>
               index % 2 === 0 && part.trim() && part.trim() === target
                 ? [index]
                 : [],
             );
-            const sentenceMatches = parts.flatMap((part, index) => {
+            const unitMatches = parts.flatMap((part, index) => {
               if (index % 2 !== 0 || !part.trim() || paragraphs.includes(index))
                 return [];
-              const spans = sentenceSpans(part);
-              const starts = new Set(spans.map((span) => span.start));
-              const ends = new Set(spans.map((span) => span.end));
-              const out: { part: number; start: number; end: number }[] = [];
-              for (
-                let at = part.indexOf(target);
-                at >= 0;
-                at = part.indexOf(target, at + 1)
-              ) {
-                const end = at + target.length;
-                if (starts.has(at) && ends.has(end))
-                  out.push({ part: index, start: at, end });
-              }
-              return out;
+              return sentenceUnits(part)
+                .filter((unit) => unit.text === target)
+                .map((unit) => ({
+                  part: index,
+                  start: unit.start,
+                  end: unit.end,
+                }));
             });
-            if (paragraphs.length + sentenceMatches.length !== 1)
+            if (paragraphs.length + unitMatches.length !== 1)
               refuse(
                 'Nothing changed. Set replace to one unique complete old paragraph or sentence from memory_inspect, and body to the new user text. Never replace the entire multi-paragraph record.',
                 'bad_argument',
               );
             if (paragraphs.length === 1) {
               const oldParagraph = parts[paragraphs[0]!]!;
-              if (
-                splitSentences(oldParagraph).length > 1 &&
-                splitSentences(body).length <
-                  splitSentences(oldParagraph).length
-              )
+              const oldUnits = sentenceUnits(oldParagraph).length;
+              if (oldUnits > 1 && sentenceUnits(body).length < oldUnits)
                 refuse(
                   'Nothing changed. Replace one exact old sentence instead of the whole multi-sentence paragraph so its neighbours stay; set replace to that sentence from memory_inspect.',
                   'bad_argument',
@@ -2612,7 +2607,7 @@ export class MemoryStore {
               parts[paragraphs[0]!] = body;
               next = parts.join('');
             } else {
-              const match = sentenceMatches[0]!;
+              const match = unitMatches[0]!;
               const part = parts[match.part]!;
               parts[match.part] =
                 part.slice(0, match.start) +
@@ -2620,9 +2615,9 @@ export class MemoryStore {
                 part.slice(match.end);
               next = parts.join('');
             }
-          } else if (parts.length > 1) {
+          } else if (parts.length > 1 || sentenceUnits(fact.body).length > 1) {
             refuse(
-              'Nothing changed. Multi-paragraph corrections require replace set to one unique complete old paragraph or sentence from memory_inspect.',
+              'Nothing changed. Multi-sentence and multi-paragraph corrections require replace set to one unique complete old sentence or paragraph from memory_inspect.',
               'bad_argument',
             );
           }
