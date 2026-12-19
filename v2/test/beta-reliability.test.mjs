@@ -879,6 +879,7 @@ test('beta correction: a whitespace-normalized span is refused after a knowledge
             revision: before.revision,
             replace: 'Mateo has piano with Ms. Kim Monday at 4:15.',
             body: 'Piano is Wednesday.',
+            evidence: 'Piano  is Wednesday.',
           },
         },
         'tool_calls',
@@ -914,3 +915,101 @@ test(
     assert.match(result.stdout, /result: PASS\./);
   },
 );
+
+test('beta correction: evidence backs a reworded body on a clean turn', async (t) => {
+  const { root, store } = fixture(t);
+  const record = await store.create({
+    category: 'facts',
+    title: "Kids' weekly schedule",
+    body: familyBody,
+    source: 'fixture:family',
+  });
+  const before = store.show(record.id);
+  const prompt =
+    "I just checked Mateo's school app—his piano is Wednesday at 4:15, not Monday. I mixed up the days. Please update what you remember and replace Monday with Wednesday.";
+  mockProvider(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user')
+      return sse(
+        {
+          tool: 'memory_correct',
+          args: {
+            id: record.id,
+            revision: before.revision,
+            replace: 'Mateo has piano with Ms. Kim Monday at 4:15.',
+            body: 'Mateo has piano with Ms. Kim on Wednesday at 4:15.',
+            evidence:
+              "I just checked Mateo's school app—his piano is Wednesday at 4:15, not Monday.",
+          },
+        },
+        'tool_calls',
+      );
+    if (last.role === 'tool') return sse('Updated.');
+    return sse('No action.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const result = await runtime.turn({
+      request: 'beta-evidence-correction',
+      prompt,
+    });
+    assert.equal(result.status, 'done');
+    assert.equal(result.receipt, 'Updated.');
+  } finally {
+    await runtime.close();
+  }
+  const after = store.show(record.id);
+  assert.equal(
+    after.body,
+    'Sophie has soccer practice Tuesday at 5:30 at Cedar Park and games Saturday mornings. Mateo has piano with Ms. Kim on Wednesday at 4:15. June is at preschool Monday, Wednesday, and Friday, with pickup at 3.',
+  );
+  assert.equal(store.provenance(record.id).length, 2);
+  assert.equal(
+    new MemoryStore(new Workspace(root, 'alpha')).show(record.id).body,
+    after.body,
+  );
+  assert.notEqual(after.revision, before.revision);
+});
+
+test('beta correction: a reworded body without evidence is still refused', async (t) => {
+  const { store } = fixture(t);
+  const record = await store.create({
+    category: 'facts',
+    title: "Kids' weekly schedule",
+    body: familyBody,
+    source: 'fixture:family',
+  });
+  const before = store.show(record.id);
+  const prompt =
+    "I just checked Mateo's school app—his piano is Wednesday at 4:15, not Monday. I mixed up the days. Please update what you remember and replace Monday with Wednesday.";
+  mockProvider(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user')
+      return sse(
+        {
+          tool: 'memory_correct',
+          args: {
+            id: record.id,
+            revision: before.revision,
+            replace: 'Mateo has piano with Ms. Kim Monday at 4:15.',
+            body: 'Mateo has piano with Ms. Kim on Wednesday at 4:15.',
+          },
+        },
+        'tool_calls',
+      );
+    if (last.role === 'tool') return sse('Could not update.');
+    return sse('No action.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const result = await runtime.turn({
+      request: 'beta-no-evidence-correction',
+      prompt,
+    });
+    assert.equal(result.status, 'done');
+    assert.equal(result.receipt, 'Failed.');
+  } finally {
+    await runtime.close();
+  }
+  assert.deepEqual(store.show(record.id), before);
+});
