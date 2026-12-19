@@ -1015,6 +1015,89 @@ test('beta correction: a reworded body without evidence is still refused', async
   assert.deepEqual(store.show(record.id), before);
 });
 
+test('beta correction: a whole-record body keeps every sibling sentence once', async (t) => {
+  const { root, store } = fixture(t);
+  const record = await store.create({
+    category: 'facts',
+    title: "Kids' weekly schedule",
+    body: familyBody,
+    source: 'fixture:family',
+  });
+  const before = store.show(record.id);
+  const expected = familyBody.replace(
+    'Mateo has piano with Ms. Kim Monday at 4:15.',
+    'Mateo has piano with Ms. Kim Wednesday at 4:15.',
+  );
+  const prompt =
+    "I just checked Mateo's school app—his piano is Wednesday at 4:15, not Monday. I mixed up the days. Please update what you remember and replace Monday with Wednesday.";
+  mockProvider(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user')
+      return sse(
+        {
+          tool: 'memory_correct',
+          args: {
+            id: record.id,
+            revision: before.revision,
+            replace: 'Mateo has piano with Ms. Kim Monday at 4:15.',
+            body: expected,
+            evidence:
+              "I just checked Mateo's school app—his piano is Wednesday at 4:15, not Monday.",
+          },
+        },
+        'tool_calls',
+      );
+    if (last.role === 'tool') return sse('Updated.');
+    return sse('No action.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const result = await runtime.turn({
+      request: 'beta-whole-record-correction',
+      prompt,
+    });
+    assert.equal(result.status, 'done');
+    assert.equal(result.receipt, 'Updated.');
+  } finally {
+    await runtime.close();
+  }
+  const after = store.show(record.id);
+  assert.equal(after.body, expected);
+  assert.equal(after.body.split('Sophie has soccer practice').length, 2);
+  assert.equal(after.body.split('June is at preschool').length, 2);
+  assert.equal(store.provenance(record.id).length, 2);
+  assert.equal(
+    new MemoryStore(new Workspace(root, 'alpha')).show(record.id).body,
+    expected,
+  );
+});
+
+test('beta correction: a body that repeats an unchanged sentence is refused', async (t) => {
+  const { store } = fixture(t);
+  const record = await store.create({
+    category: 'facts',
+    title: "Kids' weekly schedule",
+    body: familyBody,
+    source: 'fixture:family',
+  });
+  const before = store.show(record.id);
+  await assert.rejects(
+    store.correct(
+      record.id,
+      before.revision,
+      'Sophie has soccer practice Tuesday at 5:30 at Cedar Park and games Saturday mornings. Mateo has piano with Ms. Kim Wednesday at 4:15.',
+      'task',
+      'pi:task',
+      {
+        append: false,
+        replace: 'Mateo has piano with Ms. Kim Monday at 4:15.',
+      },
+    ),
+    /must not repeat the record/,
+  );
+  assert.deepEqual(store.show(record.id), before);
+});
+
 test('beta provenance: a sentence with a title abbreviation stays one unit', () => {
   const text =
     "Sophie has soccer practice. Mateo's piano with Ms. Kim is Monday at 4:15. June is at preschool.";

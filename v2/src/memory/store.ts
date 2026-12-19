@@ -2596,24 +2596,63 @@ export class MemoryStore {
                 'Nothing changed. Set replace to one unique complete old paragraph or sentence from memory_inspect, and body to the new user text. Never replace the entire multi-paragraph record.',
                 'bad_argument',
               );
+            const offsetOf = (index: number) =>
+              parts.slice(0, index).reduce((sum, part) => sum + part.length, 0);
+            const applyReplacement = (
+              start: number,
+              end: number,
+              replacement: string,
+            ) => {
+              const text = replacement.trim();
+              const beforeTarget = fact.body.slice(0, start);
+              const afterTarget = fact.body.slice(end);
+              // Accept a model that sends the whole corrected record as body
+              // only when every unchanged byte before and after the target
+              // matches exactly; otherwise it would duplicate its siblings.
+              if (
+                (beforeTarget.length > 0 || afterTarget.length > 0) &&
+                text.length > beforeTarget.length + afterTarget.length &&
+                text.startsWith(beforeTarget) &&
+                text.endsWith(afterTarget)
+              )
+                return text;
+              const candidate = beforeTarget + text + afterTarget;
+              const oldUnits = sentenceUnits(fact.body);
+              const oldCount = (sentence: string) =>
+                oldUnits.filter((unit) => unit.text === sentence).length;
+              const newUnits = sentenceUnits(candidate);
+              for (const unit of oldUnits) {
+                if (unit.start < end && unit.end > start) continue;
+                const count = newUnits.filter(
+                  (row) => row.text === unit.text,
+                ).length;
+                if (count > oldCount(unit.text))
+                  refuse(
+                    'Nothing changed. body replaces only the matched old sentence or paragraph; it must not repeat the record’s other sentences. Set body to the replacement text only, or to the whole record with every unchanged sentence byte-for-byte.',
+                    'bad_argument',
+                  );
+              }
+              return candidate;
+            };
             if (paragraphs.length === 1) {
-              const oldParagraph = parts[paragraphs[0]!]!;
+              const index = paragraphs[0]!;
+              const oldParagraph = parts[index]!;
               const oldUnits = sentenceUnits(oldParagraph).length;
               if (oldUnits > 1 && sentenceUnits(body).length < oldUnits)
                 refuse(
                   'Nothing changed. Replace one exact old sentence instead of the whole multi-sentence paragraph so its neighbours stay; set replace to that sentence from memory_inspect.',
                   'bad_argument',
                 );
-              parts[paragraphs[0]!] = body;
-              next = parts.join('');
+              const start = offsetOf(index);
+              next = applyReplacement(start, start + oldParagraph.length, body);
             } else {
               const match = unitMatches[0]!;
-              const part = parts[match.part]!;
-              parts[match.part] =
-                part.slice(0, match.start) +
-                body.trim() +
-                part.slice(match.end);
-              next = parts.join('');
+              const start = offsetOf(match.part) + match.start;
+              next = applyReplacement(
+                start,
+                start + match.end - match.start,
+                body,
+              );
             }
           } else if (parts.length > 1 || sentenceUnits(fact.body).length > 1) {
             refuse(
