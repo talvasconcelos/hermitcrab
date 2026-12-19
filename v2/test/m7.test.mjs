@@ -1978,7 +1978,10 @@ test('host receipts follow committed operation outcomes for identical replies', 
       'I prefer tea with breakfast.',
     );
     assert.equal(mixed.warning, undefined);
-    assert.equal(mixed.receipt, 'Saved.\nFailed.');
+    assert.equal(
+      mixed.receipt,
+      'Saved (operation 1: remember).\nFailed (operation 2: remember).',
+    );
     assert.equal(store.list('facts').length, beforeMixed + 1);
 
     const unrelated = await ask([]);

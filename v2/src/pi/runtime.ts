@@ -304,15 +304,27 @@ function mutationOutcome(
       : 'updated';
   return undefined;
 }
-function renderReceipt(outcomes: readonly ReceiptOutcome[]) {
-  if (!outcomes.length) return undefined;
+type ReceiptAttempt = {
+  outcome: ReceiptOutcome;
+  tool: string;
+  order: number;
+};
+function renderReceipt(attempts: readonly ReceiptAttempt[]) {
+  if (!attempts.length) return undefined;
   const counts = new Map<ReceiptOutcome, number>();
-  for (const outcome of outcomes)
+  for (const { outcome } of attempts)
     counts.set(outcome, (counts.get(outcome) ?? 0) + 1);
-  return [...counts]
+  if (counts.size === 1)
+    return [...counts]
+      .map(
+        ([outcome, count]) =>
+          `${receiptLabels[outcome]}${count > 1 ? ` ${count}` : ''}.`,
+      )
+      .join('\n');
+  return attempts
     .map(
-      ([outcome, count]) =>
-        `${receiptLabels[outcome]}${count > 1 ? ` ${count}` : ''}.`,
+      ({ outcome, tool, order }) =>
+        `${receiptLabels[outcome]} (operation ${order}: ${tool}).`,
     )
     .join('\n');
 }
@@ -4318,8 +4330,8 @@ export async function openRuntime(
     let answer: EntryRecord | undefined;
     let warning: string | undefined;
     const modelErrorDiagnostics: unknown[] = [];
-    const receiptAttempts: { key: string; outcome: ReceiptOutcome }[] = [];
-    let receiptOutcomes: ReceiptOutcome[] = [];
+    const receiptAttempts: (ReceiptAttempt & { key: string })[] = [];
+    let receiptOutcomes: ReceiptAttempt[] = [];
     const currentCalls = new Map<
       string,
       { name: string; mutation: boolean; key: string }
@@ -4368,7 +4380,13 @@ export async function openRuntime(
                   output.text,
                   Boolean(message.isError),
                 );
-                if (outcome) receiptAttempts.push({ key: call.key, outcome });
+                if (outcome)
+                  receiptAttempts.push({
+                    key: call.key,
+                    outcome,
+                    tool: call.name,
+                    order: receiptAttempts.length + 1,
+                  });
               }
             }
           }
@@ -4422,15 +4440,32 @@ export async function openRuntime(
         }
       }
     }
-    receiptOutcomes = receiptAttempts.flatMap((attempt, index) => {
-      if (attempt.outcome !== 'failed') return [attempt.outcome];
-      const superseded = receiptAttempts
-        .slice(index + 1)
-        .some(
-          (later) => later.key === attempt.key && later.outcome !== 'failed',
-        );
-      return superseded ? [] : [attempt.outcome];
-    });
+    receiptOutcomes = receiptAttempts.flatMap(
+      (attempt, index): ReceiptAttempt[] => {
+        if (attempt.outcome !== 'failed')
+          return [
+            {
+              outcome: attempt.outcome,
+              tool: attempt.tool,
+              order: attempt.order,
+            },
+          ];
+        const superseded = receiptAttempts
+          .slice(index + 1)
+          .some(
+            (later) => later.key === attempt.key && later.outcome !== 'failed',
+          );
+        return superseded
+          ? []
+          : [
+              {
+                outcome: attempt.outcome,
+                tool: attempt.tool,
+                order: attempt.order,
+              },
+            ];
+      },
+    );
     if (
       !maintenance &&
       !fileScope &&

@@ -379,7 +379,9 @@ export function lockWorkspace(input: string) {
   try {
     real = realpathSync(root);
   } catch {
-    refuse('invalid workspace path');
+    refuse(
+      'workspace path does not exist; check the path or run hc setup for a new workspace',
+    );
   }
   if (!stat(root)?.isDirectory() || real !== root)
     refuse('invalid workspace path');

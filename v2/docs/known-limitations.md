@@ -54,7 +54,7 @@ if the code builds.
   two-model live replay on build `64b8882` passed the core memory and reminder
   checks, with model-level findings (DeepSeek fixed-title mismatches and one
   malformed edit receipt; Qwen omitted a separate Monday-pasta fact in its final
-  run); see the [live replay report](../evidence/beta-live-replay-20261219/REPORT.md).
+  run); see the [live replay report](beta-live-replay-report.md).
   Live behavior still varies between providers and runs.
 - **No aggregate spend or usage report.** `hc status` keeps no token, cost or usage
   counters, and there is no report per conversation or per Sleep attempt. Your

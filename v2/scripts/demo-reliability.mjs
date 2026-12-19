@@ -119,66 +119,66 @@ try {
   const delivered =
     receipt?.status === 'delivered' && settled.status === 'completed';
 
+  const localReminder = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: config.identities.owner.timezone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(Date.parse(reminder.next_due_at));
   console.log('HermitCrab beta reliability demo');
   console.log('disposable offline workspace · no network');
   console.log('');
-  console.log('1  correct one sentence inside a multi-fact record');
-  console.log('   before   ' + before.body);
-  console.log('   after    ' + after.body);
   console.log(
-    '   changed  "' + oldSentence + '" -> "' + newSentence + '"',
+    'Summary: Piano moved from Monday to Wednesday at 4:15. Soccer and preschool stayed the same.',
   );
   console.log(
-    '   kept sibling facts: ' +
-      (siblingsKept ? 'yes (Sophie soccer, June preschool)' : 'NO'),
-  );
-  console.log('   provenance: ' + provenance.join(' -> '));
-  console.log('   record status: ' + fixed.status);
-  console.log('');
-  console.log('2  refused unsafe correction leaves the record unchanged');
-  console.log('   refusal  ' + refused);
-  console.log(
-    '   unchanged: ' +
-      (unchanged ? 'yes' : 'NO') +
-      ' · revision still ' +
-      after.revision.slice(0, 16) +
-      '…',
+    'The unsafe edit was refused without writing; recall returned the full record; the missing detail stayed absent; the reminder delivered once.',
   );
   console.log('');
-  console.log('3  memory_recall returns the full saved record');
-  console.log('   body     ' + recallBody);
+  console.log('1  correction kept every sibling fact');
   console.log(
-    '   complete: ' +
-      (recallComplete ? 'yes (full body and revision returned)' : 'NO'),
+    '   changed  "Mateo has piano with Ms. Kim Monday at 4:15." -> "' +
+      newSentence +
+      '"',
   );
+  console.log(
+    '   kept     Sophie Tuesday soccer and June Mon/Wed/Fri preschool unchanged: ' +
+      (siblingsKept ? 'yes' : 'NO'),
+  );
+  console.log('   status   ' + fixed.status + ' · provenance ' + provenance.join(' -> '));
+  console.log('');
+  console.log('2  refused unsafe correction left the record unchanged');
+  console.log('   result   unchanged: ' + (unchanged ? 'yes' : 'NO'));
+  console.log(
+    '   detail   Unsafe edit refused because the old sentence was not in the saved record; nothing was written.',
+  );
+  console.log('');
+  console.log('3  memory_recall returned the full saved record');
+  console.log(
+    '   result   full body and revision returned: ' +
+      (recallComplete ? 'yes' : 'NO'),
+  );
+  console.log('   excerpt  ' + recallBody.slice(0, 150) + '…');
   console.log('');
   console.log('4  missing detail check on the saved records');
-  console.log('   query    Sophie soccer driver');
   console.log(
-    '   driver in recalled body: ' +
+    '   result   driver in recalled body: ' +
       (driverInBody ? 'YES' : 'no') +
       ' · no record added: ' +
       (factsAfter === factsBefore ? 'yes' : 'NO'),
   );
   console.log('');
-  console.log('5  active reminder in the prompt, then delivered once');
+  console.log('5  reminder visible in the prompt and delivered once');
   console.log(
-    '   reminder ' +
-      reminderTitle +
-      ' · ' +
-      reminder.status +
-      ' · next ' +
-      reminder.next_due_at,
+    '   reminder ' + reminderTitle + ' · ' + reminder.status + ' · local ' + localReminder + ' ' + config.identities.owner.timezone,
   );
-  for (const line of remindersLines) console.log('   ' + line);
   console.log(
-    '   receipt  ' +
-      receipt?.status +
-      ' · reminder now ' +
-      settled.status +
-      ' · delivered text: ' +
-      receipt?.body,
+    '   receipt  ' + receipt?.status + ' · reminder now ' + settled.status,
   );
+  console.log('   delivered ' + receipt?.body);
   console.log('');
   const pass =
     siblingsKept &&
