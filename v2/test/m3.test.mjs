@@ -63,7 +63,7 @@ test('model tool calls are audited without record content', (t) => {
     'scripted',
     'fixture',
     'audit-1',
-    JSON.stringify({ id, body }),
+    JSON.stringify({ id, body, replace: 'ALPHA_PRIVATE prefers black tea.' }),
   ]);
   assert.equal(result.status, 0, result.stderr);
   const events = rows(root);

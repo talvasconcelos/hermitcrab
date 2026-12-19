@@ -37,6 +37,7 @@ const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const id = '448cede0-ec61-42b1-83c0-95bd861533a4';
 const deskId = '448cede0-ec61-42b1-83c0-95bd861533b5';
 const body = 'ALPHA_PRIVATE prefers oolong tea. See [[fixture-note]].';
+const fixtureBody = 'ALPHA_PRIVATE prefers black tea. See [[fixture-note]].';
 const config = 'workspace.json';
 const system = 'system/hermitcrab';
 const fixture = (t, source = join(base, 'fixture')) => {
@@ -91,6 +92,8 @@ const turn = (commands, request = 'req1') => [
   request,
   JSON.stringify(commands),
 ];
+const correctTurn = (bodyValue, request = 'req1') =>
+  turn({ id, body: bodyValue, replace: fixtureBody }, request);
 const resume = (token) => ['resume', 'scripted', 'fixture', token];
 const tool = (entries, name) =>
   entries
@@ -142,7 +145,7 @@ async function inspect(root, identity = 'alpha') {
   }
 }
 
-function paused(t, root, step, args = turn({ id, body }), extraEnv = {}) {
+function paused(t, root, step, args = correctTurn(body), extraEnv = {}) {
   return pauseChild(
     t,
     [
@@ -315,12 +318,10 @@ test('stale bytes create no snapshot; fresh inspect, no-op, and exact replay', a
   );
   assert.equal(readFileSync(fact(root), 'utf8'), edited);
   assert.equal(readdirSync(versions(root)).length, 1);
-  const issued = json(run(root, 'alpha', turn({ id, body }, 'fresh')));
+  const issued = json(run(root, 'alpha', correctTurn(body, 'fresh')));
   assert.equal(issued.status, 'done');
   assert.deepEqual(
-    json(
-      run(root, 'alpha', turn({ id, body: 'conflicting duplicate' }, 'fresh')),
-    ),
+    json(run(root, 'alpha', correctTurn('conflicting duplicate', 'fresh'))),
     issued,
   );
   const fresh = json(run(root, 'alpha', ['show', id]));
@@ -711,7 +712,12 @@ test('Ollama inspect/correct uses only loopback with hosted consent disabled; re
     else if (requests.length === 3)
       call = {
         name: 'memory_correct',
-        arguments: { id, revision: inspected.revision, body },
+        arguments: {
+          id,
+          revision: inspected.revision,
+          replace: fixtureBody,
+          body,
+        },
       };
     const chunk = {
       id: `chatcmpl-fixture-${requests.length}`,
@@ -938,7 +944,7 @@ test('OpenRouter transport failure never substitutes a model and does not break 
 
 test('scripted turn does not use hosted transport, even with a credential present', (t) => {
   const root = fixture(t);
-  const result = run(root, 'alpha', turn({ id, body }), hosted);
+  const result = run(root, 'alpha', correctTurn(body), hosted);
   assert.doesNotMatch(result.stderr, /NETWORK_ATTEMPT/);
   assert.equal(json(result).corrections[0].isError, false);
 });
