@@ -50,8 +50,12 @@ if the code builds.
   provider's own status and billing pages.
 - **Model quality varies.** Answers can be wrong, incomplete or inconsistent. Do
   not treat a reply as verified fact without checking the source. Scripted checks
-  and the offline `hc-demo` prove host rules and prompts; the post-fix live hosted
-  replay is pending for this build and its results will be reported separately.
+  and the offline `hc-demo` prove host rules and prompts. The approved 2026-12-19
+  two-model live replay on build `64b8882` passed the core memory and reminder
+  checks, with model-level findings (DeepSeek fixed-title mismatches and one
+  malformed edit receipt; Qwen omitted a separate Monday-pasta fact in its final
+  run); see the [live replay report](../evidence/beta-live-replay-20261219/REPORT.md).
+  Live behavior still varies between providers and runs.
 - **No aggregate spend or usage report.** `hc status` keeps no token, cost or usage
   counters, and there is no report per conversation or per Sleep attempt. Your
   provider's own dashboard is the authority for usage and charges.

@@ -192,9 +192,12 @@ HermitCrab is honest about its limits:
   installer.
 - **Live model behaviour varies between providers and runs.** The repository's
   scripted checks and `hc-demo` prove the host rules, tool contracts and prompt
-  content; they do not guarantee every live model answer. The two-model live
-  hosted replay for this build is pending and reported separately in the local
-  beta evidence; it is not a promise for every conversation.
+  content; they do not guarantee every live model answer. The approved two-model
+  live hosted replay on build `64b8882` passed the core correction, fresh-chat
+  retrieval, honesty and reminder checks on DeepSeek V4.1 Flash and Qwen4 35B A3B;
+  remaining model-level findings are recorded in the
+  [live replay report](evidence/beta-live-replay-20261219/REPORT.md). It is not a
+  promise for every conversation.
 
 The full list is in [Known limitations](docs/known-limitations.md).
 
