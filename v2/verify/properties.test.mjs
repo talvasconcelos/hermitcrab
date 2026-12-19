@@ -13,7 +13,11 @@ import { test } from 'node:test';
 import { MemoryStore } from '../dist/memory/store.js';
 import { instructions } from '../dist/pi/guidance.js';
 import { coreTools } from '../dist/pi/runtime.js';
-import { Reminders } from '../dist/reminders.js';
+import {
+  Reminders,
+  reminderReceipts,
+  tickReminders,
+} from '../dist/reminders.js';
 import { Workspace } from '../dist/workspace.js';
 
 const clock = () => Date.parse('2026-12-19T12:00:00Z');
@@ -211,7 +215,7 @@ test('P5 invariants: context stays within 2600 bytes and another identity sees n
   assert.equal(beta.recall("Kids' weekly schedule").length, 0);
 });
 
-test('P6 liveness: a correction and a reminder survive a reopen and appear in a fresh read', async (t) => {
+test('P6 liveness: a correction and a reminder survive a reopen and the due reminder delivers once', async (t) => {
   const { root, ws, store } = fixture(t);
   const record = await store.create({
     category: 'facts',
@@ -227,7 +231,8 @@ test('P6 liveness: a correction and a reminder survive a reopen and appear in a 
     'pi:task',
     { append: false, replace: 'Mateo has piano with Ms. Kim Monday at 4:15.' },
   );
-  new Reminders(ws, clock).create({
+  let now = clock();
+  const created = new Reminders(ws, () => now).create({
     kind: 'at',
     at: '2026-12-20T15:15:00Z',
     title: 'Field-trip form',
@@ -236,8 +241,13 @@ test('P6 liveness: a correction and a reminder survive a reopen and appear in a 
   const reopened = new MemoryStore(new Workspace(root, 'alpha'));
   assert.equal(reopened.show(record.id).body, corrected);
   assert.equal(reopened.recall('piano Wednesday')[0]?.body, corrected);
-  const reminders = new Reminders(new Workspace(root, 'alpha'), clock).list();
-  assert.equal(reminders.length, 1);
-  assert.equal(reminders[0].status, 'active');
-  assert.equal(reminders[0].next_due_at, '2026-12-20T15:15:00.000Z');
+  const reminders = new Reminders(new Workspace(root, 'alpha'), () => now);
+  assert.equal(reminders.list(created.id).status, 'active');
+  now = Date.parse('2026-12-20T15:15:05Z');
+  await tickReminders(reminders);
+  const receipt = reminderReceipts(new Workspace(root, 'alpha')).find(
+    (row) => row.id === created.id,
+  );
+  assert.equal(receipt?.status, 'delivered');
+  assert.equal(reminders.list(created.id).status, 'completed');
 });
