@@ -2086,7 +2086,7 @@ export async function openRuntime(
         defineTool({
           name: 'memory_save',
           description:
-            'Save standing preferences in facts, including explicit first saves. Quote the full sentence and preserve whose it is. Save each commitment as a task with due date, priority (p1 high, p2 normal, p3 low) and explicit project context. A reminder-only request uses reminder_create and creates no task. Put named checklists in lists. Repeat saves reuse records; title conflicts go to review. Check saved and changed in the result.',
+            'Save standing preferences in facts, including explicit first saves. Quote the full sentence and preserve whose it is. Use a short stable topic title that states no changeable day, time, place or value liable to correction; omit title to derive it from the body when unsure. Save each commitment as a task with due date, priority (p1 high, p2 normal, p3 low) and explicit project context. A reminder-only request uses reminder_create and creates no task. Put named checklists in lists. Repeat saves reuse records; title conflicts go to review. Check saved and changed in the result.',
           parameters: obj({
             category: categoryField,
             title: str(),
