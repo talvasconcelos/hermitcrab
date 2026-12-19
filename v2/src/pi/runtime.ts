@@ -2216,8 +2216,9 @@ export async function openRuntime(
                 if (body !== undefined && args.replace === undefined) {
                   const current = store.show(args.id);
                   if (
-                    /\r?\n[ \t]*\r?\n/u.test(current.body) ||
-                    sentenceUnits(current.body).length > 1
+                    current.revision === args.revision &&
+                    (/\r?\n[ \t]*\r?\n/u.test(current.body) ||
+                      sentenceUnits(current.body).length > 1)
                   ) {
                     const candidates = sourceSentences(
                       await admittedText(api.conversationId),
