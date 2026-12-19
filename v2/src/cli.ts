@@ -435,6 +435,10 @@ export async function main(
       refuse('no default workspace at ~/.hermitcrab; run setup');
     if (command === 'approve' && args[0] === 'shell-effect') {
       const resolved = resolve(path);
+      if (!stat(resolved))
+        refuse(
+          'workspace path does not exist; check the path or run hc setup for a new workspace',
+        );
       if (!stat(resolved)?.isDirectory() || realpathSync(resolved) !== resolved)
         refuse('invalid workspace path');
       const ws = new Workspace(resolved, slug);
@@ -513,6 +517,10 @@ export async function main(
       ? lock.root
       : (() => {
           const resolved = resolve(path);
+          if (!stat(resolved))
+            refuse(
+              'workspace path does not exist; check the path or run hc setup for a new workspace',
+            );
           if (
             !stat(resolved)?.isDirectory() ||
             realpathSync(resolved) !== resolved

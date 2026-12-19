@@ -11,7 +11,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { instructions } from '../dist/pi/guidance.js';
+import { instructions, withAdmissionTime } from '../dist/pi/guidance.js';
 import { openRuntime } from '../dist/pi/runtime.js';
 import { MemoryStore } from '../dist/memory/store.js';
 import { resolvedSentence, sourceSentences } from '../dist/pi/provenance.js';
@@ -310,6 +310,47 @@ test('beta prompt: a busy 2,600-byte context keeps active reminders visible', as
     assert.ok(prompt.fixed.includes(name), name);
 });
 
+test('beta save: a fact wrapped in a save request saves without a second turn', async (t) => {
+  const { store } = fixture(t);
+  mockProvider(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user')
+      return sse(
+        {
+          tool: 'memory_save',
+          args: {
+            category: 'facts',
+            title: 'Sunday evening video call with Mom',
+            body: 'Mom video-calls us on Sunday evenings, usually around 6.',
+          },
+        },
+        'tool_calls',
+      );
+    if (last.role === 'tool') return sse('Saved.');
+    return sse('No action.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const result = await runtime.turn({
+      request: 'beta-wrapped-save',
+      prompt:
+        "Please save a new routine: Mom video-calls us on Sunday evenings, usually around 6. If I haven't mentioned her name, don't guess it.",
+    });
+    assert.equal(result.status, 'done');
+    assert.equal(result.receipt, 'Saved.');
+  } finally {
+    await runtime.close();
+  }
+  const saved = store
+    .list('facts')
+    .find((row) => row.title === 'Sunday evening video call with Mom');
+  assert.ok(saved, JSON.stringify(store.list('facts')));
+  assert.match(
+    store.recall('Mom video-calls')[0]?.body ?? '',
+    /Mom video-calls us on Sunday evenings/,
+  );
+});
+
 test('beta context: reminder due times carry local stamps and completed status', async (t) => {
   const { ws, store } = fixture(t);
   let now = Date.parse('2026-12-19T17:30:00Z');
@@ -363,6 +404,53 @@ test('beta guidance: document-truth, availability and timing rules stay in the p
   );
   assert.match(prompt.fixed, /call memory_recall for the full body/);
   assert.ok(prompt.fixed.includes('never invent'));
+  assert.match(prompt.fixed, /save the fact itself with memory_save/);
+  assert.match(prompt.fixed, /never ask the user to repeat a sentence/);
+  assert.match(prompt.fixed, /save standing constraints and decision rules/);
+  assert.match(prompt.fixed, /never offer to rename a fixed title/);
+  assert.match(prompt.fixed, /state each unique reminder once/);
+  assert.match(prompt.fixed, /do not invent calendar dates/);
+  assert.match(prompt.fixed, /never assign a pickup, ride or supervision duty/);
+  assert.match(
+    prompt.fixed,
+    /call memory_recall with variants covering activities, school, routines, pickups, work and food/,
+  );
+});
+
+test('beta context: Host context includes the local weekday for date plans', () => {
+  const messages = withAdmissionTime(
+    [
+      {
+        role: 'user',
+        content: 'Plan next week.',
+        timestamp: Date.parse('2026-12-19T20:00:00Z'),
+      },
+    ],
+    'America/Los_Angeles',
+  );
+  assert.match(
+    JSON.stringify(messages),
+    /local 2026-12-19 12:00:00[^)]*, Sat\)/,
+  );
+});
+
+test('beta CLI: a missing workspace path suggests the setup recovery step', () => {
+  const missing = join(tmpdir(), `hc-missing-workspace-${process.pid}`);
+  const result = spawnSync(
+    process.execPath,
+    [
+      '--disable-warning=ExperimentalWarning',
+      new URL('../dist/cli.js', import.meta.url).pathname,
+      '--workspace',
+      missing,
+      'reminder',
+      'list',
+    ],
+    { encoding: 'utf8', timeout: 20_000 },
+  );
+  assert.equal(result.status, 1);
+  assert.match(result.stderr + result.stdout, /workspace path does not exist/);
+  assert.match(result.stderr + result.stdout, /hc setup/);
 });
 
 test('beta correction: an ambiguous repeated old sentence refuses without writing', async (t) => {
@@ -503,7 +591,10 @@ test('beta reminder: separate failed and successful operations both stay visible
       prompt: 'Changed one. Changed two.',
     });
     assert.equal(result.status, 'done');
-    assert.equal(result.receipt, 'Failed.\nUpdated.');
+    assert.equal(
+      result.receipt,
+      'Failed (operation 1: memory_correct).\nUpdated (operation 2: memory_correct).',
+    );
   } finally {
     await runtime.close();
   }
@@ -817,7 +908,10 @@ test('beta reminder: a different pickup body under one title keeps its failure v
       prompt: 'Pick up the kids.',
     });
     assert.equal(result.status, 'done');
-    assert.equal(result.receipt, 'Failed.\nSaved.');
+    assert.equal(
+      result.receipt,
+      'Failed (operation 1: reminder_create).\nSaved (operation 2: reminder_create).',
+    );
   } finally {
     await runtime.close();
   }
@@ -873,7 +967,10 @@ test('beta reminder: the same text on a different date keeps its failure visible
       prompt: 'Pick up the kids.',
     });
     assert.equal(result.status, 'done');
-    assert.equal(result.receipt, 'Failed.\nSaved.');
+    assert.equal(
+      result.receipt,
+      'Failed (operation 1: reminder_create).\nSaved (operation 2: reminder_create).',
+    );
   } finally {
     await runtime.close();
   }
