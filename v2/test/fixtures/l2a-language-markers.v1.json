@@ -15963,6 +15963,16 @@
       "fingerprint": "121e4c9f6f4378a3",
       "occurrence": 1,
       "note": "reviewed structural timestamp offset pattern; not natural-language matching"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.guardRetrievedWrite",
+      "kind": "equality",
+      "operation": "===",
+      "field": "name",
+      "fingerprint": "cf2b0390f19833eb",
+      "occurrence": 2,
+      "note": "reviewed protocol tool name comparison in beta reliability run; structural, not natural-language matching"
     }
   ],
   "violations": [],
