@@ -53,9 +53,8 @@ try {
     { append: false, replace: oldSentence },
   );
   const after = store.show(created.id);
-  const siblingsKept =
-    after.body.includes('Sophie has soccer practice') &&
-    after.body.includes('June is at preschool');
+  const expectedBody = before.body.replace(oldSentence, newSentence);
+  const bodyCorrect = after.body === expectedBody;
   const provenance = store.provenance(created.id);
 
   let refused = '';
@@ -112,12 +111,19 @@ try {
       (line) =>
         line.includes('Scheduled reminders') || line.includes(reminderTitle),
     );
+  const reminderVisible =
+    prompt.turn.includes('Scheduled reminders') &&
+    prompt.turn.includes(reminderTitle);
   now = Date.parse('2026-12-20T15:15:05Z');
   await tickReminders(reminders);
-  const receipt = reminderReceipts(ws).find((row) => row.id === reminder.id);
+  await tickReminders(reminders);
+  const receipts = reminderReceipts(ws).filter((row) => row.id === reminder.id);
+  const receipt = receipts.find((row) => row.status === 'delivered');
   const settled = reminders.list(reminder.id);
   const delivered =
-    receipt?.status === 'delivered' && settled.status === 'completed';
+    receipt?.status === 'delivered' &&
+    receipts.filter((row) => row.status === 'delivered').length === 1 &&
+    settled.status === 'completed';
 
   const localReminder = new Intl.DateTimeFormat('sv-SE', {
     timeZone: config.identities.owner.timezone,
@@ -131,12 +137,20 @@ try {
   console.log('HermitCrab beta reliability demo');
   console.log('disposable offline workspace · no network');
   console.log('');
-  console.log(
-    'Summary: Piano moved from Monday to Wednesday at 4:15. Soccer and preschool stayed the same.',
-  );
-  console.log(
-    'The unsafe edit was refused without writing; recall returned the full record; the missing detail stayed absent; the reminder delivered once.',
-  );
+  const summary = bodyCorrect
+    ? 'Summary: Piano moved from Monday to Wednesday at 4:15. Soccer and preschool stayed the same.'
+    : 'Summary: correction check failed.';
+  const checks = [
+    unchanged ? 'unsafe edit refused without writing' : 'refusal check failed',
+    recallComplete ? 'recall returned the full record' : 'recall check failed',
+    !driverInBody && factsAfter === factsBefore
+      ? 'missing detail stayed absent'
+      : 'missing-detail check failed',
+    reminderVisible ? 'reminder visible in prompt' : 'reminder prompt check failed',
+    delivered ? 'reminder delivered once' : 'reminder delivery check failed',
+  ].join('; ');
+  console.log(summary);
+  console.log(checks + '.');
   console.log('');
   console.log('1  correction kept every sibling fact');
   console.log(
@@ -145,8 +159,8 @@ try {
       '"',
   );
   console.log(
-    '   kept     Sophie Tuesday soccer and June Mon/Wed/Fri preschool unchanged: ' +
-      (siblingsKept ? 'yes' : 'NO'),
+    '   kept     exact record body matches the expected edit (siblings unchanged): ' +
+      (bodyCorrect ? 'yes' : 'NO'),
   );
   console.log('   status   ' + fixed.status + ' · provenance ' + provenance.join(' -> '));
   console.log('');
@@ -178,16 +192,21 @@ try {
   console.log(
     '   receipt  ' + receipt?.status + ' · reminder now ' + settled.status,
   );
+  console.log(
+    '   visible  prompt has reminder: ' + (reminderVisible ? 'yes' : 'NO'),
+  );
   console.log('   delivered ' + receipt?.body);
   console.log('');
   const pass =
-    siblingsKept &&
+    bodyCorrect &&
     refused.length > 0 &&
     unchanged &&
     recallComplete &&
     !driverInBody &&
     factsAfter === factsBefore &&
+    reminderVisible &&
     delivered;
+  if (!pass) process.exitCode = 1;
   console.log(
     'result: ' +
       (pass

@@ -15993,6 +15993,26 @@
       "fingerprint": "cf2b0390f19833eb",
       "occurrence": 4,
       "note": "reviewed protocol evidence/body comparison in beta reliability correction contract; structural, not natural-language matching"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.receiptKey",
+      "kind": "equality",
+      "operation": "===",
+      "field": "tool",
+      "fingerprint": "c2058eeed6fffea1",
+      "occurrence": 1,
+      "note": "reviewed protocol tool comparison for correction receipt key in round 3; structural, not natural-language matching"
+    },
+    {
+      "file": "src/reminders.ts",
+      "symbol": "<module>.reminderScheduleIdentity",
+      "kind": "equality",
+      "operation": "===",
+      "field": "kind",
+      "fingerprint": "914caf9e9f5e46a4",
+      "occurrence": 1,
+      "note": "reviewed protocol schedule kind comparison for reminder retry correlation in round 3; structural, not natural-language matching"
     }
   ],
   "violations": [],

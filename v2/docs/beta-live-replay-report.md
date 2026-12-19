@@ -2,12 +2,15 @@
 
 ## Result
 
-Core beta memory and reminder acceptance passed on both owner-approved live models:
-a correction changed one saved fact without corrupting its siblings, fresh chats
-retrieved the corrected piano day, June's Wednesday pickup and the Sunday grocery
-pickup, neither model invented Trader Joe's or a wrong piano day, and each created
-the school-form reminder plus a one-time two-minute reminder that delivered and
-completed. Qwen's final run produced no `Failed.` receipt; DeepSeek produced one
+The narrow live acceptance checks passed on both owner-approved live models: each
+corrected a saved piano fact, fresh chats retrieved the corrected piano day,
+June's Wednesday pickup and the Sunday grocery pickup, neither model invented
+Trader Joe's or a wrong piano day, and each created the school-form reminder plus
+a one-time two-minute reminder that delivered and completed. Both live piano
+records were single-sentence records; sibling preservation inside one shared
+multi-fact Markdown record was exercised by the offline/store tests and mutation
+checks, not by these live turns. The shared-record live scenario remains
+unverified on hosted models. Qwen's final run produced no `Failed.` receipt; DeepSeek produced one
 `Failed.` line during a malformed attempted title rename.
 
 The replay also found remaining live-model limitations, recorded honestly below:
@@ -97,6 +100,11 @@ synthetic persona, not a failure-rate estimate.
 - Both models still make occasional model-level arithmetic, wording or
   over-explanation slips in long synthetic chats; host contracts, exact-span
   guards, receipts and reminder state stayed fail-closed.
+- Review-round fixes after the replay build (explicit routine-save guidance,
+  explicit assignment and calendar-date rules, broad-overview recall, unique
+  reminder counting, sentence-boundary safety, retry correlation and mixed
+  receipt labels) are covered by offline tests and property/mutation checks.
+  Their effect on hosted model answers was not re-measured in another live run.
 - One run per model on a disposable synthetic persona cannot establish overall
   beta readiness or measure failure rates. No live Telegram/Nostr, real profile,
   backup/restore or next-day reminder delivery was tested. Offline checks prove
