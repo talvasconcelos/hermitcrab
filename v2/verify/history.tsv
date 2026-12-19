@@ -1,0 +1,19 @@
+ts	id	event	commit	hash	note	result
+2026-12-19T15:15:33Z	hc-state	add	6a43a86	a10dad06fa16b895	A memory record exposes a stable id, Markdown body, revision and provenance; a reminder exposes status, schedule and next_due_at; coreTools keeps 9 tools for phase A and 8 for phase B/C.	unchecked
+2026-12-19T15:15:33Z	hc-transition	add	6a43a86	f30655289cdce7e8	Correcting one exact sentence replaces only that sentence and preserves sibling sentences; memory_recall returns the full saved body; a created reminder appears in the bounded prompt.	unchecked
+2026-12-19T15:15:33Z	hc-precondition	add	6a43a86	f87ab6fa94b0c0ee	A correction is allowed only with the current revision and a unique exact old paragraph or sentence; stale, inexact, repeated and collapsing targets are refused with the record unchanged.	unchecked
+2026-12-19T15:15:33Z	hc-postcondition	add	6a43a86	240b1514100d3138	A successful sentence correction writes the exact new sentence, appends provenance, advances the revision, and undo restores the exact prior record bytes.	unchecked
+2026-12-19T15:15:33Z	hc-invariant	add	6a43a86	cfa89c3a2fc9f6f0	Persistent context stays within 2,600 bytes, active reminders appear before lower-priority truncation, and another identity's memory is never recalled.	unchecked
+2026-12-19T15:15:33Z	hc-liveness	add	6a43a86	e9f20f2da86e3cf1	A corrected sentence and an active reminder survive a store reopen and appear in fresh reads; the due reminder delivers once with a delivered receipt and completes.	unchecked
+2026-12-19T15:15:36Z	hc-state	run	6a43a86	a10dad06fa16b895	exit 0, 2 s	holds
+2026-12-19T15:15:38Z	hc-transition	run	6a43a86	f30655289cdce7e8	exit 0, 1.9 s	holds
+2026-12-19T15:15:40Z	hc-precondition	run	6a43a86	f87ab6fa94b0c0ee	exit 0, 1.9 s	holds
+2026-12-19T15:15:42Z	hc-postcondition	run	6a43a86	240b1514100d3138	exit 0, 2.2 s	holds
+2026-12-19T15:15:44Z	hc-invariant	run	6a43a86	cfa89c3a2fc9f6f0	exit 0, 2.4 s	holds
+2026-12-19T15:15:46Z	hc-liveness	run	6a43a86	e9f20f2da86e3cf1	exit 0, 2.4 s	holds
+2026-12-19T15:16:04Z	hc-state	mutate	6a43a86	a10dad06fa16b895	killed 5, survived 3, invalid 0. 8 planted of 4921 possible, seed 1. Report in verify/mutation/hc-state.txt	killed 5 of 8
+2026-12-19T15:16:19Z	hc-transition	mutate	6a43a86	f30655289cdce7e8	killed 4, survived 4, invalid 0. 8 planted of 11139 possible, seed 1. Report in verify/mutation/hc-transition.txt	killed 4 of 8
+2026-12-19T15:16:35Z	hc-precondition	mutate	6a43a86	f87ab6fa94b0c0ee	killed 2, survived 6, invalid 0. 8 planted of 10458 possible, seed 1. Report in verify/mutation/hc-precondition.txt	killed 2 of 8
+2026-12-19T15:16:48Z	hc-postcondition	mutate	6a43a86	240b1514100d3138	killed 3, survived 5, invalid 0. 8 planted of 4240 possible, seed 1. Report in verify/mutation/hc-postcondition.txt	killed 3 of 8
+2026-12-19T15:17:01Z	hc-invariant	mutate	6a43a86	cfa89c3a2fc9f6f0	killed 5, survived 3, invalid 0. 8 planted of 7148 possible, seed 1. Report in verify/mutation/hc-invariant.txt	killed 5 of 8
+2026-12-19T15:17:20Z	hc-liveness	mutate	6a43a86	e9f20f2da86e3cf1	killed 1, survived 7, invalid 0. 8 planted of 5246 possible, seed 1. Report in verify/mutation/hc-liveness.txt	killed 1 of 8

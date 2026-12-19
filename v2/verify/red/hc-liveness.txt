@@ -1,0 +1,7 @@
+# made by 100x verify mutate
+# command: npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
+# defect: src/memory/store.ts:581 word: 'merge' becomes 'und'
+# exit: 2
+# digest: 346495bc4f4d4823
+FAIL  hc-liveness. a planted defect made the check fail at src/memory/store.ts:581: word: 'merge' becomes 'und' (exit 2)
+src/memory/store.ts(581,9): error TS2367: This comparison appears to be unintentional because the types '"merge" | "unmerge"' and '"und"' have no overlap.

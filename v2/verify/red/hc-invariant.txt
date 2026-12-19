@@ -1,0 +1,9 @@
+# made by 100x verify mutate
+# command: npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
+# defect: src/pi/guidance.ts:47 word: '2-digit' becomes 'longOffset'
+# exit: 2
+# digest: 259adacc22f6c15e
+FAIL  hc-invariant. a planted defect made the check fail at src/pi/guidance.ts:47: word: '2-digit' becomes 'longOffset' (exit 2)
+src/pi/guidance.ts(47,5): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type '"longOffset"' is not assignable to type '"2-digit" | "numeric" | undefined'.
