@@ -5,10 +5,10 @@ From the weakest check to the strongest.
 score  killed  survived  planted  properties
   25%       2         6        8  hc-postcondition
 37.5%       3         5        8  hc-state
-  50%       4         4        8  hc-invariant
+  50%       4         4        8  hc-precondition
 62.5%       5         3        8  hc-transition
-62.5%       5         3        8  hc-precondition
-  75%       6         2        8  hc-liveness
+62.5%       5         3        8  hc-invariant
+ 100%       8         0        8  hc-liveness
 
 run 1 of 6. 1 property: hc-state
 $ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
@@ -21,41 +21,42 @@ invalid   0. The edit left code that does not parse, so it was not run.
 score     3 of 8 caught of the defects that ran, 37.5%.
 
 survivors. Each is a defect the check did not notice.
-  src/memory/store.ts:726  operand: delete && !this.archiveInvalid.length
-  src/memory/store.ts:1040  word: 'active' becomes 'only'
-  src/memory/store.ts:1964  logic: || becomes &&
-  src/memory/store.ts:3286  compare: !== becomes ===
-  src/memory/store.ts:3337  compare: === becomes !==
+  src/memory/store.ts:727  operand: delete && !this.archiveInvalid.length
+  src/memory/store.ts:1041  word: 'active' becomes 'only'
+  src/memory/store.ts:1965  logic: || becomes &&
+  src/memory/store.ts:3290  compare: !== becomes ===
+  src/memory/store.ts:3341  compare: === becomes !==
 
 run 2 of 6. 1 property: hc-transition
 $ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
 mutate hc-transition
 files src/memory/store.ts, src/overview.ts, src/pi/runtime.ts
-planted 8 of 11388 possible edits (sampled, seed 1, at most 8).
+planted 8 of 11431 possible edits (sampled, seed 1, at most 8).
 killed    5. The check failed on a planted defect.
 survived  3. The check passed with the defect in place.
 invalid   0. The edit left code that does not parse, so it was not run.
 score     5 of 8 caught of the defects that ran, 62.5%.
 
 survivors. Each is a defect the check did not notice.
-  src/pi/runtime.ts:1409  operand: delete at >= 0 &&
-  src/pi/runtime.ts:2125  word: 'memory_save' becomes 'C'
-  src/pi/runtime.ts:4291  compare: === becomes !==
+  src/memory/store.ts:463  word: 'memory' becomes 'binding'
+  src/memory/store.ts:1262  number: 0.75 becomes 1.75
+  src/pi/runtime.ts:3575  word: 'edit' becomes 'B'
 
 run 3 of 6. 1 property: hc-precondition
 $ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
 mutate hc-precondition
 files src/memory/store.ts, src/pi/runtime.ts
-planted 8 of 10611 possible edits (sampled, seed 1, at most 8).
-killed    5. The check failed on a planted defect.
-survived  3. The check passed with the defect in place.
+planted 8 of 10654 possible edits (sampled, seed 1, at most 8).
+killed    4. The check failed on a planted defect.
+survived  4. The check passed with the defect in place.
 invalid   0. The edit left code that does not parse, so it was not run.
-score     5 of 8 caught of the defects that ran, 62.5%.
+score     4 of 8 caught of the defects that ran, 50%.
 
 survivors. Each is a defect the check did not notice.
-  src/memory/store.ts:388  compare: !== becomes ===
-  src/memory/store.ts:716  word: 'memory' becomes 'only'
-  src/pi/runtime.ts:4136  compare: === becomes !==
+  src/pi/runtime.ts:1118  word: 'web_search' becomes 'A'
+  src/pi/runtime.ts:2804  number: 1 becomes 0
+  src/pi/runtime.ts:3642  word: 'memory_recall' becomes 'remember'
+  src/pi/runtime.ts:3788  boolean: true becomes false
 
 run 4 of 6. 1 property: hc-postcondition
 $ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
@@ -68,42 +69,37 @@ invalid   0. The edit left code that does not parse, so it was not run.
 score     2 of 8 caught of the defects that ran, 25%.
 
 survivors. Each is a defect the check did not notice.
-  src/memory/store.ts:706  compare: === becomes !==
-  src/memory/store.ts:911  word: 'fact_not_found' becomes 'und'
-  src/memory/store.ts:965  word: 'saved' becomes 'word'
-  src/memory/store.ts:1395  condition: !title || title.length > 200 || /[\u0000\r\n]/u.test(title) becomes false
-  src/memory/store.ts:2228  number: 1 becomes 0
-  src/memory/store.ts:2940  condition: saved && sha(saved) !== row.revision becomes false
+  src/memory/store.ts:707  compare: === becomes !==
+  src/memory/store.ts:912  word: 'fact_not_found' becomes 'und'
+  src/memory/store.ts:966  word: 'saved' becomes 'word'
+  src/memory/store.ts:1396  condition: !title || title.length > 200 || /[\u0000\r\n]/u.test(title) becomes false
+  src/memory/store.ts:2229  number: 1 becomes 0
+  src/memory/store.ts:2944  condition: saved && sha(saved) !== row.revision becomes false
 
 run 5 of 6. 1 property: hc-invariant
 $ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
 mutate hc-invariant
 files src/overview.ts, src/pi/guidance.ts, src/pi/runtime.ts
-planted 8 of 7365 possible edits (sampled, seed 1, at most 8).
-killed    4. The check failed on a planted defect.
-survived  4. The check passed with the defect in place.
+planted 8 of 7408 possible edits (sampled, seed 1, at most 8).
+killed    5. The check failed on a planted defect.
+survived  3. The check passed with the defect in place.
 invalid   0. The edit left code that does not parse, so it was not run.
-score     4 of 8 caught of the defects that ran, 50%.
+score     5 of 8 caught of the defects that ran, 62.5%.
 
 survivors. Each is a defect the check did not notice.
-  src/overview.ts:135  word: 'goal' becomes 'open'
-  src/pi/runtime.ts:1412  word: 'bad_argument' becomes 'memory_save'
-  src/pi/runtime.ts:2573  word: 'web_search' becomes 'A'
-  src/pi/runtime.ts:3294  compare: !== becomes ===
+  src/pi/runtime.ts:206  word: 'appended' becomes 'memory_recall'
+  src/pi/runtime.ts:672  word: 'workspace-guidance' becomes 'memory_save'
+  src/pi/runtime.ts:914  word: 'memory_save' becomes 'memory_recall'
 
 run 6 of 6. 1 property: hc-liveness
 $ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
 mutate hc-liveness
 files src/memory/notes.ts, src/memory/store.ts, src/overview.ts
-planted 8 of 5392 possible edits (sampled, seed 1, at most 8).
-killed    6. The check failed on a planted defect.
-survived  2. The check passed with the defect in place.
+planted 8 of 5432 possible edits (sampled, seed 1, at most 8).
+killed    8. The check failed on a planted defect.
+survived  0. The check passed with the defect in place.
 invalid   0. The edit left code that does not parse, so it was not run.
-score     6 of 8 caught of the defects that ran, 75%.
-
-survivors. Each is a defect the check did not notice.
-  src/memory/store.ts:462  word: 'memory' becomes 'word'
-  src/memory/store.ts:2936  word: 'memory' becomes 'word'
+score     8 of 8 caught of the defects that ran, 100%.
 
 next. Read the survivors, the weakest check first. For each one that is a gap in the check, add a case that fails with that defect in, then run this again. --min <percent> makes a score under it exit 1.
 

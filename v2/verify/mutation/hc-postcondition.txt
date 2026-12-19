@@ -8,12 +8,12 @@ invalid   0. The edit left code that does not parse, so it was not run.
 score     2 of 8 caught of the defects that ran, 25%.
 
 survivors. Each is a defect the check did not notice.
-  src/memory/store.ts:706  compare: === becomes !==
-  src/memory/store.ts:911  word: 'fact_not_found' becomes 'und'
-  src/memory/store.ts:965  word: 'saved' becomes 'word'
-  src/memory/store.ts:1395  condition: !title || title.length > 200 || /[\u0000\r\n]/u.test(title) becomes false
-  src/memory/store.ts:2228  number: 1 becomes 0
-  src/memory/store.ts:2940  condition: saved && sha(saved) !== row.revision becomes false
+  src/memory/store.ts:707  compare: === becomes !==
+  src/memory/store.ts:912  word: 'fact_not_found' becomes 'und'
+  src/memory/store.ts:966  word: 'saved' becomes 'word'
+  src/memory/store.ts:1396  condition: !title || title.length > 200 || /[\u0000\r\n]/u.test(title) becomes false
+  src/memory/store.ts:2229  number: 1 becomes 0
+  src/memory/store.ts:2944  condition: saved && sha(saved) !== row.revision becomes false
 
 next. Read each survivor: is it a gap in the check, or an edit that changes nothing? For a gap, add a case that fails with that defect in, then run this again. --min <percent> makes a lower score exit 1.
 
@@ -23,11 +23,11 @@ Edits are single and come from a fixed list, so a defect that needs two is not m
 The automatic edits read JavaScript and TypeScript. --edits takes a list of edits for any other language.
 
 every defect
-  killed    src/memory/store.ts:316  condition: !pending becomes false. exit 2
-  survived  src/memory/store.ts:706  compare: === becomes !==
-  survived  src/memory/store.ts:911  word: 'fact_not_found' becomes 'und'
-  survived  src/memory/store.ts:965  word: 'saved' becomes 'word'
-  killed    src/memory/store.ts:1202  word: 'omit' becomes 'und'. exit 2
-  survived  src/memory/store.ts:1395  condition: !title || title.length > 200 || /[\u0000\r\n]/u.test(title) becomes false
-  survived  src/memory/store.ts:2228  number: 1 becomes 0
-  survived  src/memory/store.ts:2940  condition: saved && sha(saved) !== row.revision becomes false
+  killed    src/memory/store.ts:317  condition: !pending becomes false. exit 2
+  survived  src/memory/store.ts:707  compare: === becomes !==
+  survived  src/memory/store.ts:912  word: 'fact_not_found' becomes 'und'
+  survived  src/memory/store.ts:966  word: 'saved' becomes 'word'
+  killed    src/memory/store.ts:1203  word: 'omit' becomes 'und'. exit 2
+  survived  src/memory/store.ts:1396  condition: !title || title.length > 200 || /[\u0000\r\n]/u.test(title) becomes false
+  survived  src/memory/store.ts:2229  number: 1 becomes 0
+  survived  src/memory/store.ts:2944  condition: saved && sha(saved) !== row.revision becomes false

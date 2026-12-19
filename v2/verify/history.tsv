@@ -53,3 +53,21 @@ ts	id	event	commit	hash	note	result
 2026-12-19T20:45:18Z	hc-postcondition	mutate	411d7a2	97d29b56dcea17d2	killed 2, survived 6, invalid 0. 8 planted of 4284 possible, seed 1. Report in verify/mutation/hc-postcondition.txt	killed 2 of 8
 2026-12-19T20:45:41Z	hc-invariant	mutate	411d7a2	ee10f67d64f38689	killed 4, survived 4, invalid 0. 8 planted of 7365 possible, seed 1. Report in verify/mutation/hc-invariant.txt	killed 4 of 8
 2026-12-19T20:45:57Z	hc-liveness	mutate	411d7a2	32008d8b64a672f3	killed 6, survived 2, invalid 0. 8 planted of 5392 possible, seed 1. Report in verify/mutation/hc-liveness.txt	killed 6 of 8
+2026-12-19T21:06:53Z	hc-state	run	5ea0019	f7bb035ceee8325c	exit 0, 3.9 s	holds
+2026-12-19T21:06:57Z	hc-state	sync	5ea0019	f7bb035ceee8325c	re-ran after round 3 fixes through 5ea0019; full checks 618 pass	holds
+2026-12-19T21:06:57Z	hc-transition	run	5ea0019	9a96b4956a1ee22c	exit 0, 3.9 s	holds
+2026-12-19T21:07:01Z	hc-transition	sync	5ea0019	9a96b4956a1ee22c	re-ran after round 3 fixes through 5ea0019; full checks 618 pass	holds
+2026-12-19T21:07:01Z	hc-precondition	run	5ea0019	cf5db8e23558f4a4	exit 0, 3.8 s	holds
+2026-12-19T21:07:05Z	hc-precondition	sync	5ea0019	cf5db8e23558f4a4	re-ran after round 3 fixes through 5ea0019; full checks 618 pass	holds
+2026-12-19T21:07:05Z	hc-postcondition	run	5ea0019	b362c1a54f9904ae	exit 0, 4.7 s	holds
+2026-12-19T21:07:10Z	hc-postcondition	sync	5ea0019	b362c1a54f9904ae	re-ran after round 3 fixes through 5ea0019; full checks 618 pass	holds
+2026-12-19T21:07:10Z	hc-invariant	run	5ea0019	8da8eaf69789569c	exit 0, 4.5 s	holds
+2026-12-19T21:07:15Z	hc-invariant	sync	5ea0019	8da8eaf69789569c	re-ran after round 3 fixes through 5ea0019; full checks 618 pass	holds
+2026-12-19T21:07:15Z	hc-liveness	run	5ea0019	faa850707ebeaed7	exit 0, 5.1 s	holds
+2026-12-19T21:07:20Z	hc-liveness	sync	5ea0019	faa850707ebeaed7	re-ran after round 3 fixes through 5ea0019; full checks 618 pass	holds
+2026-12-19T21:07:49Z	hc-state	mutate	5ea0019	f7bb035ceee8325c	killed 3, survived 5, invalid 0. 8 planted of 5061 possible, seed 1. Report in verify/mutation/hc-state.txt	killed 3 of 8
+2026-12-19T21:08:09Z	hc-transition	mutate	5ea0019	9a96b4956a1ee22c	killed 5, survived 3, invalid 0. 8 planted of 11431 possible, seed 1. Report in verify/mutation/hc-transition.txt	killed 5 of 8
+2026-12-19T21:08:34Z	hc-precondition	mutate	5ea0019	cf5db8e23558f4a4	killed 4, survived 4, invalid 0. 8 planted of 10654 possible, seed 1. Report in verify/mutation/hc-precondition.txt	killed 4 of 8
+2026-12-19T21:09:07Z	hc-postcondition	mutate	5ea0019	b362c1a54f9904ae	killed 2, survived 6, invalid 0. 8 planted of 4284 possible, seed 1. Report in verify/mutation/hc-postcondition.txt	killed 2 of 8
+2026-12-19T21:09:32Z	hc-invariant	mutate	5ea0019	8da8eaf69789569c	killed 5, survived 3, invalid 0. 8 planted of 7408 possible, seed 1. Report in verify/mutation/hc-invariant.txt	killed 5 of 8
+2026-12-19T21:09:47Z	hc-liveness	mutate	5ea0019	faa850707ebeaed7	killed 8, survived 0, invalid 0. 8 planted of 5432 possible, seed 1. Report in verify/mutation/hc-liveness.txt	killed 8 of 8

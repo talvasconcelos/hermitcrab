@@ -1,16 +1,16 @@
 $ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
 mutate hc-transition
 files src/memory/store.ts, src/overview.ts, src/pi/runtime.ts
-planted 8 of 11388 possible edits (sampled, seed 1, at most 8).
+planted 8 of 11431 possible edits (sampled, seed 1, at most 8).
 killed    5. The check failed on a planted defect.
 survived  3. The check passed with the defect in place.
 invalid   0. The edit left code that does not parse, so it was not run.
 score     5 of 8 caught of the defects that ran, 62.5%.
 
 survivors. Each is a defect the check did not notice.
-  src/pi/runtime.ts:1409  operand: delete at >= 0 &&
-  src/pi/runtime.ts:2125  word: 'memory_save' becomes 'C'
-  src/pi/runtime.ts:4291  compare: === becomes !==
+  src/memory/store.ts:463  word: 'memory' becomes 'binding'
+  src/memory/store.ts:1262  number: 0.75 becomes 1.75
+  src/pi/runtime.ts:3575  word: 'edit' becomes 'B'
 
 next. Read each survivor: is it a gap in the check, or an edit that changes nothing? For a gap, add a case that fails with that defect in, then run this again. --min <percent> makes a lower score exit 1.
 
@@ -20,11 +20,11 @@ Edits are single and come from a fixed list, so a defect that needs two is not m
 The automatic edits read JavaScript and TypeScript. --edits takes a list of edits for any other language.
 
 every defect
-  killed    src/memory/store.ts:573  operand: delete record(original).id !== row.id ||. exit 2
-  killed    src/memory/store.ts:1453  word: 'tasks' becomes 'omit'. exit 2
-  killed    src/pi/runtime.ts:339  word: 'scheduled' becomes 'memory_save'. exit 2
-  killed    src/pi/runtime.ts:757  condition: tuning?.reasoningEffort !== undefined && !getSupportedThinkingLevels(model).includes(tuning.reaso... becomes true. exit 2
-  survived  src/pi/runtime.ts:1409  operand: delete at >= 0 &&
-  survived  src/pi/runtime.ts:2125  word: 'memory_save' becomes 'C'
-  killed    src/pi/runtime.ts:2444  word: 'remove' becomes 'B'. exit 2
-  survived  src/pi/runtime.ts:4291  compare: === becomes !==
+  survived  src/memory/store.ts:463  word: 'memory' becomes 'binding'
+  killed    src/memory/store.ts:532  operand: delete || typeof value.survivor.afterRevision !== 'string'. exit 2
+  survived  src/memory/store.ts:1262  number: 0.75 becomes 1.75
+  killed    src/memory/store.ts:1605  word: 'base64' becomes 'binding'. exit 2
+  killed    src/memory/store.ts:2959  condition: note.id === sourceId becomes true. exit 2
+  killed    src/pi/runtime.ts:316  word: 'saved' becomes 'A'. exit 2
+  killed    src/pi/runtime.ts:382  number: 1 becomes 0. exit 1
+  survived  src/pi/runtime.ts:3575  word: 'edit' becomes 'B'

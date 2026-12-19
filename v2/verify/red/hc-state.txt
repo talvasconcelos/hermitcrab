@@ -1,7 +1,7 @@
 # made by 100x verify mutate
 # command: npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
-# defect: src/memory/store.ts:807 condition: current !== undefined && !generated becomes true
+# defect: src/memory/store.ts:808 condition: current !== undefined && !generated becomes true
 # exit: 2
-# digest: 977508d7ff457aee
-FAIL  hc-state. a planted defect made the check fail at src/memory/store.ts:807: condition: current !== undefined && !generated becomes true (exit 2)
-src/memory/store.ts(806,28): error TS6133: 'generated' is declared but its value is never read.
+# digest: 1a518251fafc38e8
+FAIL  hc-state. a planted defect made the check fail at src/memory/store.ts:808: condition: current !== undefined && !generated becomes true (exit 2)
+src/memory/store.ts(807,28): error TS6133: 'generated' is declared but its value is never read.

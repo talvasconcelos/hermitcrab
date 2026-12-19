@@ -1,8 +1,131 @@
 # made by 100x verify mutate
 # command: npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
-# defect: src/overview.ts:49 word: 'remaining' becomes 'tasks'
-# exit: 2
-# digest: 1cf64a6a298f0e74
-FAIL  hc-invariant. a planted defect made the check fail at src/overview.ts:49: word: 'remaining' becomes 'tasks' (exit 2)
-src/overview.ts(502,89): error TS2339: Property 'remaining' does not exist on type '({ id: string; title: string; invalidChecklist: true; } | { invalidChecklist?: undefined; id: string; title: string; remaining: number; completed: number; items: { text: string; done: boolean; }[]; itemsTruncated?: true | undefined; }) & Record<...>'.
-  Property 'remaining' does not exist on type '{ id: string; title: string; invalidChecklist: true; } & Record<"tasks", unknown>'.
+# defect: src/pi/runtime.ts:313 word: 'reminder_create' becomes 'memory_recall'
+# exit: 1
+# digest: 65bc838dacdc473b
+FAIL  hc-invariant. a planted defect made the check fail at src/pi/runtime.ts:313: word: 'reminder_create' becomes 'memory_recall' (exit 1)
+✔ beta correction: one exact sentence inside a multi-fact record keeps its neighbours (270.258294ms)
+✔ beta correction: a multi-sentence paragraph refuses to collapse to one sentence (104.038998ms)
+✔ beta recall: memory_recall returns the full body and revision of a long record (85.120824ms)
+✖ beta reminder: a refused first attempt that succeeds on retry shows only Saved. (107.751626ms)
+✔ beta prompt: a busy 2,600-byte context keeps active reminders visible (24.531232ms)
+✔ beta save: a fact wrapped in a save request saves without a second turn (83.441044ms)
+✔ beta context: reminder due times carry local stamps and completed status (94.128151ms)
+✔ beta guidance: document-truth, availability and timing rules stay in the prompt (3.918933ms)
+✔ beta context: Host context includes the local weekday for date plans (0.404538ms)
+✔ beta CLI: a missing workspace path suggests the setup recovery step (231.144831ms)
+✔ beta correction: an ambiguous repeated old sentence refuses without writing (78.871237ms)
+✔ beta correction: a non-Latin multi-sentence record keeps its other sentence (91.823965ms)
+✔ beta reminder: separate failed and successful operations both stay visible (129.295009ms)
+✔ beta reminder: a fresh chat discovers reminder_list and reads the active schedule (99.412559ms)
+✔ beta fresh chat: long saved records answer pickup and grocery, and an unstated driver stays unsaved (133.877972ms)
+✔ beta correction: a multi-sentence record refuses a replacement with no target (88.142136ms)
+✔ beta correction: a two-sentence target cannot delete either neighbour (156.077679ms)
+✔ beta correction: a blank replace is refused without blocking (85.183097ms)
+✖ beta reminder: a different pickup body under one title keeps its failure visible (117.045812ms)
+✖ beta reminder: the same text on a different date keeps its failure visible (119.931695ms)
+✔ beta correction: a whitespace-normalized span is refused after a knowledge read (142.313151ms)
+✔ beta demo: the shipped offline demo prints PASS (580.552738ms)
+✔ beta correction: evidence backs a reworded body on a clean turn (95.625111ms)
+✔ beta correction: a reworded body without evidence is still refused (82.885137ms)
+✔ beta correction: a whole-record body keeps every sibling sentence once (95.222578ms)
+✔ beta correction: a whole-record body without replace gets an append retry hint (124.496596ms)
+✔ beta correction: a body that repeats an unchanged sentence is refused (9.758945ms)
+✔ beta correction: ambiguous initials and lowercase boundaries never lose siblings (33.738461ms)
+✔ beta receipt: different correction targets in one record stay separate (120.958449ms)
+✖ beta receipt: event_at retry matching the at instant prints only Saved (108.837492ms)
+✔ beta provenance: a sentence with a title abbreviation stays one unit (1.395945ms)
+✔ P1 state: record and reminder shapes carry the fields the properties name (23.873496ms)
+✔ P2 transitions: sentence correction, full recall and reminder visibility reach their new state (30.043013ms)
+✔ P3 preconditions: stale, ambiguous and collapsing corrections are refused unchanged (13.157832ms)
+✔ P4 postconditions: correction keeps siblings, adds provenance and undo restores exact bytes (33.500919ms)
+✔ P5 invariants: context stays within 2600 bytes and another identity sees nothing (23.655196ms)
+✔ P6 liveness: a correction and a reminder survive a reopen and the due reminder delivers once (117.159631ms)
+ℹ tests 37
+ℹ suites 0
+ℹ pass 33
+ℹ fail 4
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3748.395735
+
+✖ failing tests:
+
+test at test/beta-reliability.test.mjs:211:1
+✖ beta reminder: a refused first attempt that succeeds on retry shows only Saved. (107.751626ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + 'Updated.'
+  - 'Saved.'
+  
+      at TestContext.<anonymous> (file://<project>/test/beta-reliability.test.mjs:261:12)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'Updated.',
+    expected: 'Saved.',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test/beta-reliability.test.mjs:864:1
+✖ beta reminder: a different pickup body under one title keeps its failure visible (117.045812ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + 'Failed (operation 1: reminder_create).\n' +
+  +   'Updated (operation 2: reminder_create).'
+  - 'Failed (operation 1: reminder_create).\nSaved (operation 2: reminder_create).'
+  
+      at TestContext.<anonymous> (file://<project>/test/beta-reliability.test.mjs:911:12)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'Failed (operation 1: reminder_create).\nUpdated (operation 2: reminder_create).',
+    expected: 'Failed (operation 1: reminder_create).\nSaved (operation 2: reminder_create).',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test/beta-reliability.test.mjs:923:1
+✖ beta reminder: the same text on a different date keeps its failure visible (119.931695ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + 'Failed (operation 1: reminder_create).\n' +
+  +   'Updated (operation 2: reminder_create).'
+  - 'Failed (operation 1: reminder_create).\nSaved (operation 2: reminder_create).'
+  
+      at TestContext.<anonymous> (file://<project>/test/beta-reliability.test.mjs:970:12)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'Failed (operation 1: reminder_create).\nUpdated (operation 2: reminder_create).',
+    expected: 'Failed (operation 1: reminder_create).\nSaved (operation 2: reminder_create).',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test/beta-reliability.test.mjs:1476:1
+✖ beta receipt: event_at retry matching the at instant prints only Saved (108.837492ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + 'Updated.'
+  - 'Saved.'
+  
+      at TestContext.<anonymous> (file://<project>/test/beta-reliability.test.mjs:1520:12)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'Updated.',
+    expected: 'Saved.',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
