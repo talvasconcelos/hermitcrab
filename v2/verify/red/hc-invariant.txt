@@ -1,7 +1,8 @@
 # made by 100x verify mutate
 # command: npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
-# defect: src/pi/runtime.ts:3017 word: 'reminder_create' becomes 'remember'
+# defect: src/overview.ts:49 word: 'remaining' becomes 'tasks'
 # exit: 2
-# digest: 5ea71fd6b6bcd776
-FAIL  hc-invariant. a planted defect made the check fail at src/pi/runtime.ts:3017: word: 'reminder_create' becomes 'remember' (exit 2)
-src/pi/runtime.ts(3017,23): error TS2367: This comparison appears to be unintentional because the types '"reminder_create" | "schedule_action"' and '"remember"' have no overlap.
+# digest: 1cf64a6a298f0e74
+FAIL  hc-invariant. a planted defect made the check fail at src/overview.ts:49: word: 'remaining' becomes 'tasks' (exit 2)
+src/overview.ts(502,89): error TS2339: Property 'remaining' does not exist on type '({ id: string; title: string; invalidChecklist: true; } | { invalidChecklist?: undefined; id: string; title: string; remaining: number; completed: number; items: { text: string; done: boolean; }[]; itemsTruncated?: true | undefined; }) & Record<...>'.
+  Property 'remaining' does not exist on type '{ id: string; title: string; invalidChecklist: true; } & Record<"tasks", unknown>'.

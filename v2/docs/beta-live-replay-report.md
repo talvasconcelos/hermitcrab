@@ -124,13 +124,14 @@ synthetic persona, not a failure-rate estimate.
 
 ## Verification
 
-- Full v2 checks on build `64b8882` from `v2/`:
-  `npm run typecheck && npm run build && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/*.test.mjs && npm run format:check && git diff --check`.
-  Actual result: `ℹ tests 612`, `ℹ pass 612`, `ℹ fail 0`, `ℹ skipped 0`; format
-  check passed; `git diff --check` exited 0 (`full-checks.log`).
+- Full v2 checks on replay build `64b8882`: `ℹ tests 612`, `ℹ pass 612`,
+  `ℹ fail 0`, `ℹ skipped 0`; format and diff clean (`full-checks.log`).
+- Final tree after round-2 fixes (`411d7a2`): the same full v2 check command
+  passed `ℹ tests 615`, `ℹ pass 615`, `ℹ fail 0`, `ℹ skipped 0`, format check
+  and `git diff --check` clean (`.100x/logs/full-7.log`).
 - Natural-language marker guard stayed green inside the full suite.
 - Verify ledger: 6 of 6 properties hold at sampled level; final sampled mutation
-  pass caught 26 of 48 planted defects (6 rows × 8); reports under
+  pass caught 25 of 48 planted defects (6 rows × 8); reports under
   `v2/verify/mutation/` and `verify-mutate.log`.
 - The replay test credential was used only inside disposable containers and
   removed before chat traffic. An exact-byte scan of the evidence folder found no

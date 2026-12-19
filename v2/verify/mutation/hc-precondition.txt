@@ -1,15 +1,16 @@
 $ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
 mutate hc-precondition
 files src/memory/store.ts, src/pi/runtime.ts
-planted 8 of 10605 possible edits (sampled, seed 1, at most 8).
-killed    6. The check failed on a planted defect.
-survived  2. The check passed with the defect in place.
+planted 8 of 10611 possible edits (sampled, seed 1, at most 8).
+killed    5. The check failed on a planted defect.
+survived  3. The check passed with the defect in place.
 invalid   0. The edit left code that does not parse, so it was not run.
-score     6 of 8 caught of the defects that ran, 75%.
+score     5 of 8 caught of the defects that ran, 62.5%.
 
 survivors. Each is a defect the check did not notice.
-  src/pi/runtime.ts:745  condition: tuning?.reasoningEffort !== undefined && !getSupportedThinkingLevels(model).includes(tuning.reaso... becomes false
-  src/pi/runtime.ts:3104  logic: && becomes ||
+  src/memory/store.ts:388  compare: !== becomes ===
+  src/memory/store.ts:716  word: 'memory' becomes 'only'
+  src/pi/runtime.ts:4136  compare: === becomes !==
 
 next. Read each survivor: is it a gap in the check, or an edit that changes nothing? For a gap, add a case that fails with that defect in, then run this again. --min <percent> makes a lower score exit 1.
 
@@ -19,11 +20,11 @@ Edits are single and come from a fixed list, so a defect that needs two is not m
 The automatic edits read JavaScript and TypeScript. --edits takes a list of edits for any other language.
 
 every defect
-  killed    src/memory/store.ts:131  condition: rank >= 0 && rank < best becomes false. exit 2
-  survived  src/pi/runtime.ts:745  condition: tuning?.reasoningEffort !== undefined && !getSupportedThinkingLevels(model).includes(tuning.reaso... becomes false
-  killed    src/pi/runtime.ts:1232  word: 'string' becomes 'B'. exit 2
-  killed    src/pi/runtime.ts:1341  logic: && becomes ||. exit 2
-  survived  src/pi/runtime.ts:3104  logic: && becomes ||
-  killed    src/pi/runtime.ts:3210  word: 'show' becomes 'C'. exit 2
-  killed    src/pi/runtime.ts:3288  logic: || becomes &&. exit 2
-  killed    src/pi/runtime.ts:3860  word: 'id' becomes 'memory_save'. exit 2
+  killed    src/memory/store.ts:254  word: 'binding' becomes 'word'. exit 2
+  survived  src/memory/store.ts:388  compare: !== becomes ===
+  survived  src/memory/store.ts:716  word: 'memory' becomes 'only'
+  killed    src/memory/store.ts:1779  word: 'base64' becomes 'und'. exit 2
+  killed    src/pi/runtime.ts:1090  operand: delete || submission?.type !== 'input'. exit 2
+  killed    src/pi/runtime.ts:3791  condition: key becomes true. exit 2
+  killed    src/pi/runtime.ts:3950  word: 'request' becomes 'C'. exit 2
+  survived  src/pi/runtime.ts:4136  compare: === becomes !==

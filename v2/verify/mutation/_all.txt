@@ -7,7 +7,7 @@ score  killed  survived  planted  properties
 37.5%       3         5        8  hc-state
   50%       4         4        8  hc-invariant
 62.5%       5         3        8  hc-transition
-  75%       6         2        8  hc-precondition
+62.5%       5         3        8  hc-precondition
   75%       6         2        8  hc-liveness
 
 run 1 of 6. 1 property: hc-state
@@ -31,30 +31,31 @@ run 2 of 6. 1 property: hc-transition
 $ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
 mutate hc-transition
 files src/memory/store.ts, src/overview.ts, src/pi/runtime.ts
-planted 8 of 11382 possible edits (sampled, seed 1, at most 8).
+planted 8 of 11388 possible edits (sampled, seed 1, at most 8).
 killed    5. The check failed on a planted defect.
 survived  3. The check passed with the defect in place.
 invalid   0. The edit left code that does not parse, so it was not run.
 score     5 of 8 caught of the defects that ran, 62.5%.
 
 survivors. Each is a defect the check did not notice.
-  src/memory/store.ts:3288  word: 'suppressed' becomes 'omit'
-  src/pi/runtime.ts:221  word: 'cancelled' becomes 'memory_recall'
-  src/pi/runtime.ts:3616  word: 'memory_inspect' becomes 'B'
+  src/pi/runtime.ts:1409  operand: delete at >= 0 &&
+  src/pi/runtime.ts:2125  word: 'memory_save' becomes 'C'
+  src/pi/runtime.ts:4291  compare: === becomes !==
 
 run 3 of 6. 1 property: hc-precondition
 $ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
 mutate hc-precondition
 files src/memory/store.ts, src/pi/runtime.ts
-planted 8 of 10605 possible edits (sampled, seed 1, at most 8).
-killed    6. The check failed on a planted defect.
-survived  2. The check passed with the defect in place.
+planted 8 of 10611 possible edits (sampled, seed 1, at most 8).
+killed    5. The check failed on a planted defect.
+survived  3. The check passed with the defect in place.
 invalid   0. The edit left code that does not parse, so it was not run.
-score     6 of 8 caught of the defects that ran, 75%.
+score     5 of 8 caught of the defects that ran, 62.5%.
 
 survivors. Each is a defect the check did not notice.
-  src/pi/runtime.ts:745  condition: tuning?.reasoningEffort !== undefined && !getSupportedThinkingLevels(model).includes(tuning.reaso... becomes false
-  src/pi/runtime.ts:3104  logic: && becomes ||
+  src/memory/store.ts:388  compare: !== becomes ===
+  src/memory/store.ts:716  word: 'memory' becomes 'only'
+  src/pi/runtime.ts:4136  compare: === becomes !==
 
 run 4 of 6. 1 property: hc-postcondition
 $ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
@@ -78,17 +79,17 @@ run 5 of 6. 1 property: hc-invariant
 $ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
 mutate hc-invariant
 files src/overview.ts, src/pi/guidance.ts, src/pi/runtime.ts
-planted 8 of 7347 possible edits (sampled, seed 1, at most 8).
+planted 8 of 7365 possible edits (sampled, seed 1, at most 8).
 killed    4. The check failed on a planted defect.
 survived  4. The check passed with the defect in place.
 invalid   0. The edit left code that does not parse, so it was not run.
 score     4 of 8 caught of the defects that ran, 50%.
 
 survivors. Each is a defect the check did not notice.
-  src/overview.ts:110  word: 'cancelled' becomes 'open'
-  src/overview.ts:299  word: 'UTC' becomes 'in_progress'
-  src/pi/runtime.ts:1146  word: 'list_remove' becomes 'C'
-  src/pi/runtime.ts:1314  word: 'update' becomes 'C'
+  src/overview.ts:135  word: 'goal' becomes 'open'
+  src/pi/runtime.ts:1412  word: 'bad_argument' becomes 'memory_save'
+  src/pi/runtime.ts:2573  word: 'web_search' becomes 'A'
+  src/pi/runtime.ts:3294  compare: !== becomes ===
 
 run 6 of 6. 1 property: hc-liveness
 $ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs

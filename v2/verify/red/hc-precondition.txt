@@ -1,7 +1,7 @@
 # made by 100x verify mutate
 # command: npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
-# defect: src/memory/store.ts:131 condition: rank >= 0 && rank < best becomes false
+# defect: src/memory/store.ts:254 word: 'binding' becomes 'word'
 # exit: 2
-# digest: 9bf3c68e64892e56
-FAIL  hc-precondition. a planted defect made the check fail at src/memory/store.ts:131: condition: rank >= 0 && rank < best becomes false (exit 2)
-src/memory/store.ts(122,7): error TS6133: 'best' is declared but its value is never read.
+# digest: 373132a2a7058bff
+FAIL  hc-precondition. a planted defect made the check fail at src/memory/store.ts:254: word: 'binding' becomes 'word' (exit 2)
+src/memory/store.ts(254,22): error TS2339: Property 'word' does not exist on type 'Workspace'.

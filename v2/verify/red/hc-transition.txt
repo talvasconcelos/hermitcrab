@@ -1,7 +1,7 @@
 # made by 100x verify mutate
 # command: npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
-# defect: src/memory/store.ts:529 word: 'string' becomes 'omit'
+# defect: src/memory/store.ts:573 operand: delete record(original).id !== row.id ||
 # exit: 2
-# digest: 415ce4da41a531ae
-FAIL  hc-transition. a planted defect made the check fail at src/memory/store.ts:529: word: 'string' becomes 'omit' (exit 2)
-src/memory/store.ts(529,7): error TS2367: This comparison appears to be unintentional because the types '"bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"' and '"omit"' have no overlap.
+# digest: 8ca65dee6741ae7a
+FAIL  hc-transition. a planted defect made the check fail at src/memory/store.ts:573: operand: delete record(original).id !== row.id || (exit 2)
+src/memory/store.ts(571,13): error TS6133: 'original' is declared but its value is never read.
