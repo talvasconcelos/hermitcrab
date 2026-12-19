@@ -14,6 +14,7 @@ import { test } from 'node:test';
 import { instructions } from '../dist/pi/guidance.js';
 import { openRuntime } from '../dist/pi/runtime.js';
 import { MemoryStore } from '../dist/memory/store.js';
+import { resolvedSentence, sourceSentences } from '../dist/pi/provenance.js';
 import { Reminders } from '../dist/reminders.js';
 import { RecordStore } from '../dist/stores.js';
 import { Workspace } from '../dist/workspace.js';
@@ -1012,4 +1013,18 @@ test('beta correction: a reworded body without evidence is still refused', async
     await runtime.close();
   }
   assert.deepEqual(store.show(record.id), before);
+});
+
+test('beta provenance: a sentence with a title abbreviation stays one unit', () => {
+  const text =
+    "Sophie has soccer practice. Mateo's piano with Ms. Kim is Monday at 4:15. June is at preschool.";
+  assert.deepEqual(sourceSentences(text), [
+    'Sophie has soccer practice.',
+    "Mateo's piano with Ms. Kim is Monday at 4:15.",
+    'June is at preschool.',
+  ]);
+  assert.equal(
+    resolvedSentence(text, "Mateo's piano with Ms. Kim is Monday at 4:15."),
+    "Mateo's piano with Ms. Kim is Monday at 4:15.",
+  );
 });
