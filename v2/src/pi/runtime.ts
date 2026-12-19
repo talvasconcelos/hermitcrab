@@ -56,6 +56,7 @@ import { Audit, debugEnabled } from '../audit.js';
 import type { Delivery, MarkdownFile } from '../channel.js';
 import { isTextDocument } from '../channel-transport.js';
 import { memoryCategory, type MemoryStore } from '../memory/store.js';
+import { sentenceUnits } from '../memory/notes.js';
 import {
   categories,
   knowledgeCollections,
@@ -2212,6 +2213,26 @@ export async function openRuntime(
                   args.replace !== undefined
                 )
                   refuse('replace requires body, not append', 'bad_argument');
+                if (body !== undefined && args.replace === undefined) {
+                  const current = store.show(args.id);
+                  if (
+                    /\r?\n[ \t]*\r?\n/u.test(current.body) ||
+                    sentenceUnits(current.body).length > 1
+                  ) {
+                    const candidates = sourceSentences(
+                      await admittedText(api.conversationId),
+                    )
+                      .filter((sentence) => !current.body.includes(sentence))
+                      .slice(0, 6);
+                    const hint = candidates.length
+                      ? ` To add a new detail from this message, call memory_correct again with the same id, revision and append set to one verbatim sentence from this message: ${JSON.stringify(candidates)}.`
+                      : '';
+                    refuse(
+                      `Nothing changed. This record has several sentences or paragraphs. To change one old sentence, set replace to that exact old sentence from memory_inspect and body to its replacement.${hint} Do not resend the whole record as body without replace.`,
+                      'bad_argument',
+                    );
+                  }
+                }
                 const metadataOnly = body === undefined && append === undefined;
                 const record = metadataOnly ? store.show(args.id) : undefined;
                 return store.correct(
