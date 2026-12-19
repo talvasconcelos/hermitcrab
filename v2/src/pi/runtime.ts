@@ -234,6 +234,37 @@ function receiptMutation(tool: string, args: unknown) {
     );
   return true;
 }
+// Group retries of one logical operation so a refused attempt superseded by a
+// later success does not print a stale Failed marker. Separate operations keep
+// distinct keys and both outcomes stay visible.
+function receiptKey(tool: string, args: unknown) {
+  if (!object(args)) return tool;
+  if (typeof args.id === 'string' && uuid.test(args.id))
+    return `${tool}:id:${args.id}`;
+  if (tool === 'reminder_create' || tool === 'schedule_action') {
+    const title = typeof args.title === 'string' ? args.title.trim() : '';
+    const body = typeof args.body === 'string' ? args.body.trim() : '';
+    return `${tool}:task:${sha(JSON.stringify([title, title ? '' : body]))}`;
+  }
+  if (tool === 'remember' && typeof args.sentence === 'string')
+    return `remember:${sha(args.sentence.normalize('NFC').trim())}`;
+  if (tool === 'profile_manage')
+    return `profile_manage:${String(args.target ?? '')}:${String(args.field ?? '')}:${String(args.action ?? '')}`;
+  if (tool === 'person_profile')
+    return `person_profile:${String(args.action ?? '')}:${String(args.id ?? args.name ?? '')}`;
+  if (typeof args.title === 'string') {
+    const scope =
+      typeof args.store === 'string'
+        ? args.store
+        : typeof args.category === 'string'
+          ? args.category
+          : typeof args.list === 'string'
+            ? args.list
+            : '';
+    return `${tool}:${scope}:${sha(args.title.trim())}`;
+  }
+  return tool;
+}
 const durableClaimExclusions =
   "Exclude questions, one-off instructions, quotations, another person's details, and sensitive information. A sentence that cancels, withdraws, or apologizes for a previous statement is not a durable claim. Exclude anecdotes and transient requests; keep standing preferences, routines and commitments.";
 const receiptLabels: Record<ReceiptOutcome, string> = {
@@ -1759,7 +1790,7 @@ export async function openRuntime(
         defineTool({
           name: 'memory_recall',
           description:
-            'Recall records by query, optionally with up to 5 local variants. Use the returned record, not its ID.',
+            'Recall records by query, optionally with up to 5 local variants. Returns matching records with their full saved body, revision and excerpt. Use the returned record, not its ID.',
           parameters: obj({
             query: str(),
             category: opt(categoryField),
@@ -2060,20 +2091,20 @@ export async function openRuntime(
         defineTool({
           name: 'memory_correct',
           description:
-            'Edit one inspected record matching the stated entity. Cannot merge. Append only a detail of this fact. Use body to replace one paragraph, with replace set to the exact old paragraph. Copy one unique exact span verbatim from current unquoted input; ask if missing or repeated. Tasks/goals: set due/priority; omit body for date-only changes. Never copy an instruction into body or append; ask for the corrected fact. Do not retry unresolved corrections.',
+            'Edit one inspected record matching the stated entity. Cannot merge. Append only a detail of this fact. Use body to replace one paragraph or one sentence, with replace set to the exact old paragraph or sentence from memory_inspect. Copy one unique exact span verbatim from current unquoted input; ask if missing or repeated. Tasks/goals: set due/priority; omit body for date-only changes. Never copy an instruction into body or append; ask for the corrected fact. Do not retry unresolved corrections.',
           parameters: obj({
             id: str(),
             revision: str(),
             body: opt(
               str({
                 description:
-                  'New paragraph verbatim from current user input. Without replace, only a single-paragraph record can change.',
+                  'New text verbatim from current user input. Without replace, a single-paragraph record can change; multi-paragraph records and multi-fact corrections need replace set to the old paragraph or sentence.',
               }),
             ),
             replace: opt(
               str({
                 description:
-                  'Exact old paragraph from memory_inspect to replace with body. Required for multi-paragraph records.',
+                  'Exact old paragraph or one exact old sentence from memory_inspect to replace with body. Required for multi-paragraph and multi-sentence records.',
               }),
             ),
             append: opt(
@@ -4216,8 +4247,12 @@ export async function openRuntime(
     let answer: EntryRecord | undefined;
     let warning: string | undefined;
     const modelErrorDiagnostics: unknown[] = [];
-    const receiptOutcomes: ReceiptOutcome[] = [];
-    const currentCalls = new Map<string, { name: string; mutation: boolean }>();
+    const receiptAttempts: { key: string; outcome: ReceiptOutcome }[] = [];
+    let receiptOutcomes: ReceiptOutcome[] = [];
+    const currentCalls = new Map<
+      string,
+      { name: string; mutation: boolean; key: string }
+    >();
     const corrections = [];
     let savedReminder: string | undefined;
     const proposals: Proposal[] = [];
@@ -4243,6 +4278,7 @@ export async function openRuntime(
                 currentCalls.set(part.id, {
                   name: part.name,
                   mutation: receiptMutation(part.name, part.arguments),
+                  key: receiptKey(part.name, part.arguments),
                 });
           }
           if (message.role === 'toolResult') {
@@ -4257,7 +4293,7 @@ export async function openRuntime(
                   output.text,
                   Boolean(message.isError),
                 );
-                if (outcome) receiptOutcomes.push(outcome);
+                if (outcome) receiptAttempts.push({ key: call.key, outcome });
               }
             }
           }
@@ -4311,6 +4347,15 @@ export async function openRuntime(
         }
       }
     }
+    receiptOutcomes = receiptAttempts.flatMap((attempt, index) => {
+      if (attempt.outcome !== 'failed') return [attempt.outcome];
+      const superseded = receiptAttempts
+        .slice(index + 1)
+        .some(
+          (later) => later.key === attempt.key && later.outcome !== 'failed',
+        );
+      return superseded ? [] : [attempt.outcome];
+    });
     if (
       !maintenance &&
       !fileScope &&

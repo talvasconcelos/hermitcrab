@@ -15853,6 +15853,106 @@
       "occurrence": 1,
       "note": "reviewed structural call in judge round 3; not natural-language matching",
       "field": "text"
+    },
+    {
+      "file": "src/overview.ts",
+      "symbol": "<module>.promptContext.scheduleSummary",
+      "kind": "equality",
+      "operation": "===",
+      "field": "kind",
+      "fingerprint": "3e12e530ce35db68",
+      "occurrence": 1,
+      "note": "reviewed protocol reminder schedule kind comparison; structural, not natural-language matching"
+    },
+    {
+      "file": "src/overview.ts",
+      "symbol": "<module>.promptContext.scheduleSummary",
+      "kind": "equality",
+      "operation": "===",
+      "field": "kind",
+      "fingerprint": "b7d802e1d6217bd8",
+      "occurrence": 1,
+      "note": "reviewed protocol reminder schedule kind comparison; structural, not natural-language matching"
+    },
+    {
+      "file": "src/overview.ts",
+      "symbol": "<module>.promptContext.scheduleSummary",
+      "kind": "equality",
+      "operation": "===",
+      "field": "kind",
+      "fingerprint": "497d99e21985cdd9",
+      "occurrence": 1,
+      "note": "reviewed protocol reminder schedule kind comparison; structural, not natural-language matching"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.receiptKey",
+      "kind": "equality",
+      "operation": "===",
+      "field": "tool",
+      "fingerprint": "37b38927340bb514",
+      "occurrence": 1,
+      "note": "reviewed protocol tool/status comparison in beta reliability run; structural, not natural-language matching"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.receiptKey",
+      "kind": "equality",
+      "operation": "===",
+      "field": "tool",
+      "fingerprint": "431c89631a9bb2a4",
+      "occurrence": 1,
+      "note": "reviewed protocol tool/status comparison in beta reliability run; structural, not natural-language matching"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.receiptKey",
+      "kind": "equality",
+      "operation": "===",
+      "field": "tool",
+      "fingerprint": "67959d9c2a9c3d22",
+      "occurrence": 1,
+      "note": "reviewed protocol tool/status comparison in beta reliability run; structural, not natural-language matching"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.receiptKey",
+      "kind": "equality",
+      "operation": "===",
+      "field": "tool",
+      "fingerprint": "79596306ebc843ac",
+      "occurrence": 1,
+      "note": "reviewed protocol tool/status comparison in beta reliability run; structural, not natural-language matching"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.receiptKey",
+      "kind": "equality",
+      "operation": "===",
+      "field": "tool",
+      "fingerprint": "580e5d2ba9cc80d6",
+      "occurrence": 1,
+      "note": "reviewed protocol tool/status comparison in beta reliability run; structural, not natural-language matching"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.runTurn.anonymous",
+      "kind": "equality",
+      "operation": "!==",
+      "field": "outcome",
+      "fingerprint": "4e7a009a0fb0e4e3",
+      "occurrence": 1,
+      "note": "reviewed protocol tool/status comparison in beta reliability run; structural, not natural-language matching"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.runTurn.anonymous.anonymous",
+      "kind": "equality",
+      "operation": "!==",
+      "field": "outcome",
+      "fingerprint": "9cc1a50198eba44d",
+      "occurrence": 1,
+      "note": "reviewed protocol tool/status comparison in beta reliability run; structural, not natural-language matching"
     }
   ],
   "violations": [],

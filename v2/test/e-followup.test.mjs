@@ -194,7 +194,7 @@ test('E1 profile occupation accepts a case-insensitive value from current eviden
   );
 });
 
-test('E1 metadata-only deadline correction keeps the body and mixed results report failure honestly', async (t) => {
+test('E1 metadata-only deadline correction keeps the body and a stale retry that succeeds does not print Failed', async (t) => {
   const { ws } = fixture(t);
   const store = new MemoryStore(ws);
   const task = await store.create({
@@ -263,7 +263,7 @@ test('E1 metadata-only deadline correction keeps the body and mixed results repo
       prompt: 'Move the artwork deadline again.',
     });
     assert.equal(second.status, 'done');
-    assert.equal(second.receipt, 'Failed.\nUpdated.');
+    assert.equal(second.receipt, 'Updated.');
     assert.equal(store.show(task.id).body, 'Submit the Maré artwork.');
     assert.equal(store.show(task.id).due, '2027-03-12');
   } finally {

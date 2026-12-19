@@ -177,6 +177,10 @@ HermitCrab is honest about its limits:
 - The **private beta is not yet installable by a normal user without help**. There
   is no public download URL, no guided pairing for phones and no macOS or Windows
   installer.
+- **Live model behaviour varies between providers and runs.** The repository's
+  scripted checks prove the host rules, tool contracts and prompt content; they do
+  not guarantee every live model answer. Live-model verification is reported
+  separately and is not a promise for every conversation.
 
 The full list is in [Known limitations](docs/known-limitations.md).
 

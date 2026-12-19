@@ -76,6 +76,7 @@ export function overview(
           id: 'id' in row ? row.id : undefined,
           title: 'title' in row ? row.title : undefined,
           status: 'status' in row ? row.status : undefined,
+          schedule: 'schedule' in row ? row.schedule : undefined,
           next_due_at: 'next_due_at' in row ? row.next_due_at : undefined,
         }));
     } catch (error) {
@@ -285,6 +286,29 @@ export function promptContext(
   const shownIds = new Set<string>();
   const shownProjectIds = new Set<string>();
   let supplied = false;
+  const scheduleSummary = (schedule: unknown) => {
+    if (!object(schedule) || typeof schedule.kind !== 'string') return '';
+    if (schedule.kind === 'at' && typeof schedule.at === 'string')
+      return `one-time at ${schedule.at}`;
+    if (schedule.kind === 'every' && typeof schedule.seconds === 'number')
+      return `every ${schedule.seconds}s`;
+    if (schedule.kind === 'calendar' && typeof schedule.local_time === 'string')
+      return `calendar ${schedule.local_time}${Array.isArray(schedule.days) ? ` on ${schedule.days.map(String).join(',')}` : ''}`;
+    return '';
+  };
+  if (view.reminders.length) {
+    supplied = true;
+    sections.push(
+      'Scheduled reminders (not tasks):\n' +
+        view.reminders
+          .slice(0, 5)
+          .map((reminder) => {
+            const summary = scheduleSummary(reminder.schedule);
+            return `- ${subjectLabel('reminder', 'none')}: ${line(reminder.title, 120)} (${reminder.status}${summary ? `, ${summary}` : ''}${reminder.next_due_at ? `, next ${reminder.next_due_at}` : ''})`;
+          })
+          .join('\n'),
+    );
+  }
   if (query && /[\p{L}\p{N}]/u.test(query)) {
     // Previous context helps short follow-ups without carrying a long prior topic into new requests.
     const followUp = query.length <= 80 ? previous : undefined;
@@ -336,7 +360,8 @@ export function promptContext(
               const role = dateRole(row.category, row.due);
               return `- [${metadata}] ${subjectLabel(kind, role)}: ${detail ? `${title}: ${detail}` : excerpt || title} (record ${row.id}) <!-- revision:${row.revision} -->`;
             })
-            .join('\n'),
+            .join('\n') +
+          '\nThese are excerpts; call memory_recall for the full saved body before answering a detail.',
       );
     if (kept.length) supplied = true;
     const knowledge = new RecordStore(store.ws, 'knowledge').search(query, 4);
@@ -431,20 +456,6 @@ export function promptContext(
           )
           .join('\n'),
     );
-  if (view.reminders.length) {
-    supplied = true;
-    sections.push(
-      'Scheduled reminders (not tasks):\n' +
-        view.reminders
-          .slice(0, 5)
-          .map(
-            (reminder) =>
-              `- ${subjectLabel('reminder', 'none')}: ${line(reminder.title, 120)} (${reminder.status}${reminder.next_due_at ? `, next ${reminder.next_due_at}` : ''})`,
-          )
-          .join('\n'),
-    );
-  }
-
   if (view.invalidSources?.length)
     sections.push(
       `The outstanding-work snapshot could not read ${view.invalidSources.length} checklists.`,

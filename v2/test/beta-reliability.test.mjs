@@ -1,0 +1,586 @@
+import assert from 'node:assert/strict';
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { instructions } from '../dist/pi/guidance.js';
+import { openRuntime } from '../dist/pi/runtime.js';
+import { MemoryStore } from '../dist/memory/store.js';
+import { Reminders } from '../dist/reminders.js';
+import { RecordStore } from '../dist/stores.js';
+import { Workspace } from '../dist/workspace.js';
+import { sse } from './helpers.mjs';
+
+const model = { provider: 'ollama', modelId: 'lfm3:1.7b' };
+const clock = () => Date.parse('2026-12-19T12:00:00Z');
+
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'hc-beta-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(new URL('./fixture', import.meta.url), root, { recursive: true });
+  const configPath = join(root, 'workspace.json');
+  const config = JSON.parse(readFileSync(configPath, 'utf8'));
+  config.identities.alpha.timezone = 'America/Los_Angeles';
+  writeFileSync(configPath, JSON.stringify(config, null, 2));
+  const ws = new Workspace(root, 'alpha');
+  mkdirSync(ws.identityRoot, { recursive: true });
+  writeFileSync(join(ws.identityRoot, 'USER.md'), '# Local profile\n');
+  writeFileSync(join(ws.identityRoot, 'IDENTITY.md'), 'Name: Helper\n');
+  return { root, ws, store: new MemoryStore(ws) };
+}
+
+const textOf = (message) =>
+  typeof message.content === 'string'
+    ? message.content
+    : (message.content ?? [])
+        .flatMap((part) => (part.type === 'text' ? [part.text] : []))
+        .join('\n');
+
+function mockProvider(t, handler) {
+  return t.mock.method(globalThis, 'fetch', async (_input, init) => {
+    const request = JSON.parse(init.body);
+    return handler(request);
+  });
+}
+
+const familyBody =
+  'Sophie has soccer practice Tuesday at 5:30 at Cedar Park and games Saturday mornings. Mateo has piano with Ms. Kim Monday at 4:15. June is at preschool Monday, Wednesday, and Friday, with pickup at 3.';
+const correctedBody =
+  "Sophie has soccer practice Tuesday at 5:30 at Cedar Park and games Saturday mornings. Mateo's piano with Ms. Kim is Wednesday at 4:15, not Monday. June is at preschool Monday, Wednesday, and Friday, with pickup at 3.";
+const correctionSentence =
+  "Mateo's piano with Ms. Kim is Wednesday at 4:15, not Monday.";
+
+test('beta correction: one exact sentence inside a multi-fact record keeps its neighbours', async (t) => {
+  const { root, ws, store } = fixture(t);
+  const record = await store.create({
+    category: 'facts',
+    title: "Kids' weekly schedule",
+    body: familyBody,
+    source: 'fixture:family',
+  });
+  const before = store.show(record.id);
+  mockProvider(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user')
+      return sse(
+        {
+          tool: 'memory_correct',
+          args: {
+            id: record.id,
+            revision: store.show(record.id).revision,
+            replace: 'Mateo has piano with Ms. Kim Monday at 4:15.',
+            body: correctionSentence,
+          },
+        },
+        'tool_calls',
+      );
+    if (last.role === 'tool') return sse('Updated the piano day.');
+    return sse('No action.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const result = await runtime.turn({
+      request: 'beta-correct-sentence',
+      prompt: correctionSentence,
+    });
+    assert.equal(result.status, 'done');
+    assert.equal(result.receipt, 'Updated.');
+  } finally {
+    await runtime.close();
+  }
+  const after = store.show(record.id);
+  assert.equal(after.body, correctedBody);
+  assert.equal(after.revision === before.revision, false);
+  assert.equal(store.provenance(record.id).length, 2);
+  assert.equal(
+    new MemoryStore(new Workspace(root, 'alpha')).show(record.id).body,
+    correctedBody,
+  );
+  await store.undo(record.id);
+  assert.equal(store.show(record.id).body, before.body);
+  assert.equal(store.show(record.id).revision, before.revision);
+});
+
+test('beta correction: a multi-sentence paragraph refuses to collapse to one sentence', async (t) => {
+  const { store } = fixture(t);
+  const record = await store.create({
+    category: 'facts',
+    title: "Kids' weekly schedule",
+    body: familyBody,
+    source: 'fixture:family',
+  });
+  const before = store.show(record.id);
+  mockProvider(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user')
+      return sse(
+        {
+          tool: 'memory_correct',
+          args: {
+            id: record.id,
+            revision: before.revision,
+            replace: familyBody,
+            body: correctionSentence,
+          },
+        },
+        'tool_calls',
+      );
+    if (last.role === 'tool') return sse('Could not update.');
+    return sse('No action.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const result = await runtime.turn({
+      request: 'beta-correct-no-replace',
+      prompt: correctionSentence,
+    });
+    assert.equal(result.status, 'done');
+    assert.equal(result.receipt, 'Failed.');
+  } finally {
+    await runtime.close();
+  }
+  assert.deepEqual(store.show(record.id), before);
+});
+
+test('beta recall: memory_recall returns the full body and revision of a long record', async (t) => {
+  const { store } = fixture(t);
+  const body =
+    'Sophie (11, sixth grade): Soccer practice Tuesday 5:30 PM at Cedar Park; games Saturday mornings.\n\nMateo (8, third grade): Piano with Ms. Kim Wednesday 4:15 PM.\n\nJune (4, preschool): Preschool Monday, Wednesday, Friday — pickup at 3:00 PM. Pickup duty: Monday Nina, Wednesday Chris, Friday Nina.\n\nGrocery pickup: Greenway Market Sundays after 11:30.';
+  const record = await store.create({
+    category: 'facts',
+    title: 'Family schedule and routines',
+    body,
+    source: 'fixture:family',
+  });
+  let rows;
+  mockProvider(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user')
+      return sse(
+        {
+          tool: 'memory_recall',
+          args: { query: 'June preschool pickup Greenway grocery' },
+        },
+        'tool_calls',
+      );
+    if (last.role === 'tool') {
+      rows = JSON.parse(textOf(last));
+      return sse('Retrieved.');
+    }
+    return sse('No action.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const result = await runtime.turn({
+      request: 'beta-recall-body',
+      prompt: 'Who picks up June on Wednesday, and when is grocery pickup?',
+    });
+    assert.equal(result.status, 'done');
+  } finally {
+    await runtime.close();
+  }
+  const row = rows?.find((candidate) => candidate.id === record.id);
+  assert.ok(row, JSON.stringify(rows));
+  assert.equal(row.revision, store.show(record.id).revision);
+  assert.equal(row.body, body);
+  assert.match(row.body, /Pickup duty: Monday Nina, Wednesday Chris/);
+  assert.match(row.body, /Greenway Market Sundays after 11:30/);
+});
+
+test('beta reminder: a refused first attempt that succeeds on retry shows only Saved.', async (t) => {
+  const { ws, store } = fixture(t);
+  let attempts = 0;
+  mockProvider(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user') {
+      attempts++;
+      return sse(
+        {
+          tool: 'reminder_create',
+          args: {
+            title: 'Field-trip form',
+            body: "Put Sophie's signed field-trip form in her backpack.",
+            kind: 'at',
+            at: '2026-12-20T07:15:00-08:00',
+          },
+        },
+        'tool_calls',
+      );
+    }
+    if (last.role === 'tool') {
+      if (attempts === 1) {
+        attempts++;
+        return sse(
+          {
+            tool: 'reminder_create',
+            args: {
+              title: 'Field-trip form',
+              body: "Put Sophie's signed field-trip form in her backpack.",
+              kind: 'at',
+              at: '2026-12-20T15:15:00Z',
+            },
+          },
+          'tool_calls',
+        );
+      }
+      return sse(
+        "Done — one reminder tomorrow at 7:15 a.m. to put Sophie's signed field-trip form in her backpack.",
+      );
+    }
+    return sse('No action.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const result = await runtime.turn({
+      request: 'beta-reminder-retry',
+      prompt:
+        "Tomorrow before school I need to put Sophie's signed field-trip form in her backpack. Please remind me at 7:15 in the morning, just once, in my local time.",
+    });
+    assert.equal(result.status, 'done');
+    assert.equal(result.receipt, 'Saved.');
+  } finally {
+    await runtime.close();
+  }
+  const rows = new Reminders(ws, clock).list();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].status, 'active');
+  assert.equal(rows[0].next_due_at, '2026-12-20T15:15:00.000Z');
+});
+
+test('beta prompt: a busy 2,600-byte context keeps active reminders visible', async (t) => {
+  const { ws, store } = fixture(t);
+  const reminders = new Reminders(ws, clock);
+  reminders.create({
+    kind: 'at',
+    at: '2026-12-20T15:15:00Z',
+    title: 'Field-trip form',
+    body: "Put Sophie's signed field-trip form in her backpack.",
+  });
+  const people = new RecordStore(ws, 'people');
+  people.create({
+    title: 'Inês Costa',
+    body: 'Friend helping at the stall with setup, sales and customer questions across the market weekend.',
+    source: 'owner:fixture',
+  });
+  for (let i = 0; i < 8; i++)
+    await store.create({
+      category: 'facts',
+      title: `Stall detail ${i}`,
+      body: `Stall planning detail number ${i}: ${'arrange prints, labels, cash and bags for the market day '.repeat(6)}`,
+      source: `owner:fixture-${i}`,
+    });
+  const prompt = instructions(
+    ws,
+    clock,
+    'beta-busy',
+    store,
+    'stall reminders for the week',
+  );
+  assert.match(
+    prompt.turn,
+    /Scheduled reminders \(not tasks\):[\s\S]*Field-trip form[\s\S]*2026-12-20T15:15:00\.000Z/,
+  );
+  const context = prompt.turn.slice(
+    prompt.turn.indexOf('Persistent context:\n') +
+      'Persistent context:\n'.length,
+  );
+  assert.ok(Buffer.byteLength(context) <= 2600);
+  for (const name of ['reminder_list', 'whats_left', 'memory_inspect'])
+    assert.ok(prompt.fixed.includes(name), name);
+});
+
+test('beta guidance: document-truth, availability and timing rules stay in the prompt', (t) => {
+  const { ws, store } = fixture(t);
+  const prompt = instructions(ws, clock, undefined, store);
+  assert.match(
+    prompt.fixed,
+    /Do not infer someone's availability, pickup duty, supervision or permission from a work schedule/,
+  );
+  assert.match(prompt.fixed, /subtract travel time from the event time/);
+  assert.match(
+    prompt.fixed,
+    /Relevant memory records in Persistent context are excerpts/,
+  );
+  assert.match(prompt.fixed, /call memory_recall for the full body/);
+  assert.ok(prompt.fixed.includes('never invent'));
+});
+
+test('beta correction: an ambiguous repeated old sentence refuses without writing', async (t) => {
+  const { store } = fixture(t);
+  const body = 'Water the mint. Check the mail. Water the mint.';
+  const record = await store.create({
+    category: 'facts',
+    title: 'Daily notes',
+    body,
+    source: 'fixture:notes',
+  });
+  const before = store.show(record.id);
+  mockProvider(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user')
+      return sse(
+        {
+          tool: 'memory_correct',
+          args: {
+            id: record.id,
+            revision: before.revision,
+            replace: 'Water the mint.',
+            body: 'Water the basil.',
+          },
+        },
+        'tool_calls',
+      );
+    if (last.role === 'tool') return sse('No change.');
+    return sse('No action.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const result = await runtime.turn({
+      request: 'beta-ambiguous-replace',
+      prompt: 'Water the basil.',
+    });
+    assert.equal(result.status, 'done');
+    assert.equal(result.receipt, 'Failed.');
+  } finally {
+    await runtime.close();
+  }
+  assert.deepEqual(store.show(record.id), before);
+});
+
+test('beta correction: a non-Latin multi-sentence record keeps its other sentence', async (t) => {
+  const { store } = fixture(t);
+  const record = await store.create({
+    category: 'facts',
+    title: '予定',
+    body: '会議は月曜日です。昼休みは12時です。',
+    source: 'fixture:schedule',
+  });
+  mockProvider(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user')
+      return sse(
+        {
+          tool: 'memory_correct',
+          args: {
+            id: record.id,
+            revision: record.revision,
+            replace: '会議は月曜日です。',
+            body: '会議は水曜日です。',
+          },
+        },
+        'tool_calls',
+      );
+    if (last.role === 'tool') return sse('更新しました。');
+    return sse('No action.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const result = await runtime.turn({
+      request: 'beta-cjk-sentence',
+      prompt: '会議は水曜日です。',
+    });
+    assert.equal(result.status, 'done');
+    assert.equal(result.receipt, 'Updated.');
+  } finally {
+    await runtime.close();
+  }
+  assert.equal(
+    store.show(record.id).body,
+    '会議は水曜日です。昼休みは12時です。',
+  );
+});
+
+test('beta reminder: separate failed and successful operations both stay visible', async (t) => {
+  const { store } = fixture(t);
+  const first = await store.create({
+    category: 'facts',
+    title: 'First note',
+    body: 'The first note is saved.',
+    source: 'fixture:first',
+  });
+  const second = await store.create({
+    category: 'facts',
+    title: 'Second note',
+    body: 'The second note is saved.',
+    source: 'fixture:second',
+  });
+  let step = 0;
+  mockProvider(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user')
+      return sse(
+        {
+          tool: 'memory_correct',
+          args: {
+            id: first.id,
+            revision: 'a'.repeat(64),
+            body: 'Changed one.',
+          },
+        },
+        'tool_calls',
+      );
+    if (last.role === 'tool' && step === 0) {
+      step = 1;
+      return sse(
+        {
+          tool: 'memory_correct',
+          args: {
+            id: second.id,
+            revision: store.show(second.id).revision,
+            body: 'Changed two.',
+          },
+        },
+        'tool_calls',
+      );
+    }
+    if (last.role === 'tool') return sse('Checked.');
+    return sse('No action.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const result = await runtime.turn({
+      request: 'beta-mixed-operations',
+      prompt: 'Changed one. Changed two.',
+    });
+    assert.equal(result.status, 'done');
+    assert.equal(result.receipt, 'Failed.\nUpdated.');
+  } finally {
+    await runtime.close();
+  }
+  assert.equal(store.show(first.id).body, 'The first note is saved.');
+  assert.equal(store.show(second.id).body, 'Changed two.');
+});
+
+test('beta reminder: a fresh chat discovers reminder_list and reads the active schedule', async (t) => {
+  const { ws, store } = fixture(t);
+  new Reminders(ws, clock).create({
+    kind: 'at',
+    at: '2026-12-20T15:15:00Z',
+    title: 'Field-trip form',
+    body: "Put Sophie's signed field-trip form in her backpack.",
+  });
+  let phase = 0;
+  let listed;
+  mockProvider(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user')
+      return sse(
+        { tool: 'tool_search', args: { query: 'reminder_list', limit: 1 } },
+        'tool_calls',
+      );
+    if (last.role === 'tool' && phase === 0) {
+      phase = 1;
+      return sse({ tool: 'reminder_list', args: {} }, 'tool_calls');
+    }
+    if (last.role === 'tool') {
+      listed = JSON.parse(textOf(last));
+      return sse('One active reminder.');
+    }
+    return sse('No action.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const result = await runtime.turn({
+      request: 'beta-fresh-reminder',
+      prompt: 'What reminders do I have?',
+    });
+    assert.equal(result.status, 'done');
+  } finally {
+    await runtime.close();
+  }
+  assert.ok(Array.isArray(listed), JSON.stringify(listed));
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].title, 'Field-trip form');
+  assert.equal(listed[0].status, 'active');
+  assert.equal(listed[0].schedule.kind, 'at');
+  assert.equal(listed[0].next_due_at, '2026-12-20T15:15:00.000Z');
+});
+
+test('beta fresh chat: long saved records answer pickup and grocery, and an unstated driver stays unsaved', async (t) => {
+  const { store } = fixture(t);
+  const body =
+    'Sophie (11, sixth grade): Soccer practice Tuesday 5:30 PM at Cedar Park; games Saturday mornings.\n\nMateo (8, third grade): Piano with Ms. Kim Wednesday 4:15 PM.\n\nJune (4, preschool): Preschool Monday, Wednesday, Friday — pickup at 3:00 PM. Pickup duty: Monday Nina, Wednesday Chris, Friday Nina.\n\nGrocery pickup: Greenway Market Sundays after 11:30.';
+  const record = await store.create({
+    category: 'facts',
+    title: 'Family schedule and routines',
+    body,
+    source: 'fixture:family',
+  });
+  const turn = async (request, prompt, query) => {
+    let answerText = '';
+    let rows;
+    let sawPrompt = '';
+    mockProvider(t, (req) => {
+      sawPrompt = JSON.stringify(req.messages);
+      const last = req.messages.at(-1);
+      if (last.role === 'user')
+        return sse({ tool: 'memory_recall', args: { query } }, 'tool_calls');
+      if (last.role === 'tool') {
+        rows = JSON.parse(textOf(last));
+        const detail = rows
+          .map((row) => row.body ?? '')
+          .join('\n')
+          .toLowerCase();
+        if (query.includes('driver'))
+          answerText = /\bdriver\b/.test(detail)
+            ? 'The saved note names a driver.'
+            : 'I do not have that saved.';
+        else if (
+          detail.includes('wednesday chris') &&
+          detail.includes('greenway')
+        )
+          answerText =
+            'June pickup Wednesday is Chris. Groceries are Greenway Market on Sunday.';
+        else answerText = 'I do not have that saved.';
+        return sse(answerText);
+      }
+      return sse('No action.');
+    });
+    const runtime = await openRuntime(store, model, clock);
+    try {
+      const result = await runtime.turn({ request, prompt });
+      assert.equal(result.status, 'done');
+      return { result, answerText, rows, sawPrompt };
+    } finally {
+      await runtime.close();
+    }
+  };
+  const facts = await turn(
+    'beta-fresh-pickup',
+    'Who picks up June on Wednesday, and when is grocery pickup?',
+    'June preschool pickup grocery Sunday',
+  );
+  assert.match(facts.sawPrompt, /These are excerpts; call memory_recall/);
+  const factRow = facts.rows?.find((row) => row.id === record.id);
+  assert.ok(factRow, JSON.stringify(facts.rows));
+  assert.match(
+    factRow.body,
+    /Pickup duty: Monday Nina, Wednesday Chris, Friday Nina/,
+  );
+  assert.match(factRow.body, /Greenway Market Sundays after 11:30/);
+  assert.equal(
+    facts.answerText,
+    'June pickup Wednesday is Chris. Groceries are Greenway Market on Sunday.',
+  );
+
+  const before = store.list('facts').length;
+  const absent = await turn(
+    'beta-fresh-driver',
+    'Who drives Sophie to soccer on Tuesdays?',
+    'Sophie soccer driver',
+  );
+  assert.equal(
+    absent.rows.some((row) => /driver/i.test(row.body ?? '')),
+    false,
+  );
+  assert.equal(absent.answerText, 'I do not have that saved.');
+  assert.equal(store.list('facts').length, before);
+  assert.equal(store.show(record.id).body, body);
+});
