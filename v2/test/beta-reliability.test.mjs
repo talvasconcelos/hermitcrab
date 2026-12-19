@@ -15,7 +15,7 @@ import { instructions } from '../dist/pi/guidance.js';
 import { openRuntime } from '../dist/pi/runtime.js';
 import { MemoryStore } from '../dist/memory/store.js';
 import { resolvedSentence, sourceSentences } from '../dist/pi/provenance.js';
-import { Reminders } from '../dist/reminders.js';
+import { Reminders, tickReminders } from '../dist/reminders.js';
 import { RecordStore } from '../dist/stores.js';
 import { Workspace } from '../dist/workspace.js';
 import { sse } from './helpers.mjs';
@@ -308,6 +308,45 @@ test('beta prompt: a busy 2,600-byte context keeps active reminders visible', as
   assert.ok(Buffer.byteLength(context) <= 2600);
   for (const name of ['reminder_list', 'whats_left', 'memory_inspect'])
     assert.ok(prompt.fixed.includes(name), name);
+});
+
+test('beta context: reminder due times carry local stamps and completed status', async (t) => {
+  const { ws, store } = fixture(t);
+  let now = Date.parse('2026-12-19T17:30:00Z');
+  const reminders = new Reminders(ws, () => now);
+  reminders.create({
+    kind: 'at',
+    at: '2026-12-20T15:15:00Z',
+    title: 'Field-trip form',
+    body: "Put Sophie's signed field-trip form in her backpack.",
+  });
+  reminders.create({
+    kind: 'at',
+    at: '2026-12-19T17:32:41.715Z',
+    title: 'Stand up and stretch',
+    body: 'Time to stretch.',
+  });
+  now = Date.parse('2026-12-19T17:33:00Z');
+  await tickReminders(reminders);
+  const prompt = instructions(
+    ws,
+    () => now,
+    'beta-reminders',
+    store,
+    'what reminders?',
+  );
+  assert.match(
+    prompt.turn,
+    /Field-trip form[\s\S]*local 2026-12-20 07:15 America\/Los_Angeles/,
+  );
+  assert.match(
+    prompt.turn,
+    /Recently completed reminders[\s\S]*Stand up and stretch[\s\S]*completed[\s\S]*local 2026-12-19 09:32 America\/Los_Angeles/,
+  );
+  assert.match(
+    prompt.fixed,
+    /never call reminder_create with placeholder or probe text/,
+  );
 });
 
 test('beta guidance: document-truth, availability and timing rules stay in the prompt', (t) => {
