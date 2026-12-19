@@ -2036,11 +2036,11 @@ export async function openRuntime(
       tools.push(
         defineTool({
           name: 'remember',
-          description: `Save one durable detail about the user from their own words: a routine, commitment, standing preference, or goal that will matter in a later conversation. Pass exactly one complete sentence copied from the current user message; if the user gives several sentences, call once per sentence. The host stores that exact sentence with provenance; a near-copy is resolved to the original. ${durableClaimExclusions}`,
+          description: `Save one durable detail about the user from their own words: a routine, commitment, standing preference, or goal that will matter in a later conversation. Pass one complete sentence copied verbatim from the current user message; never paraphrase, rewrite or combine two sentences. The host stores that exact sentence with provenance; a near-copy is resolved to the original. For a concise summary, a reworded fact, or several sentences, use memory_save with a concise body instead. ${durableClaimExclusions}`,
           parameters: obj({
             sentence: str({
               description:
-                'Exactly one complete sentence from the current user message, never two sentences combined.',
+                'One complete sentence copied verbatim from the current user message; never a paraphrase or two sentences combined.',
             }),
           }),
           replay: 'unsafe',
@@ -2057,7 +2057,7 @@ export async function openRuntime(
                 );
                 if (!sentence)
                   refuse(
-                    'current user sentence required: copy exactly one complete sentence (not two) from this message',
+                    'current user sentence required: copy one complete sentence verbatim from this message; use memory_save for a summary or memory_correct to edit an existing record',
                     'bad_argument',
                   );
                 if (!store.backgroundFilter().allows(sentence))
