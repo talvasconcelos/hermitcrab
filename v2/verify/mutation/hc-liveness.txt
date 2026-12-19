@@ -1,20 +1,15 @@
 $ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
 mutate hc-liveness
 files src/memory/notes.ts, src/memory/store.ts, src/overview.ts
-planted 8 of 5246 possible edits (sampled, seed 1, at most 8).
-killed    1. The check failed on a planted defect.
-survived  7. The check passed with the defect in place.
+planted 8 of 5392 possible edits (sampled, seed 1, at most 8).
+killed    6. The check failed on a planted defect.
+survived  2. The check passed with the defect in place.
 invalid   0. The edit left code that does not parse, so it was not run.
-score     1 of 8 caught of the defects that ran, 12.5%.
+score     6 of 8 caught of the defects that ran, 75%.
 
 survivors. Each is a defect the check did not notice.
-  src/memory/store.ts:476  compare: !== becomes ===
-  src/memory/store.ts:1640  word: 'unresolved' becomes 'und'
-  src/memory/store.ts:3114  word: 'superseded' becomes 'omit'
-  src/memory/store.ts:3199  word: 'corrections' becomes 'und'
-  src/memory/store.ts:3227  word: 'suppressed' becomes 'only'
-  src/overview.ts:282  number: 0 becomes 1
-  src/overview.ts:407  condition: tasks.length becomes false
+  src/memory/store.ts:462  word: 'memory' becomes 'word'
+  src/memory/store.ts:2936  word: 'memory' becomes 'word'
 
 next. Read each survivor: is it a gap in the check, or an edit that changes nothing? For a gap, add a case that fails with that defect in, then run this again. --min <percent> makes a lower score exit 1.
 
@@ -24,11 +19,11 @@ Edits are single and come from a fixed list, so a defect that needs two is not m
 The automatic edits read JavaScript and TypeScript. --edits takes a list of edits for any other language.
 
 every defect
-  survived  src/memory/store.ts:476  compare: !== becomes ===
-  killed    src/memory/store.ts:581  word: 'merge' becomes 'und'. exit 2
-  survived  src/memory/store.ts:1640  word: 'unresolved' becomes 'und'
-  survived  src/memory/store.ts:3114  word: 'superseded' becomes 'omit'
-  survived  src/memory/store.ts:3199  word: 'corrections' becomes 'und'
-  survived  src/memory/store.ts:3227  word: 'suppressed' becomes 'only'
-  survived  src/overview.ts:282  number: 0 becomes 1
-  survived  src/overview.ts:407  condition: tasks.length becomes false
+  killed    src/memory/notes.ts:347  word: 'historical' becomes 'NFD'. exit 2
+  killed    src/memory/store.ts:230  word: 'merge' becomes 'binding'. exit 2
+  survived  src/memory/store.ts:462  word: 'memory' becomes 'word'
+  killed    src/memory/store.ts:524  logic: || becomes &&. exit 2
+  killed    src/memory/store.ts:1651  word: 'base64' becomes 'assistant-name'. exit 2
+  killed    src/memory/store.ts:2032  condition: input.sleepKeys !== undefined && (!Array.isArray(input.sleepKeys) || input.sleepKeys.length < 1... becomes true. exit 2
+  survived  src/memory/store.ts:2936  word: 'memory' becomes 'word'
+  killed    src/overview.ts:79  word: 'schedule' becomes 'goals'. exit 2

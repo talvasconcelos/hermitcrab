@@ -1,16 +1,18 @@
 $ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
 mutate hc-state
 files src/memory/store.ts, src/overview.ts
-planted 8 of 4921 possible edits (sampled, seed 1, at most 8).
-killed    5. The check failed on a planted defect.
-survived  3. The check passed with the defect in place.
+planted 8 of 5061 possible edits (sampled, seed 1, at most 8).
+killed    3. The check failed on a planted defect.
+survived  5. The check passed with the defect in place.
 invalid   0. The edit left code that does not parse, so it was not run.
-score     5 of 8 caught of the defects that ran, 62.5%.
+score     3 of 8 caught of the defects that ran, 37.5%.
 
 survivors. Each is a defect the check did not notice.
-  src/memory/store.ts:649  condition: stat(path) becomes true
-  src/memory/store.ts:1586  operand: delete !object(data) ||
-  src/memory/store.ts:3295  logic: && becomes ||
+  src/memory/store.ts:726  operand: delete && !this.archiveInvalid.length
+  src/memory/store.ts:1040  word: 'active' becomes 'only'
+  src/memory/store.ts:1964  logic: || becomes &&
+  src/memory/store.ts:3286  compare: !== becomes ===
+  src/memory/store.ts:3337  compare: === becomes !==
 
 next. Read each survivor: is it a gap in the check, or an edit that changes nothing? For a gap, add a case that fails with that defect in, then run this again. --min <percent> makes a lower score exit 1.
 
@@ -20,11 +22,11 @@ Edits are single and come from a fixed list, so a defect that needs two is not m
 The automatic edits read JavaScript and TypeScript. --edits takes a list of edits for any other language.
 
 every defect
-  killed    src/memory/store.ts:526  word: 'string' becomes 'only'. exit 2
-  killed    src/memory/store.ts:529  word: 'string' becomes 'omit'. exit 2
-  survived  src/memory/store.ts:649  condition: stat(path) becomes true
-  survived  src/memory/store.ts:1586  operand: delete !object(data) ||
-  killed    src/memory/store.ts:1797  word: 'merge-write' becomes 'binding'. exit 2
-  killed    src/memory/store.ts:2603  condition: splitSentences(oldParagraph).length > 1 && splitSentences(body).length <... becomes false. exit 2
-  survived  src/memory/store.ts:3295  logic: && becomes ||
-  killed    src/overview.ts:196  word: 'string' becomes 'tasks'. exit 2
+  survived  src/memory/store.ts:726  operand: delete && !this.archiveInvalid.length
+  killed    src/memory/store.ts:807  condition: current !== undefined && !generated becomes true. exit 2
+  survived  src/memory/store.ts:1040  word: 'active' becomes 'only'
+  survived  src/memory/store.ts:1964  logic: || becomes &&
+  killed    src/memory/store.ts:2197  word: 'ambiguous' becomes 'und'. exit 2
+  killed    src/memory/store.ts:2499  word: 'merge-intent' becomes 'binding'. exit 2
+  survived  src/memory/store.ts:3286  compare: !== becomes ===
+  survived  src/memory/store.ts:3337  compare: === becomes !==

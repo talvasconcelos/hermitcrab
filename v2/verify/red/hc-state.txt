@@ -1,8 +1,7 @@
 # made by 100x verify mutate
 # command: npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
-# defect: src/memory/store.ts:526 word: 'string' becomes 'only'
+# defect: src/memory/store.ts:807 condition: current !== undefined && !generated becomes true
 # exit: 2
-# digest: 810e43d3609a1a8e
-FAIL  hc-state. a planted defect made the check fail at src/memory/store.ts:526: word: 'string' becomes 'only' (exit 2)
-src/memory/store.ts(526,7): error TS2367: This comparison appears to be unintentional because the types '"bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"' and '"only"' have no overlap.
-src/memory/store.ts(527,26): error TS2345: Argument of type 'object' is not assignable to parameter of type 'string'.
+# digest: 977508d7ff457aee
+FAIL  hc-state. a planted defect made the check fail at src/memory/store.ts:807: condition: current !== undefined && !generated becomes true (exit 2)
+src/memory/store.ts(806,28): error TS6133: 'generated' is declared but its value is never read.

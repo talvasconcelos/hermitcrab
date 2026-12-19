@@ -1,13 +1,7 @@
 # made by 100x verify mutate
 # command: npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
-# defect: src/memory/store.ts:206 word: 'forget' becomes 'omit'
+# defect: src/memory/store.ts:529 word: 'string' becomes 'omit'
 # exit: 2
-# digest: 68eda0d48c8b6a16
-FAIL  hc-transition. a planted defect made the check fail at src/memory/store.ts:206: word: 'forget' becomes 'omit' (exit 2)
-src/channel.ts(579,45): error TS2345: Argument of type '"forget"' is not assignable to parameter of type '"omit" | "restore"'.
-src/channel.ts(2021,59): error TS2345: Argument of type '"forget" | "restore"' is not assignable to parameter of type '"omit" | "restore"'.
-  Type '"forget"' is not assignable to type '"omit" | "restore"'.
-src/cli.ts(1222,56): error TS2345: Argument of type '"forget" | "restore"' is not assignable to parameter of type '"omit" | "restore"'.
-  Type '"forget"' is not assignable to type '"omit" | "restore"'.
-src/memory/store.ts(213,24): error TS7053: Element implicitly has an 'any' type because expression of type '"omit" | "restore"' can't be used to index type 'MemoryStore'.
-  Property 'omit' does not exist on type 'MemoryStore'.
+# digest: 415ce4da41a531ae
+FAIL  hc-transition. a planted defect made the check fail at src/memory/store.ts:529: word: 'string' becomes 'omit' (exit 2)
+src/memory/store.ts(529,7): error TS2367: This comparison appears to be unintentional because the types '"bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"' and '"omit"' have no overlap.

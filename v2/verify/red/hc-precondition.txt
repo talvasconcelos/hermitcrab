@@ -1,29 +1,7 @@
 # made by 100x verify mutate
 # command: npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
-# defect: src/pi/runtime.ts:858 word: 'string' becomes 'C'
+# defect: src/memory/store.ts:131 condition: rank >= 0 && rank < best becomes false
 # exit: 2
-# digest: 670c8412e12a8099
-FAIL  hc-precondition. a planted defect made the check fail at src/pi/runtime.ts:858: word: 'string' becomes 'C' (exit 2)
-src/pi/runtime.ts(858,11): error TS2367: This comparison appears to be unintentional because the types '"bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"' and '"C"' have no overlap.
-src/pi/runtime.ts(858,47): error TS2345: Argument of type 'object' is not assignable to parameter of type 'string'.
-src/pi/runtime.ts(862,36): error TS2345: Argument of type '{ conversation_id?: ConversationId | undefined; entry?: EntryId | undefined; provider?: string | undefined; model?: string | undefined; channel?: "cli" | ... 4 more ... | undefined; ... 7 more ...; fact: object | undefined; }' is not assignable to parameter of type 'Record<string, readonly string[] | AuditValue | undefined>'.
-  Property 'fact' is incompatible with index signature.
-    Type 'object | undefined' is not assignable to type 'readonly string[] | AuditValue | undefined'.
-      Type 'object' is not assignable to type 'readonly string[] | AuditValue | undefined'.
-src/pi/runtime.ts(866,39): error TS2345: Argument of type '{ query: string; conversation_id?: ConversationId | undefined; entry?: EntryId | undefined; provider?: string | undefined; model?: string | undefined; ... 8 more ...; fact: object | undefined; } | { ...; }' is not assignable to parameter of type 'Record<string, readonly string[] | AuditValue | undefined> | undefined'.
-  Type '{ query: string; conversation_id?: ConversationId | undefined; entry?: EntryId | undefined; provider?: string | undefined; model?: string | undefined; channel?: "cli" | ... 4 more ... | undefined; ... 7 more ...; fact: object | undefined; }' is not assignable to type 'Record<string, readonly string[] | AuditValue | undefined>'.
-    Property 'fact' is incompatible with index signature.
-      Type 'object | undefined' is not assignable to type 'readonly string[] | AuditValue | undefined'.
-        Type 'object' is not assignable to type 'readonly string[] | AuditValue | undefined'.
-src/pi/runtime.ts(874,39): error TS2345: Argument of type '{ conversation_id?: ConversationId | undefined; entry?: EntryId | undefined; provider?: string | undefined; model?: string | undefined; channel?: "cli" | ... 4 more ... | undefined; ... 8 more ...; status: string; }' is not assignable to parameter of type 'Record<string, readonly string[] | AuditValue | undefined>'.
-  Property 'fact' is incompatible with index signature.
-    Type 'object | undefined' is not assignable to type 'readonly string[] | AuditValue | undefined'.
-      Type 'object' is not assignable to type 'readonly string[] | AuditValue | undefined'.
-src/pi/runtime.ts(915,37): error TS2345: Argument of type '{ conversation_id?: ConversationId | undefined; entry?: EntryId | undefined; provider?: string | undefined; model?: string | undefined; channel?: "cli" | ... 4 more ... | undefined; ... 11 more ...; reason?: string | undefined; }' is not assignable to parameter of type 'Record<string, readonly string[] | AuditValue | undefined>'.
-  Property 'fact' is incompatible with index signature.
-    Type 'string | object | undefined' is not assignable to type 'readonly string[] | AuditValue | undefined'.
-      Type 'object' is not assignable to type 'readonly string[] | AuditValue | undefined'.
-src/pi/runtime.ts(936,37): error TS2345: Argument of type '{ conversation_id?: ConversationId | undefined; entry?: EntryId | undefined; provider?: string | undefined; model?: string | undefined; channel?: "cli" | ... 4 more ... | undefined; ... 10 more ...; duration_ms?: number | undefined; }' is not assignable to parameter of type 'Record<string, readonly string[] | AuditValue | undefined>'.
-  Property 'fact' is incompatible with index signature.
-    Type 'object | undefined' is not assignable to type 'readonly string[] | AuditValue | undefined'.
-      Type 'object' is not assignable to type 'readonly string[] | AuditValue | undefined'.
+# digest: 9bf3c68e64892e56
+FAIL  hc-precondition. a planted defect made the check fail at src/memory/store.ts:131: condition: rank >= 0 && rank < best becomes false (exit 2)
+src/memory/store.ts(122,7): error TS6133: 'best' is declared but its value is never read.

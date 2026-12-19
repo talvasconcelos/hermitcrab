@@ -1,18 +1,19 @@
 $ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
 mutate hc-postcondition
 files src/memory/store.ts
-planted 8 of 4240 possible edits (sampled, seed 1, at most 8).
-killed    3. The check failed on a planted defect.
-survived  5. The check passed with the defect in place.
+planted 8 of 4284 possible edits (sampled, seed 1, at most 8).
+killed    2. The check failed on a planted defect.
+survived  6. The check passed with the defect in place.
 invalid   0. The edit left code that does not parse, so it was not run.
-score     3 of 8 caught of the defects that ran, 37.5%.
+score     2 of 8 caught of the defects that ran, 25%.
 
 survivors. Each is a defect the check did not notice.
-  src/memory/store.ts:624  word: 'memory' becomes 'omit'
-  src/memory/store.ts:1255  arithmetic: + becomes -
-  src/memory/store.ts:2477  word: 'unmerge-v1' becomes 'und'
-  src/memory/store.ts:2902  word: 'forgotten' becomes 'word'
-  src/memory/store.ts:3219  word: 'purged' becomes 'only'
+  src/memory/store.ts:706  compare: === becomes !==
+  src/memory/store.ts:911  word: 'fact_not_found' becomes 'und'
+  src/memory/store.ts:965  word: 'saved' becomes 'word'
+  src/memory/store.ts:1395  condition: !title || title.length > 200 || /[\u0000\r\n]/u.test(title) becomes false
+  src/memory/store.ts:2228  number: 1 becomes 0
+  src/memory/store.ts:2940  condition: saved && sha(saved) !== row.revision becomes false
 
 next. Read each survivor: is it a gap in the check, or an edit that changes nothing? For a gap, add a case that fails with that defect in, then run this again. --min <percent> makes a lower score exit 1.
 
@@ -22,11 +23,11 @@ Edits are single and come from a fixed list, so a defect that needs two is not m
 The automatic edits read JavaScript and TypeScript. --edits takes a list of edits for any other language.
 
 every defect
-  survived  src/memory/store.ts:624  word: 'memory' becomes 'omit'
-  killed    src/memory/store.ts:1007  condition: raw && record(raw).id === recordId becomes true. exit 2
-  survived  src/memory/store.ts:1255  arithmetic: + becomes -
-  killed    src/memory/store.ts:1860  word: 'merge-undo' becomes 'und'. exit 2
-  survived  src/memory/store.ts:2477  word: 'unmerge-v1' becomes 'und'
-  survived  src/memory/store.ts:2902  word: 'forgotten' becomes 'word'
-  survived  src/memory/store.ts:3219  word: 'purged' becomes 'only'
-  killed    src/memory/store.ts:3243  word: 'string' becomes 'word'. exit 2
+  killed    src/memory/store.ts:316  condition: !pending becomes false. exit 2
+  survived  src/memory/store.ts:706  compare: === becomes !==
+  survived  src/memory/store.ts:911  word: 'fact_not_found' becomes 'und'
+  survived  src/memory/store.ts:965  word: 'saved' becomes 'word'
+  killed    src/memory/store.ts:1202  word: 'omit' becomes 'und'. exit 2
+  survived  src/memory/store.ts:1395  condition: !title || title.length > 200 || /[\u0000\r\n]/u.test(title) becomes false
+  survived  src/memory/store.ts:2228  number: 1 becomes 0
+  survived  src/memory/store.ts:2940  condition: saved && sha(saved) !== row.revision becomes false

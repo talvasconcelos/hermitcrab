@@ -1,9 +1,7 @@
 # made by 100x verify mutate
 # command: npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
-# defect: src/pi/guidance.ts:47 word: '2-digit' becomes 'longOffset'
+# defect: src/pi/runtime.ts:3017 word: 'reminder_create' becomes 'remember'
 # exit: 2
-# digest: 259adacc22f6c15e
-FAIL  hc-invariant. a planted defect made the check fail at src/pi/guidance.ts:47: word: '2-digit' becomes 'longOffset' (exit 2)
-src/pi/guidance.ts(47,5): error TS2769: No overload matches this call.
-  The last overload gave the following error.
-    Type '"longOffset"' is not assignable to type '"2-digit" | "numeric" | undefined'.
+# digest: 5ea71fd6b6bcd776
+FAIL  hc-invariant. a planted defect made the check fail at src/pi/runtime.ts:3017: word: 'reminder_create' becomes 'remember' (exit 2)
+src/pi/runtime.ts(3017,23): error TS2367: This comparison appears to be unintentional because the types '"reminder_create" | "schedule_action"' and '"remember"' have no overlap.

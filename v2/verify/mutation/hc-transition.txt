@@ -1,17 +1,16 @@
 $ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
 mutate hc-transition
 files src/memory/store.ts, src/overview.ts, src/pi/runtime.ts
-planted 8 of 11139 possible edits (sampled, seed 1, at most 8).
-killed    4. The check failed on a planted defect.
-survived  4. The check passed with the defect in place.
+planted 8 of 11382 possible edits (sampled, seed 1, at most 8).
+killed    5. The check failed on a planted defect.
+survived  3. The check passed with the defect in place.
 invalid   0. The edit left code that does not parse, so it was not run.
-score     4 of 8 caught of the defects that ran, 50%.
+score     5 of 8 caught of the defects that ran, 62.5%.
 
 survivors. Each is a defect the check did not notice.
-  src/pi/runtime.ts:173  word: 'store_list' becomes 'remember'
-  src/pi/runtime.ts:190  word: 'store_correct' becomes 'A'
-  src/pi/runtime.ts:253  word: 'person_profile' becomes 'memory_recall'
-  src/pi/runtime.ts:1136  word: 'store_list' becomes 'A'
+  src/memory/store.ts:3288  word: 'suppressed' becomes 'omit'
+  src/pi/runtime.ts:221  word: 'cancelled' becomes 'memory_recall'
+  src/pi/runtime.ts:3616  word: 'memory_inspect' becomes 'B'
 
 next. Read each survivor: is it a gap in the check, or an edit that changes nothing? For a gap, add a case that fails with that defect in, then run this again. --min <percent> makes a lower score exit 1.
 
@@ -21,11 +20,11 @@ Edits are single and come from a fixed list, so a defect that needs two is not m
 The automatic edits read JavaScript and TypeScript. --edits takes a list of edits for any other language.
 
 every defect
-  killed    src/memory/store.ts:206  word: 'forget' becomes 'omit'. exit 2
-  killed    src/memory/store.ts:3291  condition: parts.length === 4 && dir === 'archive' && /^[0-9]{4}$/u.test(name) && (categories as readonly... becomes true. exit 2
-  survived  src/pi/runtime.ts:173  word: 'store_list' becomes 'remember'
-  survived  src/pi/runtime.ts:190  word: 'store_correct' becomes 'A'
-  survived  src/pi/runtime.ts:253  word: 'person_profile' becomes 'memory_recall'
-  killed    src/pi/runtime.ts:458  word: 'id' becomes 'remember'. exit 2
-  survived  src/pi/runtime.ts:1136  word: 'store_list' becomes 'A'
-  killed    src/pi/runtime.ts:4208  condition: part.type === 'toolCall' && part.name === 'memory_recall' becomes true. exit 2
+  killed    src/memory/store.ts:529  word: 'string' becomes 'omit'. exit 2
+  killed    src/memory/store.ts:2365  number: 1 becomes 0. exit 2
+  survived  src/memory/store.ts:3288  word: 'suppressed' becomes 'omit'
+  killed    src/overview.ts:43  word: 'goals' becomes 'readSnapshot'. exit 2
+  survived  src/pi/runtime.ts:221  word: 'cancelled' becomes 'memory_recall'
+  killed    src/pi/runtime.ts:996  word: 'id' becomes 'remember'. exit 2
+  survived  src/pi/runtime.ts:3616  word: 'memory_inspect' becomes 'B'
+  killed    src/pi/runtime.ts:3827  word: 'id' becomes 'C'. exit 2

@@ -1,7 +1,9 @@
 # made by 100x verify mutate
 # command: npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
-# defect: src/memory/store.ts:581 word: 'merge' becomes 'und'
+# defect: src/memory/notes.ts:347 word: 'historical' becomes 'NFD'
 # exit: 2
-# digest: 346495bc4f4d4823
-FAIL  hc-liveness. a planted defect made the check fail at src/memory/store.ts:581: word: 'merge' becomes 'und' (exit 2)
-src/memory/store.ts(581,9): error TS2367: This comparison appears to be unintentional because the types '"merge" | "unmerge"' and '"und"' have no overlap.
+# digest: 7d1d9a5b807bb3cc
+FAIL  hc-liveness. a planted defect made the check fail at src/memory/notes.ts:347: word: 'historical' becomes 'NFD' (exit 2)
+src/background.ts(1827,11): error TS2322: Type '"ambiguous" | "compatible" | "contradiction" | "different-subject" | "equivalent" | "historical" | "unrelated"' is not assignable to type 'ClaimRelation'.
+  Type '"historical"' is not assignable to type 'ClaimRelation'.
+src/memory/store.ts(2204,14): error TS2678: Type '"historical"' is not comparable to type 'ClaimRelation'.

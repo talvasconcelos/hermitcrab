@@ -17,3 +17,21 @@ ts	id	event	commit	hash	note	result
 2026-12-19T15:16:48Z	hc-postcondition	mutate	6a43a86	240b1514100d3138	killed 3, survived 5, invalid 0. 8 planted of 4240 possible, seed 1. Report in verify/mutation/hc-postcondition.txt	killed 3 of 8
 2026-12-19T15:17:01Z	hc-invariant	mutate	6a43a86	cfa89c3a2fc9f6f0	killed 5, survived 3, invalid 0. 8 planted of 7148 possible, seed 1. Report in verify/mutation/hc-invariant.txt	killed 5 of 8
 2026-12-19T15:17:20Z	hc-liveness	mutate	6a43a86	e9f20f2da86e3cf1	killed 1, survived 7, invalid 0. 8 planted of 5246 possible, seed 1. Report in verify/mutation/hc-liveness.txt	killed 1 of 8
+2026-12-19T20:06:30Z	hc-state	run	64b8882	d7a5b8a616cf0216	exit 0, 3.9 s	holds
+2026-12-19T20:06:34Z	hc-state	sync	64b8882	d7a5b8a616cf0216	re-ran beta reliability and property checks after 64b8882; 150 focused checks pass	holds
+2026-12-19T20:06:38Z	hc-transition	run	64b8882	cd273b2ff33c4a22	exit 0, 4 s	holds
+2026-12-19T20:06:42Z	hc-transition	sync	64b8882	cd273b2ff33c4a22	re-ran beta reliability and property checks after 64b8882; 150 focused checks pass	holds
+2026-12-19T20:06:42Z	hc-precondition	run	64b8882	e35c96202a17c619	exit 0, 4.1 s	holds
+2026-12-19T20:06:46Z	hc-precondition	sync	64b8882	e35c96202a17c619	re-ran beta reliability and property checks after 64b8882; 150 focused checks pass	holds
+2026-12-19T20:06:46Z	hc-postcondition	run	64b8882	97d29b56dcea17d2	exit 0, 4.5 s	holds
+2026-12-19T20:06:51Z	hc-postcondition	sync	64b8882	97d29b56dcea17d2	re-ran beta reliability and property checks after 64b8882; 150 focused checks pass	holds
+2026-12-19T20:06:51Z	hc-invariant	run	64b8882	030b64ce41279aef	exit 0, 3.3 s	holds
+2026-12-19T20:06:54Z	hc-invariant	sync	64b8882	030b64ce41279aef	re-ran beta reliability and property checks after 64b8882; 150 focused checks pass	holds
+2026-12-19T20:06:54Z	hc-liveness	run	64b8882	32008d8b64a672f3	exit 0, 3.2 s	holds
+2026-12-19T20:06:58Z	hc-liveness	sync	64b8882	32008d8b64a672f3	re-ran beta reliability and property checks after 64b8882; 150 focused checks pass	holds
+2026-12-19T20:07:25Z	hc-state	mutate	64b8882	d7a5b8a616cf0216	killed 3, survived 5, invalid 0. 8 planted of 5061 possible, seed 1. Report in verify/mutation/hc-state.txt	killed 3 of 8
+2026-12-19T20:07:44Z	hc-transition	mutate	64b8882	cd273b2ff33c4a22	killed 5, survived 3, invalid 0. 8 planted of 11382 possible, seed 1. Report in verify/mutation/hc-transition.txt	killed 5 of 8
+2026-12-19T20:08:00Z	hc-precondition	mutate	64b8882	e35c96202a17c619	killed 6, survived 2, invalid 0. 8 planted of 10605 possible, seed 1. Report in verify/mutation/hc-precondition.txt	killed 6 of 8
+2026-12-19T20:08:29Z	hc-postcondition	mutate	64b8882	97d29b56dcea17d2	killed 2, survived 6, invalid 0. 8 planted of 4284 possible, seed 1. Report in verify/mutation/hc-postcondition.txt	killed 2 of 8
+2026-12-19T20:08:52Z	hc-invariant	mutate	64b8882	030b64ce41279aef	killed 4, survived 4, invalid 0. 8 planted of 7347 possible, seed 1. Report in verify/mutation/hc-invariant.txt	killed 4 of 8
+2026-12-19T20:09:08Z	hc-liveness	mutate	64b8882	32008d8b64a672f3	killed 6, survived 2, invalid 0. 8 planted of 5392 possible, seed 1. Report in verify/mutation/hc-liveness.txt	killed 6 of 8

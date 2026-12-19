@@ -1,16 +1,17 @@
 $ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
 mutate hc-invariant
 files src/overview.ts, src/pi/guidance.ts, src/pi/runtime.ts
-planted 8 of 7148 possible edits (sampled, seed 1, at most 8).
-killed    5. The check failed on a planted defect.
-survived  3. The check passed with the defect in place.
+planted 8 of 7347 possible edits (sampled, seed 1, at most 8).
+killed    4. The check failed on a planted defect.
+survived  4. The check passed with the defect in place.
 invalid   0. The edit left code that does not parse, so it was not run.
-score     5 of 8 caught of the defects that ran, 62.5%.
+score     4 of 8 caught of the defects that ran, 50%.
 
 survivors. Each is a defect the check did not notice.
-  src/pi/runtime.ts:209  word: 'reject' becomes 'C'
-  src/pi/runtime.ts:3814  number: 0 becomes 1
-  src/pi/runtime.ts:3902  condition: (await existing.commit((tx) => tx.conversation(id), ctx))?.owner becomes false
+  src/overview.ts:110  word: 'cancelled' becomes 'open'
+  src/overview.ts:299  word: 'UTC' becomes 'in_progress'
+  src/pi/runtime.ts:1146  word: 'list_remove' becomes 'C'
+  src/pi/runtime.ts:1314  word: 'update' becomes 'C'
 
 next. Read each survivor: is it a gap in the check, or an edit that changes nothing? For a gap, add a case that fails with that defect in, then run this again. --min <percent> makes a lower score exit 1.
 
@@ -20,11 +21,11 @@ Edits are single and come from a fixed list, so a defect that needs two is not m
 The automatic edits read JavaScript and TypeScript. --edits takes a list of edits for any other language.
 
 every defect
-  killed    src/pi/guidance.ts:47  word: '2-digit' becomes 'longOffset'. exit 2
-  killed    src/pi/runtime.ts:162  word: 'reminder_create' becomes 'memory_recall'. exit 1
-  survived  src/pi/runtime.ts:209  word: 'reject' becomes 'C'
-  killed    src/pi/runtime.ts:294  word: 'failed' becomes 'A'. exit 2
-  killed    src/pi/runtime.ts:2371  word: 'unsafe' becomes 'memory_save'. exit 2
-  survived  src/pi/runtime.ts:3814  number: 0 becomes 1
-  survived  src/pi/runtime.ts:3902  condition: (await existing.commit((tx) => tx.conversation(id), ctx))?.owner becomes false
-  killed    src/pi/runtime.ts:3976  condition: recent && UserEntry.is(recent) becomes true. exit 2
+  survived  src/overview.ts:110  word: 'cancelled' becomes 'open'
+  survived  src/overview.ts:299  word: 'UTC' becomes 'in_progress'
+  survived  src/pi/runtime.ts:1146  word: 'list_remove' becomes 'C'
+  survived  src/pi/runtime.ts:1314  word: 'update' becomes 'C'
+  killed    src/pi/runtime.ts:3017  word: 'reminder_create' becomes 'remember'. exit 2
+  killed    src/pi/runtime.ts:3058  word: 'complete' becomes 'C'. exit 2
+  killed    src/pi/runtime.ts:3155  word: 'search' becomes 'memory_recall'. exit 2
+  killed    src/pi/runtime.ts:3158  word: 'update' becomes 'A'. exit 2

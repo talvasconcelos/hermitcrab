@@ -1,8 +1,9 @@
 # made by 100x verify mutate
 # command: npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
-# defect: src/memory/store.ts:1007 condition: raw && record(raw).id === recordId becomes true
+# defect: src/memory/store.ts:316 condition: !pending becomes false
 # exit: 2
-# digest: be0c32b1a12e23f6
-FAIL  hc-postcondition. a planted defect made the check fail at src/memory/store.ts:1007: condition: raw && record(raw).id === recordId becomes true (exit 2)
-src/memory/store.ts(1007,40): error TS2345: Argument of type 'Buffer<ArrayBufferLike> | undefined' is not assignable to parameter of type 'string | Buffer<ArrayBufferLike>'.
+# digest: f64ae475b73c10b6
+FAIL  hc-postcondition. a planted defect made the check fail at src/memory/store.ts:316: condition: !pending becomes false (exit 2)
+src/memory/store.ts(319,48): error TS2345: Argument of type 'Buffer<ArrayBufferLike> | undefined' is not assignable to parameter of type 'string | Buffer<ArrayBufferLike>'.
   Type 'undefined' is not assignable to type 'string | Buffer<ArrayBufferLike>'.
+src/memory/store.ts(326,31): error TS18048: 'pending' is possibly 'undefined'.
