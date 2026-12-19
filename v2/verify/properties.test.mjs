@@ -160,6 +160,20 @@ test('P3 preconditions: stale, ambiguous and collapsing corrections are refused 
     ),
     /whole multi-sentence paragraph/,
   );
+  await assert.rejects(
+    store.correct(
+      record.id,
+      before.revision,
+      'Sophie has soccer practice Tuesday at 5:30 at Cedar Park and games Saturday mornings. Mateo has piano with Ms. Kim Wednesday at 4:15.',
+      't',
+      'pi:t',
+      {
+        append: false,
+        replace: 'Mateo has piano with Ms. Kim Monday at 4:15.',
+      },
+    ),
+    /must not repeat the record/,
+  );
   assert.deepEqual(store.show(record.id), before);
 });
 
@@ -184,6 +198,20 @@ test('P4 postconditions: correction keeps siblings, adds provenance and undo res
   assert.equal(store.show(record.id).body, corrected);
   const provenance = store.provenance(record.id);
   assert.deepEqual(provenance, ['fixture:family', 'pi:task']);
+  await store.undo(record.id);
+  assert.deepEqual(store.show(record.id), before);
+  const whole = await store.correct(
+    record.id,
+    before.revision,
+    corrected,
+    'task2',
+    'pi:task2',
+    { append: false, replace: 'Mateo has piano with Ms. Kim Monday at 4:15.' },
+  );
+  assert.equal(whole.status, 'corrected');
+  assert.equal(store.show(record.id).body, corrected);
+  assert.equal(corrected.split('Sophie has soccer practice').length, 2);
+  assert.equal(corrected.split('June is at preschool').length, 2);
   await store.undo(record.id);
   assert.deepEqual(store.show(record.id), before);
 });
