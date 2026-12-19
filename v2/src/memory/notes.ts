@@ -51,6 +51,18 @@ export function splitSentences(text: string) {
     .filter(Boolean);
 }
 
+// Exact sentence offsets in the original text, with edge whitespace excluded.
+export function sentenceSpans(text: string) {
+  const spans: { start: number; end: number; text: string }[] = [];
+  for (const { index, segment } of sentences.segment(text)) {
+    const text = segment.trim();
+    if (!text) continue;
+    const start = index + segment.indexOf(text);
+    spans.push({ start, end: start + text.length, text });
+  }
+  return spans;
+}
+
 export function canonicalClaim(text: string) {
   // Retrieval tokens discard signs, accents and punctuation. Evidence must not.
   return text.normalize('NFC').trim().replace(/\s+/gu, ' ');

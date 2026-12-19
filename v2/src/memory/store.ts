@@ -56,6 +56,7 @@ import {
   composeClaimsBody,
   containsTokens,
   residualText,
+  sentenceSpans,
   dedupeClaimsDetailed,
   type ClaimRelation,
   fold,
@@ -1334,6 +1335,7 @@ export class MemoryStore {
       .slice(0, limit)
       .map(({ fact, matched }) => ({
         ...memorySummary(fact),
+        body: fact.body,
         excerpt: matchedExcerpt(fact.body, matched, context !== undefined),
       }));
   }
@@ -2563,21 +2565,66 @@ export class MemoryStore {
           next = `${fact.body.trimEnd()}\n\n${body.trim()}`;
         } else if (chat) {
           // Scope the edit inside the revision check. Keep separators and every
-          // unrelated paragraph verbatim, without asking the model to copy them.
+          // unrelated paragraph or sentence verbatim, without asking the model
+          // to copy them.
           const parts = fact.body.split(/(\r?\n[ \t]*\r?\n)/u);
-          if (parts.length > 1 || chat.replace !== undefined) {
-            const matches = parts.flatMap((part, i) =>
-              i % 2 === 0 && part.trim() && part.trim() === chat.replace?.trim()
-                ? [i]
+          if (chat.replace !== undefined) {
+            const target = chat.replace.trim();
+            const paragraphs = parts.flatMap((part, index) =>
+              index % 2 === 0 && part.trim() && part.trim() === target
+                ? [index]
                 : [],
             );
-            if (matches.length !== 1)
+            const sentenceMatches = parts.flatMap((part, index) => {
+              if (index % 2 !== 0 || !part.trim() || paragraphs.includes(index))
+                return [];
+              const spans = sentenceSpans(part);
+              const starts = new Set(spans.map((span) => span.start));
+              const ends = new Set(spans.map((span) => span.end));
+              const out: { part: number; start: number; end: number }[] = [];
+              for (
+                let at = part.indexOf(target);
+                at >= 0;
+                at = part.indexOf(target, at + 1)
+              ) {
+                const end = at + target.length;
+                if (starts.has(at) && ends.has(end))
+                  out.push({ part: index, start: at, end });
+              }
+              return out;
+            });
+            if (paragraphs.length + sentenceMatches.length !== 1)
               refuse(
-                'Nothing changed. Set replace to one unique complete old paragraph from memory_inspect, and body to the new user text. Never replace the entire multi-paragraph record.',
+                'Nothing changed. Set replace to one unique complete old paragraph or sentence from memory_inspect, and body to the new user text. Never replace the entire multi-paragraph record.',
                 'bad_argument',
               );
-            parts[matches[0]] = body;
-            next = parts.join('');
+            if (paragraphs.length === 1) {
+              const oldParagraph = parts[paragraphs[0]!]!;
+              if (
+                splitSentences(oldParagraph).length > 1 &&
+                splitSentences(body).length <
+                  splitSentences(oldParagraph).length
+              )
+                refuse(
+                  'Nothing changed. Replace one exact old sentence instead of the whole multi-sentence paragraph so its neighbours stay; set replace to that sentence from memory_inspect.',
+                  'bad_argument',
+                );
+              parts[paragraphs[0]!] = body;
+              next = parts.join('');
+            } else {
+              const match = sentenceMatches[0]!;
+              const part = parts[match.part]!;
+              parts[match.part] =
+                part.slice(0, match.start) +
+                body.trim() +
+                part.slice(match.end);
+              next = parts.join('');
+            }
+          } else if (parts.length > 1) {
+            refuse(
+              'Nothing changed. Multi-paragraph corrections require replace set to one unique complete old paragraph or sentence from memory_inspect.',
+              'bad_argument',
+            );
           }
         }
         if (next.length > 32_768) refuse('invalid correction body');
