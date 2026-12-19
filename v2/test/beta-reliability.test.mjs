@@ -406,9 +406,9 @@ test('beta guidance: document-truth, availability and timing rules stay in the p
   assert.ok(prompt.fixed.includes('never invent'));
   assert.match(prompt.fixed, /save the fact itself with memory_save/);
   assert.match(prompt.fixed, /never ask the user to repeat a sentence/);
-  assert.match(prompt.fixed, /save standing constraints and decision rules/);
-  assert.match(prompt.fixed, /never offer to rename a fixed title/);
-  assert.match(prompt.fixed, /state each unique reminder once/);
+  assert.match(prompt.fixed, /constraint or decision rule/);
+  assert.match(prompt.fixed, /fixed titles never change and are never renamed/);
+  assert.match(prompt.fixed, /count each unique reminder once/);
   assert.match(prompt.fixed, /do not invent calendar dates/);
   assert.match(prompt.fixed, /never assign a pickup, ride or supervision duty/);
   assert.match(
