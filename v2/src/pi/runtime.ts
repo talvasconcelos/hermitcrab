@@ -1424,7 +1424,7 @@ export async function openRuntime(
               ? ` Copy one of these exact sentences: ${JSON.stringify(candidates)}.`
               : '';
             refuse(
-              `Select one unique exact span copied character-for-character from the current user message, excluding Markdown quotes and fences, or supply evidence copied character-for-character from one complete user sentence that supports a reworded body. Nothing was changed.${hint} If no exact span fits, ask the user for one complete sentence.`,
+              `Select one unique exact span copied character-for-character from the current user message, excluding Markdown quotes and fences, or supply evidence copied character-for-character from exactly one complete user sentence (not two) that supports a reworded body. Nothing was changed.${hint} If no exact span fits, ask the user for one complete sentence.`,
               'bad_argument',
             );
           }
@@ -2036,11 +2036,11 @@ export async function openRuntime(
       tools.push(
         defineTool({
           name: 'remember',
-          description: `Save one durable detail about the user from their own words: a routine, commitment, standing preference, or goal that will matter in a later conversation. Pass one complete sentence copied from the current user message. The host stores that exact sentence with provenance; a near-copy is resolved to the original. ${durableClaimExclusions}`,
+          description: `Save one durable detail about the user from their own words: a routine, commitment, standing preference, or goal that will matter in a later conversation. Pass exactly one complete sentence copied from the current user message; if the user gives several sentences, call once per sentence. The host stores that exact sentence with provenance; a near-copy is resolved to the original. ${durableClaimExclusions}`,
           parameters: obj({
             sentence: str({
               description:
-                'One complete sentence from the current user message.',
+                'Exactly one complete sentence from the current user message, never two sentences combined.',
             }),
           }),
           replay: 'unsafe',
@@ -2057,7 +2057,7 @@ export async function openRuntime(
                 );
                 if (!sentence)
                   refuse(
-                    'current user sentence required: copy one complete sentence from this message',
+                    'current user sentence required: copy exactly one complete sentence (not two) from this message',
                     'bad_argument',
                   );
                 if (!store.backgroundFilter().allows(sentence))
@@ -2867,7 +2867,7 @@ export async function openRuntime(
         defineTool({
           name: 'reminder_list',
           description:
-            'Inspect reminders or one exact reminder ID. Schedule status and last delivery are separate. A completed schedule does not confirm delivery. Delivered means the transport accepted the message. It does not show whether anyone read it. Inert notes have no executable schedule.',
+            'Inspect reminders or one exact reminder ID, including active, paused and completed reminders with schedule, status and last delivery. Schedule status and last delivery are separate. A completed schedule does not confirm delivery. Delivered means the transport accepted the message. It does not show whether anyone read it. Inert notes have no executable schedule. Convert due times to the user’s local time zone from Host context when reporting them.',
           parameters: obj({ id: opt(str()) }),
           replay: 'safe',
           execute: (args, api) =>
@@ -2951,7 +2951,7 @@ export async function openRuntime(
             description:
               name === 'schedule_action'
                 ? 'Schedule explicitly requested work, such as checking open tasks every hour. The assistant runs a bounded read-only workspace check at each due time and reports to this same conversation. Put the instruction to execute in body, never the current results or a prefabricated report. Use reminder_create for a saved message. Recurring actions require at least 300 seconds. Set kind to the JSON string "at" with at a UTC timestamp ending in Z, or "every" with seconds an integer interval. Do not embed extra quote characters in enum values or timestamps; do not supply both schedules. After schema feedback, fix the invalid field before retrying.'
-                : 'Send body. For an ordinary reminder, omit exactBody. Put only the activity in title and body; keep delivery date and time in the schedule only. Preserve event details. Set exactBody only to copy one fenced text block or one quoted span. Resolve today and tomorrow using the supplied local date and profile timezone. Schedule a clear request immediately. Use at (ISO time in the profile timezone or UTC ending in Z), every (integer seconds), or calendar (local_time, optional days). To remind before an event, use kind at with event_at and remind_before (whole minutes), omitting at. event_at uses the same timestamp format as at. Convert explicit times in other timezones to UTC. Ask for the event time if unknown. For a reminder-only request create only this reminder. Set task_to_close to an unfinished task UUID to cancel it with the reminder; a host preview needs /confirm in this chat within five minutes. Use schedule_action for work. On schema errors, fix the invalid field before retrying.',
+                : 'Send body. For an ordinary reminder, omit exactBody. Put only the activity in title and body; keep delivery date and time in the schedule only. Preserve event details. Set exactBody only to copy one fenced text block or one quoted span. Resolve today and tomorrow using the supplied local date and profile timezone. Schedule a clear request immediately. Use at (ISO time in the profile timezone or UTC ending in Z), every (integer seconds), or calendar (local_time, optional days). To remind before an event, use kind at with event_at and remind_before (whole minutes), omitting at. event_at uses the same timestamp format as at. Convert explicit times in other timezones to UTC. Ask for the event time if unknown. For a reminder-only request create only this reminder. Never call with placeholder, test or probe text to inspect, test or count reminders; discover reminder_list with tool_search by name and inspect it instead. Set task_to_close to an unfinished task UUID to cancel it with the reminder; a host preview needs /confirm in this chat within five minutes. Use schedule_action for work. On schema errors, fix the invalid field before retrying.',
             parameters: obj({
               title: str(),
               body: str(),

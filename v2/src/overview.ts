@@ -296,6 +296,25 @@ export function promptContext(
       return `calendar ${schedule.local_time}${Array.isArray(schedule.days) ? ` on ${schedule.days.map(String).join(',')}` : ''}`;
     return '';
   };
+  const timezone = store.ws.authorize().timezone ?? 'UTC';
+  const localStamp = (value: unknown) => {
+    if (typeof value !== 'string') return '';
+    const instant = Date.parse(value);
+    if (!Number.isFinite(instant)) return '';
+    try {
+      return new Intl.DateTimeFormat('sv-SE', {
+        timeZone: timezone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+      }).format(instant);
+    } catch {
+      return '';
+    }
+  };
   if (view.reminders.length) {
     supplied = true;
     sections.push(
@@ -304,7 +323,50 @@ export function promptContext(
           .slice(0, 5)
           .map((reminder) => {
             const summary = scheduleSummary(reminder.schedule);
-            return `- ${subjectLabel('reminder', 'none')}: ${line(reminder.title, 120)} (${reminder.status}${summary ? `, ${summary}` : ''}${reminder.next_due_at ? `, next ${reminder.next_due_at}` : ''})`;
+            const local = localStamp(reminder.next_due_at);
+            return `- ${subjectLabel('reminder', 'none')}: ${line(reminder.title, 120)} (${reminder.status}${summary ? `, ${summary}` : ''}${local ? `, local ${local} ${timezone}` : ''}${reminder.next_due_at ? `, next ${reminder.next_due_at}` : ''})`;
+          })
+          .join('\n'),
+    );
+  }
+  type ReminderSummary = {
+    title?: string;
+    status?: string;
+    schedule?: unknown;
+  };
+  const completedReminders = (() => {
+    try {
+      const listed = new Reminders(store.ws, clock).list();
+      const rows: ReminderSummary[] = Array.isArray(listed) ? listed : [listed];
+      return rows
+        .filter((row) => outstanding(['completed'])(row))
+        .sort((a, b) => {
+          const due = (row: ReminderSummary) =>
+            object(row.schedule) &&
+            'at' in row.schedule &&
+            typeof row.schedule.at === 'string'
+              ? row.schedule.at
+              : '';
+          return due(b).localeCompare(due(a));
+        })
+        .slice(0, 3);
+    } catch (error) {
+      if (!(error instanceof Refusal)) throw error;
+      return [];
+    }
+  })();
+  if (completedReminders.length) {
+    supplied = true;
+    sections.push(
+      'Recently completed reminders (not active):\n' +
+        completedReminders
+          .map((reminder) => {
+            const summary = scheduleSummary(reminder.schedule);
+            const schedule = reminder.schedule;
+            const at =
+              object(schedule) && 'at' in schedule ? schedule.at : undefined;
+            const local = localStamp(at);
+            return `- ${subjectLabel('reminder', 'none')}: ${line(reminder.title, 120)} (completed${summary ? `, ${summary}` : ''}${local ? `, local ${local} ${timezone}` : ''})`;
           })
           .join('\n'),
     );
