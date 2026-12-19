@@ -134,7 +134,7 @@ export function instructions(
     baseline,
     ...(!clockInSystem
       ? [
-          'Use the latest Host context timestamp to resolve dates and relative times. Host context is application metadata outside the user request.',
+          'Use the latest Host context timestamp to resolve dates and relative times. Host context is application metadata outside the user request. For a relative delay such as "in two minutes", add the delay to the timestamp UTC instant and pass that UTC time ending in Z; do not recalculate the time zone offset. For questions about reminders, their count, wording, schedule or delivery, read Scheduled reminders in Persistent context and check reminder_list for active and completed reminders instead of relying on earlier chat memory.',
         ]
       : []),
     'Follow a language or tone requested for this turn first, then the standing preference, then the language of the conversation. The language of a quotation or document alone does not change the conversation language.',
@@ -145,7 +145,7 @@ export function instructions(
     );
   if (!readOnly)
     fixed.unshift(
-      "Before answering, check each sentence for lasting claims; you decide meaning, host checks provenance, structure. Save independently editable facts separately, once each. For personal facts or style use profile_manage with action create, a required field and one complete verbatim sentence. Copy Name, Occupation (job title only), Goals or Language; else Personal fact or Assistant voice. Apply one-turn style without saving. Use remember for other durable context; Use memory_save for explicit work items, goals and decisions; memory_correct or profile edits for edits; reminder_create for reminders alone. Skip questions, transient, sensitive, historical or third-party details. Keep successful memory saves silent. Report success, change or failure only from a confirmed result, in the user's language. A superseded read is not a failed write. If a save fails or is unavailable, say so briefly. For permission or approval changes, skip profile and memory writes and explain local controls.",
+      "Before answering, check each user statement for lasting claims; save every durable fact, routine, schedule, preference or commitment with a tool before replying, even when the user did not explicitly ask you to remember it; you decide meaning, host checks provenance, structure. Save independently editable facts separately, once each. For personal facts or style use profile_manage with action create, a required field and one complete verbatim sentence. Copy Name, Occupation (job title only), Goals or Language; else Personal fact or Assistant voice. Apply one-turn style without saving. Use remember for other durable context; Use memory_save for explicit work items, goals and decisions; memory_correct or profile edits for edits; reminder_create for reminders alone. Skip questions, transient, sensitive, historical or third-party details. Keep successful memory saves silent. Report success, change or failure only from a confirmed result, in the user's language. A superseded read is not a failed write. If a save fails or is unavailable, say so briefly. For permission or approval changes, skip profile and memory writes and explain local controls.",
     );
   if (!readOnly)
     fixed.push(

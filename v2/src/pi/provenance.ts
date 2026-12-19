@@ -1,3 +1,5 @@
+import { sentenceUnits } from '../memory/notes.js';
+
 // Markdown quote and fence boundaries represent supplied material, not authority.
 export function directUserText(message: string) {
   let fence: string | undefined;
@@ -57,14 +59,10 @@ export function searchTerms(text: string) {
     .map(({ segment }) => segment);
 }
 
-const sentences = new Intl.Segmenter('und', { granularity: 'sentence' });
-
 export function sourceSentences(source: string) {
   const direct = directUserText(source).trim();
   if (!userRequest(source, direct)) return [];
-  return [...sentences.segment(direct)]
-    .map(({ segment }) => segment.trim())
-    .filter(Boolean);
+  return sentenceUnits(direct).map(({ text }) => text);
 }
 
 // Resolve a model's near-copy to the one complete sentence it identifies, so a
@@ -78,8 +76,8 @@ export function resolvedSentence(source: string, claim: string) {
   if (!wanted) return undefined;
   const matches = [
     ...new Set(
-      [...sentences.segment(direct)]
-        .map(({ segment }) => segment.trim())
+      sentenceUnits(direct)
+        .map(({ text }) => text)
         .filter((text) => {
           const normalized = normalize(text);
           const words = [...searchWords.segment(wanted)].filter(
@@ -104,8 +102,6 @@ export function sourceSentence(source: string, evidence: string) {
   return (
     Boolean(text) &&
     Boolean(userRequest(source, direct)) &&
-    [...sentences.segment(direct)].some(
-      ({ segment }) => segment.trim() === text,
-    )
+    sentenceUnits(direct).some(({ text: sentence }) => sentence === text)
   );
 }
