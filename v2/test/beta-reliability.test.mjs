@@ -1111,6 +1111,73 @@ test('beta correction: a whole-record body keeps every sibling sentence once', a
   );
 });
 
+test('beta correction: a whole-record body without replace gets an append retry hint', async (t) => {
+  const { store } = fixture(t);
+  const record = await store.create({
+    category: 'facts',
+    title: "Kids' weekly schedule",
+    body: familyBody,
+    source: 'fixture:family',
+  });
+  const before = store.show(record.id);
+  const prompt =
+    "Also, June's preschool is Monday, Wednesday, and Friday, so she doesn't need a pickup Tuesday. Chris does her Wednesday pickup at 3; I do Monday and Friday.";
+  const pickupSentence =
+    'Chris does her Wednesday pickup at 3; I do Monday and Friday.';
+  let hint = '';
+  mockProvider(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user')
+      return sse(
+        {
+          tool: 'memory_correct',
+          args: {
+            id: record.id,
+            revision: before.revision,
+            body: `${familyBody} ${pickupSentence}`,
+            evidence: pickupSentence,
+          },
+        },
+        'tool_calls',
+      );
+    if (last.role === 'tool') {
+      if (!hint) {
+        hint = textOf(last);
+        return sse(
+          {
+            tool: 'memory_correct',
+            args: {
+              id: record.id,
+              revision: before.revision,
+              append: pickupSentence,
+            },
+          },
+          'tool_calls',
+        );
+      }
+      return sse('Updated.');
+    }
+    return sse('No action.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const result = await runtime.turn({
+      request: 'beta-whole-body-hint',
+      prompt,
+    });
+    assert.equal(result.status, 'done');
+    assert.equal(result.receipt, 'Updated.');
+  } finally {
+    await runtime.close();
+  }
+  assert.match(hint, /append set to one verbatim sentence/);
+  assert.match(hint, /Chris does her Wednesday pickup/);
+  const after = store.show(record.id);
+  assert.ok(after.body.endsWith(`\n\n${pickupSentence}`));
+  assert.ok(after.body.startsWith(familyBody));
+  assert.equal(after.body.split('Sophie has soccer practice').length, 2);
+});
+
 test('beta correction: a body that repeats an unchanged sentence is refused', async (t) => {
   const { store } = fixture(t);
   const record = await store.create({
