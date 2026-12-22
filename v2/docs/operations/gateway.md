@@ -112,7 +112,7 @@ The gateway takes an operating-system lease on the workspace directory for its e
 workspace already has a writer
 ```
 
-This is expected. The lease prevents two processes from writing the same settings, schedules and session state. Read-only commands do not take the lease and keep working while the gateway runs. Two state-changing commands can still be used: `hc forget` and `hc restore` are routed through the running gateway instead of refusing, and `hc approve shell-effect` can be issued over the local channel.
+This is expected. The lease prevents two processes from writing the same settings, schedules and session state. Read-only commands do not take the lease and keep working while the gateway runs. Two state-changing commands can still be used: `hc forget` and `hc restore` are routed through the running gateway instead of refusing.
 
 Rules that follow from the lease:
 
@@ -150,7 +150,7 @@ Commands that need the gateway stopped:
 | `hc tick` | Processes due reminders and one Sleep pass synchronously when idle and in budget. |
 | Record changes: `hc save`, `hc correct`, `hc undo`, `hc status ID VALUE`, `hc list ...` changes, `hc store ... save|remove`, `hc journal append`, `hc index rebuild` | They change the vault or its metadata. |
 | `hc reminder add|pause|resume|cancel` | They change schedule state. Creating and changing reminders through chat works while the gateway runs. |
-| `hc archive export|import`, `hc purge`, `hc approve` (except `approve shell-effect`) | These are owner administration and approval flows. |
+| `hc archive export|import`, `hc purge`, `hc approve` | These are owner administration and approval flows. |
 | `hc turn`, `hc resume`, `hc session turn|resume|new|reset` | They open the session runtime directly. |
 | `hc onboarding pause|resume|complete|reset`, `hc users add|suspend|resume|archive|restore|model|hosted` | Identity administration. |
 

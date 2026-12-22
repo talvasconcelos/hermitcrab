@@ -12,7 +12,7 @@ It has two layers. Module-level tests call the compiled TypeScript directly. End
 
 The suite must stay runnable on a machine with no model credentials, no network and no messaging accounts:
 
-- **No live model calls.** A scripted provider built on the Pi AI test doubles answers with canned messages and tool calls. Its fixture format lets a test ask for a specific tool, a correction, a specific number of tool rounds, a cut-off answer or a write. Other tests use an in-process OpenAI-compatible SSE fixture response to exercise the provider format.
+- **No live model calls.** A scripted provider built on the Pi AI test doubles answers with canned messages and tool calls. Its fixture format lets a test ask for a specific tool, a correction, a specific number of tool rounds, a cut-off answer or a write. The test-only provider lives in `test/support/scripted.ts`, compiles to the ignored `dist-test/` directory for the offline suite and is not included in the package archive; the installed program refuses a `scripted` model reference. Other tests use an in-process OpenAI-compatible SSE fixture response to exercise the provider format.
 - **No real provider credentials.** Tests clear provider and channel environment variables and pass their own minimal environment. CI additionally exports empty strings for the hosted-model key, the Telegram token and the Nostr key file, so an inherited credential cannot silently change a result.
 - **No real data.** Every test copies or creates a fixture home under the system temporary directory and deletes it afterwards. Synthetic markers such as a canary phrase make a leak visible. Nothing reads `~/.hermitcrab`.
 - **No channel or relay traffic.** Channel tests use synthetic configuration and injected transports. A live channel check is separate acceptance work.
@@ -25,19 +25,19 @@ All test files live in `test/` and use Node's built-in test runner. They import 
 | Area | Files | What is asserted |
 | --- | --- | --- |
 | CLI and operator commands | `operator.test.mjs`, `parity.test.mjs` | Command output contracts, JSON mode, model registry operations, doctor and status reporting, user administration, everyday behavior end to end |
-| Admission and channels | `m6-admission.test.mjs`, `local.test.mjs`, `followup.test.mjs` | Binding validation, duplicate and unbound senders, serialized inbox handling, restart and replay, reply retries, gateway lifecycle and socket permissions |
+| Admission and channels | `channel-admission.test.mjs`, `local.test.mjs`, `followup.test.mjs` | Binding validation, duplicate and unbound senders, serialized inbox handling, restart and replay, reply retries, gateway lifecycle and socket permissions |
 | Privacy gates | `privacy-gate.test.mjs` | Unbound sender gets no reply, typing indicator, session or receipt; a second principal cannot read or replay data; retrieved-document instructions cause no effect; a denied file effect stays denied after restart |
-| Turns, sessions, transcripts | `cutover-durable.test.mjs`, `m2.test.mjs`, `m71-turns.test.mjs`, `m655*.test.mjs`, `m65.test.mjs` | Session references, targeted entry reads, transcript search and export, reset behavior, usage accounting, interrupted-turn recovery |
-| Memory, suppression, recall | `m1.test.mjs`, `m3-stores.test.mjs`, `m72-profiles.test.mjs`, `profile-create.test.mjs`, `beta-reliability.test.mjs` | Save provenance, deduplication, correction, versions, forget and restore, suppression across prompts and requests, profile caps and sourced profile entries; exact sentence correction inside multi-fact records, full-body recall, fresh-chat honesty, reminder receipts and busy-context reminder visibility |
-| Stores, lists, archive | `m3-stores.test.mjs`, `m5.test.mjs` | Record creation, checklists, lifecycle status, purge approvals, archive export and import, journal append |
-| Reminders and scheduling | `m4-e2e.test.mjs`, `m4-scheduler.test.mjs`, `m655d.test.mjs` | One-time, lead-time, interval and calendar schedules; DST and calendar gaps; occurrence receipts; no duplicate delivery across restart; scheduled read-only actions |
-| Sleep learning | `m65-background.test.mjs`, `m4-e2e.test.mjs`, `m7.test.mjs`, `h10.test.mjs` | Admission/budget/idle windows, shared evidence, model pinning, no fallback from local to hosted, recovery and configuration cutover, idempotent journal, interrupted job handling |
+| Turns, sessions, transcripts | `cutover-durable.test.mjs`, `sessions-and-archives.test.mjs`, `turn-limits.test.mjs`, `source-links.test.mjs`, `source-recovery.test.mjs` | Session references, targeted entry reads, transcript search and export, reset behavior, usage accounting, interrupted-turn recovery |
+| Memory, suppression, recall | `record-inspection.test.mjs`, `store-writes.test.mjs`, `profiles.test.mjs`, `profile-create.test.mjs`, `memory-reliability.test.mjs`, `correction-evidence.test.mjs` | Save provenance, deduplication, reason-based correction, versions, forget and restore, suppression across prompts and requests, profile caps and sourced profile entries; targeted correction inside multi-fact records, full-body recall, fresh-chat honesty, reminder receipts and busy-context reminder visibility |
+| Stores, lists, archive | `store-writes.test.mjs`, `checklists-and-lifecycle.test.mjs` | Record creation, checklists, lifecycle status, purge approvals, archive export and import, journal append |
+| Reminders and scheduling | `reminder-delivery.test.mjs`, `scheduling.test.mjs`, `daily-conversations.test.mjs` | One-time, lead-time, interval and calendar schedules; DST and calendar gaps; occurrence receipts; no duplicate delivery across restart; scheduled read-only actions |
+| Sleep learning | `background-learning.test.mjs`, `reminder-delivery.test.mjs`, `onboarding.test.mjs`, `memory-review.test.mjs` | Admission/budget/idle windows, shared evidence, model pinning, no fallback from local to hosted, recovery and configuration cutover, idempotent journal, interrupted job handling |
 | Models and providers | `providers.test.mjs`, `local.test.mjs` | Provider catalog and auth capabilities, guarded transport, native attribution, reply budget, tuning, credential file safety, hosted consent |
 | Web | `web.test.mjs` | Private and loopback destinations refused, URL validation, HTML extraction, search failure handling, ingestion provenance |
 | Backup and restore | `backup.test.mjs` | Full operational clone, encrypted archive with a passphrase, refusal on non-empty targets, verification after restore |
 | Install and packaging | `install.test.mjs` | Offline install of a packed archive, setup, gateway start and stop, tamper and digest checks |
 | Terminal | `local.test.mjs`, `terminal-cutover.test.mjs`, `backup.test.mjs` | Rendering under a real PTY, input history, cancellation, setup wizard, passphrase prompts, alternate-screen restore |
-| Proactivity boundary | `proactivity.test.mjs`, `smoke-policy.test.mjs`, `m7.test.mjs` | Legacy automated check-in settings stay inert; naming and profile writes require explicit user evidence |
+| Proactivity boundary | `proactivity.test.mjs`, `smoke-policy.test.mjs`, `onboarding.test.mjs` | Legacy automated check-in settings stay inert; naming and profile writes keep structural provenance, identity, revision and quoted/retrieved boundaries |
 
 Shared helpers:
 
@@ -64,7 +64,7 @@ A passing suite is evidence about wiring, not about the outside world.
 | Receipts, cursors and replay markers prevent duplicate work after a restart | Telegram or a relay delivers in real network conditions |
 | The CLI output and JSON contracts are stable | Terminal visuals on another terminal emulator or OS |
 | The packed archive installs offline on the test host | Installation on another distribution or architecture |
-| The sandbox refuses network and writes outside its declared effect | A hostile model or a determined user cannot abuse the local account |
+| Bubblewrap blocks outbound network access for the offline installer test | A hostile process or determined user cannot abuse the local account |
 
 Do not describe a scripted pass as live-verified. When a change touches a provider adapter, a channel client or the terminal, name the live check that was not run.
 
@@ -77,7 +77,7 @@ Do not describe a scripted pass as live-verified. When a change touches a provid
 | A completed build in `dist/` | Tests import compiled modules and fail immediately |
 | util-linux `flock` | Workspace lease tests fail |
 | Local Unix sockets | Gateway, local-socket and channel tests fail |
-| Bubblewrap and `prlimit` | Shell and sandbox tests skip; the offline installer test skips if it cannot create an isolated network namespace |
+| Bubblewrap (optional) | The offline installer test skips if it cannot create an isolated network namespace |
 | Python 3 | Pseudo-terminal tests skip |
 | At least one free CPU and modest memory | Two test-file workers are the default; use one under pressure |
 | Network | Not required and not used by the suite |
@@ -92,10 +92,10 @@ Full run, including a build:
 npm test
 ```
 
-Equivalent explicit form with the two-worker cap:
+The default runs four files concurrently and reuses Node’s compilation cache under `node_modules/.cache/node-test`. To reduce memory pressure, use fewer workers.
 
 ```sh
-npm run build && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/*.test.mjs
+HC_TEST_JOBS=2 npm test
 ```
 
 One file, after a build:
@@ -229,7 +229,7 @@ Record: `hc gateway receipts`, `hc channels status` and the transcript reference
 
 ## Flakiness guidance
 
-- Run with two workers by default. If the machine swaps or a gateway test times out, use `--test-concurrency=1` and run the suspected file alone.
+- If the machine swaps or a gateway test times out, use `HC_TEST_JOBS=1 npm test` and run the suspected file alone.
 - Prefer condition waits over sleeps: poll for the socket, the receipt or the record, with a deadline.
 - Kill children and close sockets in `t.after`. A leftover gateway from a failed test can make the next test fail with a busy workspace.
 - Use one temporary directory per test and a short base path.
@@ -239,7 +239,7 @@ Record: `hc gateway receipts`, `hc channels status` and the transcript reference
 
 ## CI expectations
 
-The repository's TypeScript CI job runs on `ubuntu-latest` for Node `22.19.0` and the current Node 24 release line. It installs `bubblewrap` and `util-linux`, smoke-checks that Bubblewrap can create an isolated network namespace, then runs `npm ci`, `npm run typecheck`, `npm run format:check` and `npm test` from the package directory. Provider and channel credentials are exported as empty strings. The job has a 30-minute timeout.
+The repository's TypeScript CI job runs on `ubuntu-latest` for Node `22.19.0` and the current Node 24 release line. It installs `bubblewrap`, smoke-checks that Bubblewrap can create an isolated network namespace, then runs `npm ci`, `npm run typecheck`, `npm run format:check` and `npm test` from the package directory. Provider and channel credentials are exported as empty strings. The job has a 30-minute timeout.
 
 Practical consequences:
 

@@ -21,16 +21,16 @@ costs only your hardware and electricity. See
 
 ## What do I need to run it?
 
-A Linux computer or server, Node.js 22.19 or newer with `npm`, util-linux
-`flock`, a terminal, and either a provider account or a local model server.
-Distribution packages can be older than 22.19, so install Node from the official
-Node.js download site or a version manager. Telegram needs a bot token and your
-numeric user ID; Nostr needs a NIP-17 client. See
-[Installation](getting-started/installation.md).
+A Linux computer or server, util-linux `flock`, a terminal, and either a
+provider account or a local model server. The beta-kit installer uses an existing
+Node.js 22.19+ with `npm`, or downloads a verified private copy for you, so you do
+not need to install Node.js manually. Building from source needs Node.js 22.19+
+and npm. Telegram needs a bot token and your numeric user ID; Nostr needs a
+NIP-17 client. See [Installation](getting-started/installation.md).
 
 ## Which models can I use?
 
-The recommended hosted route is OpenRouter with `deepseek/deepseek-v4.1-flash` or
+HermitCrab supports the full range of models available through Pi. The beta matrix uses OpenRouter with `deepseek/deepseek-v4.1-flash` or
 `thinkingmachines/inkling-2-mini`. Other providers and model IDs are available but
 not certified on this platform. A local OpenAI-compatible server is supported in
 code but not certified. See
@@ -156,9 +156,11 @@ model. Retry later, or switch models with `/new NAME`. See
 
 ## How do I install it?
 
-For now the supported path is Linux with Node.js 22.19+ and util-linux `flock`, using
-a built archive and its SHA-512 digest when downloaded over HTTPS. There is no public download link yet. See
-[Installation](getting-started/installation.md) and
+For now the supported path is Linux with util-linux `flock`. The kit installer
+supplies a verified private Node.js runtime when Node.js 22.19+ is missing. A
+private-beta tester uses a kit (`install.sh`, `SHA512SUMS` and the built archive)
+or an HTTPS URL plus its SHA-512 digest. There is no public download link yet.
+See [Installation](getting-started/installation.md) and
 [Known limitations](known-limitations.md).
 
 ## Does it support voice, email, a calendar or a web interface?

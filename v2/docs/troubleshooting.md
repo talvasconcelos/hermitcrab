@@ -35,29 +35,33 @@ locks, reset the database or paste a token into chat as a first step.
 > `hc doctor`, `hc status` and, for delivery problems, `hc reminder receipts`.
 > Never send tokens, private keys, message bodies or screenshots that show them.
 > Security issues use the repository's private reporting process
-> ([SECURITY.md](../../SECURITY.md)), not ordinary support.
+> ([SECURITY.md](https://github.com/talvasconcelos/hermitcrab/blob/main/SECURITY.md)), not ordinary support.
 
 ## Installation failed
 
-- **You see.** The installer stops with an OS, Node.js 22.19+, `npm`, util-linux
-  `flock`, archive, digest or HTTPS message, such as "Node.js 22.19 or newer is
-  required."
-- **Safe check.** `uname -s`, `node --version`, `npm --version`,
-  `command -v node npm flock`,
-  `ls -l "${HERMITCRAB_INSTALL_PREFIX:-$HOME/.local}/bin/hc"`.
-- **Recovery.** The installer needs `node`, `npm` and `flock`, with Node 22.19 or
-  newer. Distribution packages can be older, so install a current Node from the
-  official Node.js download site or a version manager and confirm
-  `node --version` and `npm --version`. Then use the archive and digest supplied
-  together, pass an absolute prefix if you want one, and set
-  `HERMITCRAB_NO_WIZARD=1` when unattended.
-- **Verify and escalate.** Check `command -v hc` and `hc --help`; escalate if the
-  installer reports a missing `dist/cli.js` or launcher after a clean reinstall.
+- **You see.** The installer stops with an OS, `flock`, archive, digest, HTTPS or
+  Node.js message, such as "No hermitcrab-*.tgz archive was found next to
+  install.sh.", "Package SHA-512 digest does not match.", "Install curl or wget
+  first" or "The downloaded Node.js archive failed its checksum check".
+- **Safe check.** Run the installer from the folder containing `install.sh`,
+  `SHA512SUMS` and the archive, or pass the archive path:
+  `bash install.sh /absolute/path/archive.tgz`. Check `uname -s`,
+  `command -v flock`, `ls -l "${HERMITCRAB_INSTALL_PREFIX:-$HOME/.local}/bin/hc"`.
+- **Recovery.** The easy installer supplies Node.js 22.19+ privately when it is
+  missing, so normally you only need Linux, `flock`, `tar` and `gzip`, plus
+  `curl` or `wget` for downloads. If the archive digest does not match, stop and
+  ask your inviter for a fresh kit through a trusted channel; never bypass the
+  check. For a local archive, keep `SHA512SUMS` in the same folder. Use
+  `HERMITCRAB_NO_PATH_SETUP=1` to skip shell profile edits and
+  `HERMITCRAB_NO_WIZARD=1` for unattended installs.
+- **Verify and escalate.** Check `command -v hc` after opening a new terminal and
+  run `hc --help`; escalate if the installer reports a missing `dist/cli.js` or
+  launcher after a clean reinstall.
 
 > **Private beta:** independent installation from a public link is not available
-> yet. Testers receive a built archive, plus its 128-character SHA-512 digest when
-> downloaded over HTTPS, then run `sh install.sh /absolute/path/archive.tgz` or
-> `sh install.sh HTTPS_URL DIGEST`. See
+> yet. Testers receive the kit (`install.sh`, `SHA512SUMS` and the built archive)
+> and run `bash install.sh` in that folder, or use an HTTPS URL with its
+> 128-character SHA-512 digest. See
 > [Installation](getting-started/installation.md).
 
 ## `hc` command not found
@@ -67,10 +71,11 @@ locks, reset the database or paste a token into chat as a first step.
 - **Likely causes.** The prefix's `bin` is not on `PATH`, or the shell was not
   restarted.
 - **Safe check.** `command -v hc; echo "$PATH"; ls -l ~/.local/bin/hc`. The
-  installer prints "Add .../bin to PATH to run hc from any directory." when it is
-  missing.
+  installer adds `~/.local/bin` to `~/.profile` and existing shell rc files when
+  needed; open a new terminal or run `export PATH="$HOME/.local/bin:$PATH"`.
 - **Recovery.** Add the prefix's `bin` to `PATH` in your shell profile, for the
-  default `export PATH="$HOME/.local/bin:$PATH"`, then open a new terminal.
+  default `export PATH="$HOME/.local/bin:$PATH"`, then open a new terminal. If
+  you skipped profile setup with `HERMITCRAB_NO_PATH_SETUP=1`, add it manually.
 - **Verify and escalate.** Confirm `command -v hc`; escalate if the launcher file
   itself is missing.
 
@@ -155,7 +160,9 @@ locks, reset the database or paste a token into chat as a first step.
   `hc profile correct TARGET ID REVISION BULLET`, `reject` or `forget`. Hide a
   record with `hc forget ID`. If a command prints `workspace already has a writer`,
   stop the gateway first (see the note above). Correcting through conversation also
-  works; the assistant must copy your exact words.
+  works. State the change in your own words. The assistant can save, copy or correct
+  information after reading a source. It composes the replacement and records a
+  short reason you can inspect and undo.
 - **Verify and escalate.** Check `hc recall QUERY` and the next conversation;
   escalate if the record cannot be corrected after `hc show ID`.
 
@@ -167,12 +174,12 @@ locks, reset the database or paste a token into chat as a first step.
   profile hit its size or item cap.
 - **Safe check.** `hc list facts`, `hc profile review`, `hc config show`,
   `hc status`.
-- **Recovery.** State it once as a complete sentence about yourself, then check
+- **Recovery.** State it plainly in your own words, then check
   `hc list facts`. If the profile is full or a section needs review, use
   `hc profile review` and its correct, reject or forget actions. Enable or
   re-pin Sleep with `hc config set background.sleep`.
 - **Verify and escalate.** Check `hc list facts` and `hc profile review`; escalate
-  if a valid sentence produces an error rather than a record.
+  if a valid statement produces an error rather than a record.
 
 ## Reminder did not arrive
 

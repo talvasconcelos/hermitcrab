@@ -121,7 +121,7 @@ hc model tune flavor output-tokens 4096
 hc model show flavor
 ```
 
-`reasoning-effort` accepts only a level that the model supports (for example `off`, `low`, `high` or `max`, depending on the model); HermitCrab checks the model's supported levels and refuses an unknown one. When no effort is set, HermitCrab sets the conversation's thinking level to `off`; some models still reason internally regardless of that setting, and a provider may interpret `off` in its own way.
+`reasoning-effort` accepts only a level that the model supports (for example `off`, `low`, `high` or `max`, depending on the model); HermitCrab checks the model's supported levels and refuses an unknown one. When no effort is set, interactive turns use `low` when the model supports it and otherwise `off`. An explicit override such as `off` or `high` is preserved. Sleep and scheduled work keep their own budgets, and a provider may interpret `off` in its own way.
 
 `output-tokens` sets the total reply ceiling per model request, including requests after a tool call and including reasoning tokens on providers that count them toward output. It is validated against the model's catalog maximum. A useful mental model: tune the ceiling, not the prompt length; the request still fails if the model's real limit is lower than the catalog value.
 
@@ -258,7 +258,7 @@ No request includes your provider credential in its body, and tool arguments are
 | --- | --- |
 | OpenRouter routes, including the flagship `deepseek/deepseek-v4.1-flash` and the smaller `thinkingmachines/inkling-2-mini` | Supported and documented for this release. Requires sign-in, an alias, hosted consent, and provider billing. |
 | The direct `deepseek` provider route | Supported. Same steps: sign in, add an alias from `provider models deepseek`, grant consent. |
-| Other providers and models present in the bundled catalog | Available to configure but not verified end to end. Check `provider list`, `provider models`, `model test` and `doctor`; prefer a small synthetic first turn. |
+| Other providers and models present in the bundled catalog | Supported through Pi. End-to-end testing varies by model. Check `provider list`, `provider models`, `model test` and `doctor`; prefer a small synthetic first turn. |
 | Local OpenAI-compatible loopback inference | Supported in code and offered by setup, but not certified on every host or model. Verify local inference yourself; see the caution above. |
 | Multi-identity provider selections and hosted consent | Implemented; a partially verified configuration. Remote channels and the scheduler still run for the owner identity only. |
 

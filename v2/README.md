@@ -14,8 +14,8 @@ things you tell it about yourself, your projects and the way you like to be help
 stay available, and you remain in control of them.
 
 > HermitCrab is in a private beta. It runs on Linux and is installed from a
-> package archive supplied to testers. There is no public download link yet. See
-> [Getting started](#getting-started).
+> kit supplied to testers with one copy-pasted command. There is no public
+> download link yet. See [Getting started](#getting-started).
 
 ## What it feels like
 
@@ -127,10 +127,11 @@ information into any assistant.
 
 - **Linux.** HermitCrab currently supports Linux. macOS and Windows are not
   supported yet.
-- **Node.js 22.19 or newer with `npm`** and the standard `flock` utility, if you
-  install from a package archive outside a package manager. Distribution packages
-  are often older than 22.19; install Node from
-  [nodejs.org](https://nodejs.org/en/download) or a version manager.
+- **The standard `flock` utility** from util-linux, present on normal Linux
+  systems.
+- **Node.js 22.19 or newer with `npm`** if you install from source. From the
+  beta kit, the installer uses an existing Node.js 22.19+ or downloads a
+  verified private copy for you, so no manual Node.js setup is needed.
 - **A model provider.** The supported and tested setup is a hosted provider with
   an API key. You can also point HermitCrab at a local OpenAI-compatible server,
   but local inference is not yet certified on this platform.
@@ -143,16 +144,47 @@ requests can cost money; nothing is sent to a model before you approve it.
 
 ## Getting started
 
-1. Install HermitCrab from the private beta package with the installer, following
-   [Installation](docs/getting-started/installation.md).
-2. Run `hc`. A fresh workspace opens a short setup wizard for the model, hosted
-   data consent and reminder time zone, then continues into your first chat.
-3. Say hello, give it something real to do, and ask it to remember a preference.
-   [Your first conversation](docs/getting-started/first-conversation.md) walks
-   through the experience.
-4. Optional: connect [Telegram](docs/getting-started/telegram.md) or
-   [Nostr](docs/getting-started/nostr.md) to reach the same assistant from your
-   phone.
+### Easy install (recommended)
+
+Put the beta kit files in one folder, open a terminal in that folder, and
+copy-paste this line:
+
+```bash
+bash install.sh
+```
+
+The installer verifies the archive against `SHA512SUMS`, sets up a private
+Node.js runtime if one is not already available, installs HermitCrab under
+`~/.local`, adds it to your shell profile when needed, and opens the setup
+wizard. The full walkthrough is in
+[Installation](docs/getting-started/installation.md).
+
+### From source (advanced users and contributors)
+
+If you already have Git, Node.js 22.19 or newer and `npm`:
+
+```bash
+git clone https://github.com/talvasconcelos/hermitcrab.git
+cd hermitcrab/v2
+npm ci && npm run build
+npm_config_prefix="$HOME/.local" npm link
+export PATH="$HOME/.local/bin:$PATH"
+hc
+```
+
+The [development guide](docs/developer-guide/development.md) has the complete
+contributor setup and test commands.
+
+### First run
+
+`hc` opens a short setup wizard for the model, hosted data consent and reminder
+time zone, then continues into your first chat. Say hello, give it something
+real to do, and ask it to remember a preference.
+[Your first conversation](docs/getting-started/first-conversation.md) walks
+through the experience. Optional: connect
+[Telegram](docs/getting-started/telegram.md) or
+[Nostr](docs/getting-started/nostr.md) to reach the same assistant from your
+phone.
 
 The [Quickstart](QUICKSTART.md) is the shortest path to a useful first
 conversation. The [documentation index](docs/README.md) has routes for everyday
@@ -187,17 +219,13 @@ HermitCrab is honest about its limits:
 - It is **not a secure vault**. Forgetting is suppression, not cryptographic
   erasure, and anyone with access to your operating-system account can read the
   workspace.
-- The **private beta is not yet installable by a normal user without help**. There
-  is no public download URL, no guided pairing for phones and no macOS or Windows
-  installer.
+- The **private beta is not yet publicly hosted**. Installing still needs the
+  beta kit from your inviter; there is no public download URL, no guided pairing
+  for phones and no macOS or Windows installer.
 - **Live model behaviour varies between providers and runs.** The repository's
   scripted checks and `hc-demo` prove the host rules, tool contracts and prompt
-  content; they do not guarantee every live model answer. The approved two-model
-  live hosted replay on build `64b8882` passed the core correction, fresh-chat
-  retrieval, honesty and reminder checks on DeepSeek V4.1 Flash and Qwen4 35B A3B;
-  remaining model-level findings are recorded in the
-  [live replay report](docs/beta-live-replay-report.md). It is not a
-  promise for every conversation.
+  content. Check important dates and assignments, and confirm saved details with
+  `/memory` before relying on them.
 
 The full list is in [Known limitations](docs/known-limitations.md).
 
@@ -207,6 +235,7 @@ The full list is in [Known limitations](docs/known-limitations.md).
 - [Quickstart](QUICKSTART.md)
 - [Everyday user guide](docs/user-guide/everyday-examples.md)
 - [Configuration and reference](docs/reference/commands.md)
+- [Changelog](CHANGELOG.md)
 - [Privacy and security](docs/privacy-and-security.md)
 - [Troubleshooting](docs/troubleshooting.md)
 - [Developer guide](docs/developer-guide/architecture.md)

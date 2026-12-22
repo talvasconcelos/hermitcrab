@@ -23,7 +23,7 @@ You can use HermitCrab without a HermitCrab account. A provider account or API k
 
 ### Hosted inference
 
-Hosted inference means the model runs on a provider's servers. HermitCrab sends the request over the network and receives the answer. This is the supported release configuration, and setup guides you through choosing a provider, signing in and approving one exact model.
+Hosted inference means the model runs on a provider's servers. HermitCrab sends the request over the network and receives the answer. Setup guides you through choosing a provider, signing in and approving one exact model.
 
 Hosted use has two consequences:
 
@@ -53,7 +53,7 @@ HermitCrab never asks you to paste a key into a conversation with the assistant.
 
 ### Recommended online path: OpenRouter
 
-The supported release configuration uses OpenRouter. Follow this path if you want a hosted model and do not already have a provider.
+This example uses OpenRouter. Follow this path if you want a hosted model and do not already have a provider.
 
 1. Create an OpenRouter account at `https://openrouter.ai`.
 2. Add credits at `https://openrouter.ai/settings/credits`. OpenRouter deducts the cost of each request from that balance.
@@ -144,7 +144,7 @@ The smaller model is usually the cheaper option, but only the provider's current
 
 ## Choosing your first model
 
-The published release configuration is OpenRouter with two models:
+HermitCrab supports the full range of models available through Pi. The beta test matrix uses two models through OpenRouter.
 
 | Choice | Model | When it makes sense |
 | --- | --- | --- |
@@ -173,12 +173,12 @@ That command prints columns for the model id, display name, context window and m
 | Tool support | Memory, reminders, lists and search are tools. A chat model that cannot call tools will not use them reliably. | Choose from the provider's chat models; setup lists chat models only and does not certify tool quality. |
 | Context window | How much conversation, memory and document text can be considered in one request. | `hc provider models <provider>`, `context` column. |
 | Output limit | How long a single answer can be before it is cut off as incomplete. | `hc provider models <provider>`, `maxTokens` column. |
-| Supported release models | DeepSeek V4.1 Flash and Inkling 2 Mini are marked `supported` in the catalog, model list and setup search; the rest of the catalog stays configurable and searchable. | `hc provider models openrouter`, `hc model list`. |
+| Beta test models | DeepSeek V4.1 Flash and Inkling 2 Mini are marked `supported` in the catalog, model list and setup search; the rest of the catalog stays configurable and searchable. | `hc provider models openrouter`, `hc model list`. |
 | Reasoning effort | Some models trade speed and cost for deeper reasoning. | `hc model tune <name> reasoning-effort VALUE` with VALUE off, low, high or max |
 | Cost and rate limits | A long task on a large model can cost more and hit limits sooner. | The provider's dashboard. |
 | Language quality | Models differ in style and non-English quality. | Your own short trials. |
 
-Reasoning effort is optional. The supported values are `off`, `low`, `high` and `max`; `--clear` restores the model or provider default. Higher effort can help a hard problem and can increase latency and cost. Not every model or route supports reasoning control.
+Reasoning effort is optional. The supported values are `off`, `low`, `high` and `max`; `--clear` restores the default, which is `low` when the model supports it and otherwise `off`. Higher effort can help a hard problem and can increase latency and cost. Not every model or route supports reasoning control.
 
 A simple starting rule: use the flagship for the first week. If you find yourself mostly asking for short answers and drafts, add the smaller model as a second name and move a new conversation to it with `/new small`. Do not switch models merely to avoid learning the difference between memory and model; the model is not where your memory lives.
 
@@ -186,9 +186,9 @@ A simple starting rule: use the flagship for the first week. If you find yoursel
 
 | Status | What it means in practice |
 | --- | --- |
-| Supported and verified | Hosted inference through OpenRouter with the two models above. Setup, consent, doctor, terminal chat and channel use follow the documented flow. |
-| Available but unverified | Other providers and models in the upstream catalog; OAuth-based sign-in variants; local OpenAI-compatible loopback servers. They can be configured, but their tool behaviour, quality and limits have not been certified here. Local inference is supported in code but not certified on this platform. |
-| Not supported or not certified | macOS and Windows installations; Docker installations; fully offline certification; any provider or model not offered by the setup catalog. A model without tool support is not suitable for everyday HermitCrab use. |
+| Beta test matrix | Hosted inference through OpenRouter with the two models above. Setup, consent, doctor, terminal chat and channel use follow the documented flow. |
+| Supported through Pi | Other providers and models in the upstream catalog; OAuth-based sign-in variants; local OpenAI-compatible loopback servers. They can be configured, but their tool behaviour, quality and limits have not been certified here. Local inference is supported in code but not certified on this platform. |
+| Not supported or not certified | macOS and Windows installations; Docker installations; fully offline certification. A model without tool support is not suitable for everyday HermitCrab use. |
 
 If a provider or model is not in the catalog, HermitCrab refuses to add it. Use `hc provider models <provider>` to see exact ids.
 

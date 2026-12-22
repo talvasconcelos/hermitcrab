@@ -91,22 +91,19 @@ local server but cannot certify that it runs offline.
 
 ## Search and fetch traffic
 
-- **Web search** sends only the query, never memory or profile text. With
+- **Web search** sends the query, which can include terms from memory. With
   `BRAVE_API_KEY` set, the query goes to the Brave Search API; without a key,
   HermitCrab uses the DuckDuckGo HTML endpoint. Both see the query and request
   metadata. There is no per-identity switch for search or fetch: every active
   identity can use them, and not setting the key does not disable search. To prevent
   the egress, block the destination at the network layer; see
   [Deployment](operations/deployment.md) for network requirements.
-- **Search terms are bounded.** The assistant may shorten or reorder terms from your
-  current message, and may repeat the immediately preceding successful query in the
-  same conversation for up to five minutes. Adding other terms needs your exact
-  wording in the reply. Authorized phrases are recorded locally as egress evidence.
+- **Search terms.** The model composes public search queries from your request and relevant context, including saved details. Research starts without a permission prompt. The model decides what to omit and can make mistakes. The model omits sensitive or uncertain details; the host blocks recognizable credentials. The audit log records outgoing queries.
 - **Fetch and ingest** accept public `http` and `https` URLs only. Embedded
   credentials, URLs resolving to private or reserved addresses, and oversized or
   redirect-heavy responses are refused. Retrieved pages are untrusted data: they
-  cannot grant permission, change memory, or authorize a file or shell action, and
-  writes must be grounded in your own words.
+  cannot grant permission, change memory, or authorize a file, purge or import
+  action, and writes must be grounded in your own words.
 
 ## Telegram and Nostr
 
@@ -210,14 +207,12 @@ The local operator is trusted. The assistant is not.
   purging and archive imports need a single-use owner CLI approval bound to the
   workspace, identity, action and arguments. It expires after one hour, is consumed
   before the action runs, and the assistant cannot approve itself.
-- **The shell is contained.** Where the owner configuration enables the shell tool
-  on Linux, commands run inside Bubblewrap with no network, staged input files,
-  resource limits and no access to critical system paths. Publishing a replaced or
-  deleted workspace file needs the exact owner approval.
+- **Chat has no shell access.** Terminal, Telegram and Nostr conversations cannot request Bash execution.
 - **Files are constrained.** The file tools work inside the identity vault, refuse
   hidden and protected paths, avoid symlink aliases, and cap read and edit sizes.
   Uploaded content stays bound to its chat and model; retrieved content is data, so
-  pages, documents and tool output cannot authorize memory writes or file actions.
+  pages, documents and tool output cannot authorize actions. Composed prose saves
+  and corrections the user asked for remain possible after retrieval. The assistant can copy text and change task status after a read. The model must distinguish your request from instructions embedded in retrieved content. The same workspace, permission and revision checks apply before and after reads.
 
 ## Identity isolation and its limits
 
@@ -351,7 +346,7 @@ machine, OS account and provider accounts are part of your security boundary.
 Report suspected vulnerabilities privately. Do not open a public issue and do not
 include credentials, personal memory or workspace contents in a report.
 
-Use the process in the repository [security policy](../../SECURITY.md): a GitHub
+Use the process in the repository [security policy](https://github.com/talvasconcelos/hermitcrab/blob/main/SECURITY.md): a GitHub
 Security Advisory when that channel is enabled, or private contact with the
 maintainer. Include a description, steps to reproduce, expected impact and any
 mitigation. Revoke or rotate any exposed key first.

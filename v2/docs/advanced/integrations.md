@@ -1,6 +1,6 @@
 # Integrations
 
-This page covers the configuration edge cases for channels, MCP services, web search and fetch, sandboxed shell, file access and subagents. It is for owners who have already connected a channel or are setting up a local tool service and want to know exactly what is allowed. Setup walkthroughs live in [Telegram](../getting-started/telegram.md) and [Nostr](../getting-started/nostr.md); this page does not repeat them.
+This page covers the configuration edge cases for channels, MCP services, web search and fetch, file access and subagents. It is for owners who have already connected a channel or are setting up a local tool service and want to know exactly what is allowed. Setup walkthroughs live in [Telegram](../getting-started/telegram.md) and [Nostr](../getting-started/nostr.md); this page does not repeat them.
 
 ## Channel configuration anatomy
 
@@ -138,7 +138,7 @@ Search and fetch are separate capabilities with separate guards.
 
 ### Search
 
-`web_search` uses terms from your current message. The model may shorten or reorder the terms only by copying your complete current message as evidence, and a follow-up may reuse the immediately preceding search's query in the same conversation for five minutes. If the model needs a saved detail or a new term, it must show you the exact query and ask you to include it in your reply. The search query leaves the machine.
+The model composes public search queries from your request and relevant context, including saved details. Research starts without a permission prompt. The model decides what to omit and can make mistakes. The model omits sensitive or uncertain details; the host blocks recognizable credentials. The search provider receives the query.
 
 The HTTP endpoint depends on the environment:
 
@@ -159,30 +159,9 @@ Authorized search phrases are recorded as egress evidence in the audit trail. Re
 
 Fetched content is injected as untrusted. After a fetch, the assistant's writes are constrained: it must ask you to state the exact change in your own words, and the host verifies that write payloads come from your unquoted message. Saved details are never sent to another service without your explicit approval.
 
-## Sandboxed shell
+## Shell execution
 
-Shell is available only to the owner identity, only in a local terminal conversation, and only on Linux when `/usr/bin/bwrap` (Bubblewrap) and `/usr/bin/prlimit` are present. It is never available in Telegram or Nostr conversations, to other identities, in scheduled work or in file conversations.
-
-The sandbox is built per call:
-
-- Bubblewrap unshares all namespaces including network and user namespaces, drops all capabilities, clears the environment, mounts a 16 MiB temporary `/work` as the working directory, and exposes only read-only `/usr/bin` and `/usr/lib`.
-- Up to eight workspace files can be snapshotted as staged inputs, each at most 256 KiB, visible read-only under `/inputs`. Files are snapshotted before execution so the command cannot race a concurrent edit.
-- `prlimit` caps address space, file size, CPU time and process count, and the call has a wall-clock timeout.
-- There is no network, no credential environment and no access to the rest of the workspace.
-
-Effects on your files are explicit and separate from running the command:
-
-- Creating a new text file needs no approval. The content is returned in `/result`, must be non-empty UTF-8 text, and is published only if the target does not already exist.
-- Replacing or deleting an existing file requires a single-use owner approval for the exact effect. The tool reports the required arguments, for example:
-
-```sh
-hc approve shell-effect replace "notes/plan.md" OLD_HASH NEW_HASH
-hc approve shell-effect delete "notes/plan.md" OLD_HASH -
-```
-
-  Hash arguments are the SHA-256 of the current and intended content. The approval is owner-bound, expires after one hour and is consumed by renaming it before the effect runs, so a restart cannot replay it. If the file changed since the command began, the effect is refused.
-
-Owner approvals are always issued from your own local command, never by the assistant. The model cannot mint, guess or reuse one. Critical system paths are refused for everyone, with or without an approval.
+Shell execution is unavailable in all chats.
 
 ## File access boundaries
 
@@ -193,7 +172,7 @@ The workspace file tools (`list_dir`, `read`, `write`, `edit`, `file_send`) oper
 - Reads are capped at 8 MiB and writes/edits at 256 KiB. Every accepted path is resolved relative to open directory file descriptors, so a replaced symlink cannot redirect a later access.
 - `file_send` sends a Markdown file to the same chat, from a workspace path or a knowledge record, at most 256 KiB. The request caption must come from your own words; file content never authorizes a send. The file is re-read and compared before egress.
 
-The file tools are not an OS sandbox. They are an application boundary over files the OS account can reach; an interactive shell in the same account is not constrained by them. Choose identities and OS accounts accordingly.
+The file tools are not an OS sandbox. They are an application boundary over files the OS account can reach; your own OS shell is not constrained by them. Choose identities and OS accounts accordingly.
 
 ## Subagents
 

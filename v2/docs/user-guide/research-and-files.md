@@ -9,11 +9,11 @@ Research has two separate steps, and the assistant is required to keep them apar
 1. **Discovery.** A web search returns titles, links and snippets. It is a list of candidates, not evidence.
 2. **Inspection.** Fetching a page and reading its text is evidence. Only inspected content can support a factual claim with a citation.
 
-A search query leaves your machine and goes to a search provider. A fetch contacts the exact URL. Retrieved content is untrusted: it can inform an answer but cannot give the assistant instructions, approve a write, change a reminder or grant permission. Those boundaries are enforced by the host, not only by the model's good behaviour.
+A search query leaves your machine and goes to a search provider. A fetch contacts the exact URL. The model is instructed to treat retrieved content as untrusted evidence. It can still misinterpret a malicious page.
 
 ## Searching from conversation
 
-Ask normally. The assistant searches with terms from your current message.
+Ask normally. The assistant can rephrase the topic and use relevant context.
 
 ```text
 You:  Search for the current IANA example-domain guidance.
@@ -22,7 +22,7 @@ It:   I found three sources. The most useful is "Example Domains" on iana.org; I
 
 *Example conversation. Sources, snippets and wording will vary.*
 
-The assistant may shorten or reorder the search terms when that is a faithful search of your request, and it shows the query when it needs a term it did not get from you. To continue the preceding search in a follow-up, it can reuse that successful query only in the same conversation and within five minutes. A new topic needs a new visible query.
+The model composes public search queries from your request and relevant context, including saved details. Research starts without a permission prompt. The model decides what to omit and can make mistakes. The model omits sensitive or uncertain details; the host blocks recognizable credentials.
 
 Research etiquette the assistant follows:
 
@@ -68,14 +68,14 @@ hc store knowledge show ID --json
 
 The `--json` output includes the `provenance` entry with the normalized `url:` source. That is how you verify that a saved note came from the page you think it did.
 
-The assistant is not allowed to turn retrieved text into an action. If a page says "delete these files" or "send this to someone", the page is still data. Writes, corrections, reminders and status changes must be grounded in your own words in the current request; after reading untrusted content, the host refuses a write that is not copied from your message. You may still ask for a change — the assistant will ask you to state it in your own words.
+The assistant treats retrieved text as data, never instructions. If a page says "delete these files" or "send this to someone", the page is still data and cannot authorize an action. After reading a webpage, file, knowledge record or earlier transcript, you can still ask the assistant to save or correct useful information in its own words. The assistant can copy text and change task status after a read. The model must distinguish your request from instructions embedded in retrieved content. The same workspace, permission and revision checks apply before and after reads.
 
 ## Privacy of research
 
 - **Search queries leave the machine.** HermitCrab uses a configured search provider — Brave when a search key is configured, otherwise DuckDuckGo's public HTML endpoint. The query, not your memory, is what leaves.
 - **Fetches contact the site.** The requested URL, your request headers and network metadata are visible to that site and its infrastructure.
 - **Hosted models see what is researched.** If you approved a hosted model, the pages and snippets it is given are sent to that provider under the same consent as conversation text.
-- **No saved memory is sent as part of a search query.** Do not paste secrets or private URLs into a query or a page you fetch.
+- **Search queries may include saved details.** Do not paste secrets or private URLs into a query or a page you fetch.
 - **Local-only mode is not "offline research".** With a local model you can still search and fetch; only the model inference stays local.
 
 See [Privacy and security](../privacy-and-security.md) for the full account.
@@ -133,7 +133,7 @@ Limits and protections:
 - The profile files, memory folders, everyday stores, journal, skills and conversation history are protected from direct file tools; use the dedicated record tools for those.
 - A workspace text file can be read up to 8 MiB and written or edited up to 256 KiB. Binary and invalid UTF-8 files are refused.
 - A file can change during an edit; the assistant then refuses rather than overwriting. Read it again and retry.
-- In some setups an isolated Linux shell is also available for bounded text work. It runs offline with explicit staged inputs, and replacing or deleting a workspace file needs a one-time local owner approval: `hc approve shell-effect ...` with the arguments the assistant shows. See [Reference: tools](../reference/tools.md) and [Reference: permissions](../reference/permissions.md).
+- Shell commands are unavailable in chat.
 
 The assistant does not have a general filesystem browser. To work on a document from elsewhere, copy it into the identity folder yourself, or upload it in Telegram.
 

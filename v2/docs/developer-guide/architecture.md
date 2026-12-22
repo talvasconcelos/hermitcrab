@@ -8,15 +8,15 @@ HermitCrab is a TypeScript program that runs on one Linux computer. It keeps a M
 
 ## Layer ownership
 
-| Layer | HermitCrab owns | Upstream owns |
-| --- | --- | --- |
+| Layer                | HermitCrab owns                                                                | Upstream owns                                                                                |
+| -------------------- | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
 | Conversation runtime | Admission rules, authorization, prompt sections, tool policy, outcome handling | Turns, submissions, transcripts, task runtime, compaction, replay and recovery in Pi Durable |
-| Models | Registry aliases, binding precedence, consent gates, tuning and output caps | Provider catalog, authentication, streaming and retry in Pi AI |
-| Tools | Which tools exist for a surface, capabilities, approvals, audit, file and shell scoping | Tool primitives and discovery (`defineTool`, `tool_search`) from Pi Durable |
-| Terminal | Chat workflow, commands, gateway client, local replies | TUI widgets from Pi TUI and message components from the coding-agent package |
-| Knowledge | Markdown records, profiles, recall, suppression, index, learning jobs | Nothing: this layer is entirely HermitCrab |
-| Delivery | Bindings, receipts, retries, channels, scheduled actions | Durable scheduling primitives (tasks and sleeps) |
-| Operations | Workspace layout, identity policy, locks, backups, audit, installer | SQLite storage adapters in Pi Durable and Chord |
+| Models               | Registry aliases, binding precedence, consent gates, tuning and output caps    | Provider catalog, authentication, streaming and retry in Pi AI                               |
+| Tools                | Which tools exist for a surface, capabilities, approvals, audit, file scoping  | Tool primitives and discovery (`defineTool`, `tool_search`) from Pi Durable                  |
+| Terminal             | Chat workflow, commands, gateway client, local replies                         | TUI widgets from Pi TUI and message components from the coding-agent package                 |
+| Knowledge            | Markdown records, profiles, recall, suppression, index, learning jobs          | Nothing: this layer is entirely HermitCrab                                                   |
+| Delivery             | Bindings, receipts, retries, channels, scheduled actions                       | Durable scheduling primitives (tasks and sleeps)                                             |
+| Operations           | Workspace layout, identity policy, locks, backups, audit, installer            | SQLite storage adapters in Pi Durable and Chord                                              |
 
 Two rules follow from that table and are worth stating explicitly:
 
@@ -27,39 +27,39 @@ Two rules follow from that table and are worth stating explicitly:
 
 Everything ships from the `hermitcrab` package with the `hc` binary. The source is organized by responsibility.
 
-| Path | Responsibility |
-| --- | --- |
-| `src/cli.ts` | Argument parsing, command dispatch, help text, writer-lease acquisition, workspace creation |
-| `src/terminal.ts` | Interactive and piped terminal chat, input history, message rendering |
-| `src/local-client.ts` | Connects the client to the gateway socket, starts the gateway when needed, reports gateway state |
-| `src/channel.ts` | Gateway loop, serial job queue, inbound binding checks, outbound delivery, receipts, local socket server |
-| `src/channel-transport.ts` | Telegram Bot API long polling; Nostr NIP-17/44/59 messaging and assistant key handling |
-| `src/workspace.ts` | Workspace validation, paths, safe file reads and publishes, writer lock |
-| `src/policy.ts` | Capabilities, path zones and critical system paths |
-| `src/records.ts` | Record format, categories, YAML frontmatter, titles, links, index scanning |
-| `src/memory/store.ts` | Memory CRUD, recall ranking, suppression ledger, versions, index generation |
-| `src/stores.ts` | Everyday stores (knowledge, people, lists, projects, reminders, scratchpads), checklists, journal |
-| `src/reminders.ts` | Reminder records, schedules, occurrence receipts, Pi task integration |
-| `src/background.ts` | One Sleep admission, evidence selection, response validation, effects, profile promotion and recovery |
-| `src/onboarding.ts` | Profile files, onboarding state, projection caps, review and restore helpers |
-| `src/overview.ts` | Outstanding-work overview and bounded prompt context |
-| `src/pi/runtime.ts` | Pi Durable harness setup, tools, hooks, turn execution, recovery, session helpers |
-| `src/pi/guidance.ts` | Fixed and per-turn prompt sections, profile projection, skills |
-| `src/pi/files.ts` | Scoped read/write/edit/list tools, sandboxed shell, file delivery |
-| `src/pi/mcp.ts` | Allowlisted MCP tools on loopback HTTP endpoints |
-| `src/pi/sessions.ts` | Session references, transcript reads and search, exported history |
-| `src/pi/suppression.ts` | Filters forgotten content from prompts, compaction summaries and requests |
-| `src/pi/provenance.ts` | Verbatim evidence extraction and quotation handling |
-| `src/providers.ts` | Provider registration, loopback providers, transport guard, consent check |
-| `src/models.ts` | Model registry and identity/workspace binding |
-| `src/provider-auth.ts`, `src/auth.ts` | Sign-in flows and the per-identity credential store |
-| `src/setup.ts` | First-run and settings wizard |
-| `src/operator.ts` | Human and JSON output for operator commands, status and doctor |
-| `src/backup.ts`, `src/archive.ts` | Operational backups and portable record archives |
-| `src/approvals.ts`, `src/audit.ts` | Single-use owner approvals and the append-only audit trail |
-| `src/web.ts` | Web search, page fetch and ingestion with egress checks |
-| `scripts/stamp-build.mjs` | Writes the build stamp after compilation |
-| `test/` | Scripted and PTY tests; see [testing](testing.md) |
+| Path                                  | Responsibility                                                                                           |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `src/cli.ts`                          | Argument parsing, command dispatch, help text, writer-lease acquisition, workspace creation              |
+| `src/terminal.ts`                     | Interactive and piped terminal chat, input history, message rendering                                    |
+| `src/local-client.ts`                 | Connects the client to the gateway socket, starts the gateway when needed, reports gateway state         |
+| `src/channel.ts`                      | Gateway loop, serial job queue, inbound binding checks, outbound delivery, receipts, local socket server |
+| `src/channel-transport.ts`            | Telegram Bot API long polling; Nostr NIP-17/44/59 messaging and assistant key handling                   |
+| `src/workspace.ts`                    | Workspace validation, paths, safe file reads and publishes, writer lock                                  |
+| `src/policy.ts`                       | Capabilities, path zones and critical system paths                                                       |
+| `src/records.ts`                      | Record format, categories, YAML frontmatter, titles, links, index scanning                               |
+| `src/memory/store.ts`                 | Memory CRUD, recall ranking, suppression ledger, versions, index generation                              |
+| `src/stores.ts`                       | Everyday stores (knowledge, people, lists, projects, reminders, scratchpads), checklists, journal        |
+| `src/reminders.ts`                    | Reminder records, schedules, occurrence receipts, Pi task integration                                    |
+| `src/background.ts`                   | One Sleep admission, evidence selection, response validation, effects, profile promotion and recovery    |
+| `src/onboarding.ts`                   | Profile files, onboarding state, projection caps, review and restore helpers                             |
+| `src/overview.ts`                     | Outstanding-work overview and bounded prompt context                                                     |
+| `src/pi/runtime.ts`                   | Pi Durable harness setup, tools, hooks, turn execution, recovery, session helpers                        |
+| `src/pi/guidance.ts`                  | Fixed and per-turn prompt sections, profile projection, skills                                           |
+| `src/pi/files.ts`                     | Scoped read/write/edit/list tools, file delivery                                                         |
+| `src/pi/mcp.ts`                       | Allowlisted MCP tools on loopback HTTP endpoints                                                         |
+| `src/pi/sessions.ts`                  | Session references, transcript reads and search, exported history                                        |
+| `src/pi/suppression.ts`               | Filters forgotten content from prompts, compaction summaries and requests                                |
+| `src/pi/provenance.ts`                | Direct-text and quotation boundaries plus source sentence checks                                         |
+| `src/providers.ts`                    | Provider registration, loopback providers, transport guard, consent check                                |
+| `src/models.ts`                       | Model registry and identity/workspace binding                                                            |
+| `src/provider-auth.ts`, `src/auth.ts` | Sign-in flows and the per-identity credential store                                                      |
+| `src/setup.ts`                        | First-run and settings wizard                                                                            |
+| `src/operator.ts`                     | Human and JSON output for operator commands, status and doctor                                           |
+| `src/backup.ts`, `src/archive.ts`     | Operational backups and portable record archives                                                         |
+| `src/approvals.ts`, `src/audit.ts`    | Single-use owner approvals and the append-only audit trail                                               |
+| `src/web.ts`                          | Web search, page fetch and ingestion with egress checks                                                  |
+| `scripts/stamp-build.mjs`             | Writes the build stamp after compilation                                                                 |
+| `test/`                               | Scripted and PTY tests; see [testing](testing.md)                                                        |
 
 The CLI loads the Pi runtime lazily, so local inspection commands do not start it. A command that mutates the vault either takes the workspace writer lock itself or asks the running gateway to perform the operation.
 
@@ -67,15 +67,15 @@ The CLI loads the Pi runtime lazily, so local inspection commands do not start i
 
 The direct dependencies are pinned to one Pi release, currently `1.9.1`:
 
-| Package | What it provides in HermitCrab |
-| --- | --- |
-| `@earendil-works/pi-durable` | Durable conversations, entries, submissions, tasks, documents, hooks, tool registration, `tool_search`, image fitting, SQLite and in-memory storage |
-| `@earendil-works/pi-ai` | Model registry, built-in provider catalog, credentials, authentication checks, streaming |
-| `@earendil-works/pi-schema` | JSON Schema validation for tool parameters and configured files |
-| `@earendil-works/pi-tui` | Terminal primitives: alternate screen, editor, scroll view, loader, fuzzy filter |
-| `@earendil-works/pi-coding-agent` | Message components and Markdown theme reused by the terminal client |
-| `@earendil-works/pi-mcp` | MCP client, transport and schema normalization |
-| `@earendil-works/chord` | The object-runtime context used for background storage calls |
+| Package                           | What it provides in HermitCrab                                                                                                                      |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@earendil-works/pi-durable`      | Durable conversations, entries, submissions, tasks, documents, hooks, tool registration, `tool_search`, image fitting, SQLite and in-memory storage |
+| `@earendil-works/pi-ai`           | Model registry, built-in provider catalog, credentials, authentication checks, streaming                                                            |
+| `@earendil-works/pi-schema`       | JSON Schema validation for tool parameters and configured files                                                                                     |
+| `@earendil-works/pi-tui`          | Terminal primitives: alternate screen, editor, scroll view, loader, fuzzy filter                                                                    |
+| `@earendil-works/pi-coding-agent` | Message components and Markdown theme reused by the terminal client                                                                                 |
+| `@earendil-works/pi-mcp`          | MCP client, transport and schema normalization                                                                                                      |
+| `@earendil-works/chord`           | The object-runtime context used for background storage calls                                                                                        |
 
 Pi Durable is the source of truth for conversation state. It owns admission of an input, the durable submission lifecycle, the transcript entries, the tool-task and generation-task retries, compaction, and the replay that finishes an interrupted turn after a restart. HermitCrab supplies the model registry, tool set, extensions, hooks, prompts and task definitions that Pi Durable runs.
 
@@ -122,13 +122,13 @@ The diagram shows ownership, not every path: scheduled work re-enters the same q
 
 Tools are registered with Pi Durable's `defineTool` and installed through an extension. HermitCrab decides the list, not the model:
 
-- **Core tools** are offered in the first request: capture, recall, correction, reminders, lists, web search and transcript search. There are also profile, transcript and store tools.
-- **Discoverable tools** are marked deferred. The model finds them with `tool_search`, which searches tool metadata. Discovery costs a round trip, which is why the everyday loop stays core.
-- **Surface differences** are deliberate: channel chats omit `memory_correct` and prefer profile tools; scheduled actions receive only read-only inspection tools; file conversations receive only the read/retain/send subset; the interactive terminal is the only surface that may offer the shell.
+- **Core tools** are offered in the first request: capture, recall, correction, reminders, reminder listing, outstanding-work summary, lists, checklist reads and toggles, web search, record inspection and correction history. There are also profile, status and discovery tools.
+- **Discoverable tools** are marked deferred. The model finds them with `tool_search`, which searches tool metadata. Discovery costs a round trip, which is why the everyday loop and verification reads stay core.
+- **Surface differences** are deliberate: channel chats share the core set plus profile, status and discovery tools; scheduled actions receive only read-only inspection tools; file conversations receive only the read/retain/send subset.
 - **Capabilities** are checked per call: `memory:read`, `memory:write`, `store:read`, `store:write`, `journal:append`, `web:read` and owner-only `admin`. A capability the identity does not have means the tool is absent, not merely refused.
-- **Replay classes** tell Pi Durable whether a pending call may run again after a restart: reads and idempotent lookups are safe; writes, shell effects and outbound sends are unsafe.
+- **Replay classes** tell Pi Durable whether a pending call may run again after a restart: reads and idempotent lookups are safe; writes and outbound sends are unsafe.
 - **File tools** are scoped to the identity vault with per-identity path checks, symlink-safe directory traversal, size limits, and protected names such as profiles and guidance.
-- **The shell tool** exists only when `/usr/bin/bwrap` and `/usr/bin/prlimit` are present. It runs in a Bubblewrap sandbox with no network, a cleared environment, read-only inputs staged under `/inputs`, a tmpfs work directory and resource limits. Files it produces are published only through an explicit effect, and replacing or deleting a file needs a single-use owner approval.
+- **Chat tools** exclude Bash on every surface.
 - **MCP tools** come from an allowlist in the identity's operational state. Each configured server must be a literal loopback HTTP endpoint with an explicit tool list; tool names are bound to the destination so a config change cannot redirect a pending call.
 - **The subagent tool** creates a tool-free child conversation that receives only the delegated task, uses the parent's authorized model, and returns its answer to the parent. Background delegation becomes a scheduled action whose result returns on the originating route.
 
@@ -176,21 +176,21 @@ A record is Markdown with YAML frontmatter. Its identity is the UUID in the fron
 
 `system/hermitcrab/` also holds the private files:
 
-| Path | Contents |
-| --- | --- |
-| `workspace-id` | Binds the directory to the UUID in `workspace.json` |
-| `<identity>/onboarding/` | Onboarding state and profile transitions |
-| `<identity>/memory/` | Record versions, the forgotten ledger, suppressed copies |
-| `<identity>/corrections/` | Correction markers that need review |
-| `<identity>/sleep/` | Sleep admissions, consumed markers and scan cursor |
+| Path                                                | Contents                                                                   |
+| --------------------------------------------------- | -------------------------------------------------------------------------- |
+| `workspace-id`                                      | Binds the directory to the UUID in `workspace.json`                        |
+| `<identity>/onboarding/`                            | Onboarding state and profile transitions                                   |
+| `<identity>/memory/`                                | Record versions, the forgotten ledger, suppressed copies                   |
+| `<identity>/corrections/`                           | Correction markers that need review                                        |
+| `<identity>/sleep/`                                 | Sleep admissions, consumed markers and scan cursor                         |
 | `<identity>/extraction/`, `reflection/`, `journal/` | Retained legacy background batches, replay markers and history (read-only) |
-| `<identity>/gateway/` | Local socket, PID file, pending input, reply outbox, cursors and receipts |
-| `<identity>/receipts/` | Reminder occurrence receipts |
-| `<identity>/auth.json` | Provider credentials (owner-only) |
-| `<identity>/mcp.json` | MCP allowlist |
-| `<identity>/history.json` | Exported transcript history cache |
-| `audit/audit.jsonl` | Append-only audit trail |
-| `approvals/` | Single-use owner approval tokens |
+| `<identity>/gateway/`                               | Local socket, PID file, pending input, reply outbox, cursors and receipts  |
+| `<identity>/receipts/`                              | Reminder occurrence receipts                                               |
+| `<identity>/auth.json`                              | Provider credentials (owner-only)                                          |
+| `<identity>/mcp.json`                               | MCP allowlist                                                              |
+| `<identity>/history.json`                           | Exported transcript history cache                                          |
+| `audit/audit.jsonl`                                 | Append-only audit trail                                                    |
+| `approvals/`                                        | Single-use owner approval tokens                                           |
 
 The assistant's Nostr key is deliberately outside the workspace by default. Workspace backups therefore do not contain it; back it up separately.
 
@@ -207,7 +207,7 @@ The workspace writer lock serializes mutations. Reads take no lock, so inspectio
 
 ## Memory and recall
 
-Capture is deliberate. The `remember` tool saves one complete sentence from the current user message, verbatim and unquoted, with a provenance reference. Explicit work items use `memory_save`; profile facts use the profile tool. Retrieved text cannot authorize a save: the sentence must come from the current user message.
+Capture is deliberate. The `remember` tool saves model-composed durable prose bound to the actual originating turn as provenance. Explicit work items use `memory_save`; profile facts use the profile tool. Ordinary saves and edits accept paraphrases and summaries; the host validates structure, identity, consent, revision and suppression, not prose matching. A quoted-only message cannot authorize a write. After a turn reads untrusted content, composed prose saves and corrections remain available unless the payload copies retrieved text, while structural actions need a clean direct message.
 
 Recall is local and lexical. A query is normalized into terms; a match in the title scores higher than a match in the body, results are capped and ordered, and each result carries the full saved body, revision and a short ranking excerpt. A correction replacing an exact paragraph or sentence inside a multi-fact record splices only that span and preserves every sibling, separator and source; a multi-sentence record refuses a one-sentence wholesale rewrite without `replace`. The prompt context is a bounded snapshot: active and paused reminders come before lower-priority excerpts, followed by a small number of relevant records and an outstanding-work summary, capped by a byte budget. Recall never reuses a snapshot across an await or a mutation.
 
@@ -252,9 +252,8 @@ The security model is layered, and the layers are deliberately separate:
 - **Path zones** decide which files a tool may touch.
 - **Approvals** authorize one exact irreversible effect, for one identity, once.
 - **Transport guards** recheck consent and suppression immediately before egress.
-- **The sandbox** limits the shell to no network and an isolated filesystem.
 
-Approvals cover `purge`, `import` and `shell-effect`. They are owner-only, bound to the exact arguments by digest, valid for one hour, and consumed by renaming the token before the effect runs, so a restart cannot replay one. The model cannot approve its own action; the owner issues the approval locally.
+Approvals cover `purge` and `import`. They are owner-only, bound to the exact arguments by digest, valid for one hour, and consumed by renaming the token before the effect runs, so a restart cannot replay one. The model cannot approve its own action; the owner issues the approval locally.
 
 The audit trail records owner attempts, results, tool outcomes, channel delivery outcomes and web egress evidence. It stores metadata and digests, never message bodies, raw tool arguments or credentials. Rotation is bounded, and an unavailable audit trail blocks the mutation rather than losing the record. Debug logging adds the build stamp and timings, still without message content.
 

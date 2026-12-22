@@ -264,7 +264,7 @@ Ask for a scheduled action in a conversation with a delivery route — terminal 
 
 ## Reminders linked to tasks
 
-In Telegram and Nostr, a one-time reminder can be linked to a task so that a confirmed delivery completes the task. Any chat conversation that can create reminders can link a reminder to cancel the task when you cancel the reminder. Ask the assistant to link the task in the conversation where you create the reminder.
+In Telegram and Nostr, a one-time reminder can be linked to a task so that a confirmed delivery completes the task. Terminal chat does not offer this completion link: its reminder delivery is queued in the local outbox and recorded as delivered before the terminal acknowledges it, so it is not a confirmed delivery. Any chat conversation that can create reminders can link a reminder to cancel the task when you cancel the reminder. Ask the assistant to link the task in the conversation where you create the reminder.
 
 The task already exists before you confirm. The host shows a preview of that task, the pending reminder, destination, schedule and exact effect, with a single-use `/confirm <opaque-id>` command valid for five minutes. No reminder is created and the task link is not applied until you send that exact command in the same chat. Send `/cancel` to discard the proposal; it leaves the existing task unchanged. An expired token, a restart, a new conversation, a changed task revision or a token from another chat has no effect.
 
