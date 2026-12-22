@@ -67,8 +67,8 @@ test('P1 state: record and reminder shapes carry the fields the properties name'
   assert.equal(listed.status, 'active');
   assert.equal(listed.next_due_at, '2026-12-20T15:15:00.000Z');
   assert.equal(listed.schedule.kind, 'at');
-  assert.deepEqual([...coreTools('A')].length, 9);
-  assert.deepEqual([...coreTools('B')].length, 8);
+  assert.equal(coreTools().size, 14);
+  assert.equal(coreTools().has('bash'), false);
 });
 
 test('P2 transitions: sentence correction, full recall and reminder visibility reach their new state', async (t) => {
