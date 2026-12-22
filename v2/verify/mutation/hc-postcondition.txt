@@ -1,4 +1,4 @@
-$ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
+$ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/memory-reliability.test.mjs verify/properties.test.mjs
 mutate hc-postcondition
 files src/memory/store.ts
 planted 8 of 4284 possible edits (sampled, seed 1, at most 8).

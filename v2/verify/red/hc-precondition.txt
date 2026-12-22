@@ -1,5 +1,5 @@
-# made by 100x verify mutate
-# command: npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
+# mutation check trace (historical; line numbers predate the test file rename)
+# command: npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/memory-reliability.test.mjs verify/properties.test.mjs
 # defect: src/memory/store.ts:288 word: 'saved' becomes 'binding'
 # exit: 2
 # digest: 1b0267d9597e8164

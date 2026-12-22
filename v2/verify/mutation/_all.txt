@@ -11,7 +11,7 @@ score  killed  survived  planted  properties
  100%       8         0        8  hc-liveness
 
 run 1 of 6. 1 property: hc-state
-$ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
+$ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/memory-reliability.test.mjs verify/properties.test.mjs
 mutate hc-state
 files src/memory/store.ts, src/overview.ts
 planted 8 of 5061 possible edits (sampled, seed 1, at most 8).
@@ -28,7 +28,7 @@ survivors. Each is a defect the check did not notice.
   src/memory/store.ts:3341  compare: === becomes !==
 
 run 2 of 6. 1 property: hc-transition
-$ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
+$ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/memory-reliability.test.mjs verify/properties.test.mjs
 mutate hc-transition
 files src/memory/store.ts, src/overview.ts, src/pi/runtime.ts
 planted 8 of 11431 possible edits (sampled, seed 1, at most 8).
@@ -43,7 +43,7 @@ survivors. Each is a defect the check did not notice.
   src/pi/runtime.ts:3575  word: 'edit' becomes 'B'
 
 run 3 of 6. 1 property: hc-precondition
-$ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
+$ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/memory-reliability.test.mjs verify/properties.test.mjs
 mutate hc-precondition
 files src/memory/store.ts, src/pi/runtime.ts
 planted 8 of 10654 possible edits (sampled, seed 1, at most 8).
@@ -59,7 +59,7 @@ survivors. Each is a defect the check did not notice.
   src/pi/runtime.ts:3788  boolean: true becomes false
 
 run 4 of 6. 1 property: hc-postcondition
-$ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
+$ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/memory-reliability.test.mjs verify/properties.test.mjs
 mutate hc-postcondition
 files src/memory/store.ts
 planted 8 of 4284 possible edits (sampled, seed 1, at most 8).
@@ -77,7 +77,7 @@ survivors. Each is a defect the check did not notice.
   src/memory/store.ts:2944  condition: saved && sha(saved) !== row.revision becomes false
 
 run 5 of 6. 1 property: hc-invariant
-$ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
+$ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/memory-reliability.test.mjs verify/properties.test.mjs
 mutate hc-invariant
 files src/overview.ts, src/pi/guidance.ts, src/pi/runtime.ts
 planted 8 of 7408 possible edits (sampled, seed 1, at most 8).
@@ -92,7 +92,7 @@ survivors. Each is a defect the check did not notice.
   src/pi/runtime.ts:914  word: 'memory_save' becomes 'memory_recall'
 
 run 6 of 6. 1 property: hc-liveness
-$ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
+$ npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/memory-reliability.test.mjs verify/properties.test.mjs
 mutate hc-liveness
 files src/memory/notes.ts, src/memory/store.ts, src/overview.ts
 planted 8 of 5432 possible edits (sampled, seed 1, at most 8).

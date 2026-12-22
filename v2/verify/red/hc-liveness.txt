@@ -1,11 +1,11 @@
-# made by 100x verify mutate
-# command: npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
+# mutation check trace (historical; line numbers predate the test file rename)
+# command: npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/memory-reliability.test.mjs verify/properties.test.mjs
 # defect: src/memory/store.ts:292 condition: !create && !stat(memory) becomes true
 # exit: 1
 # digest: cc77653cf13ace61
 FAIL  hc-liveness. a planted defect made the check fail at src/memory/store.ts:292: condition: !create && !stat(memory) becomes true (exit 1)
       at MemoryStore.create (file://<project>/dist/memory/store.js:1215:14)
-      at TestContext.<anonymous> (file://<project>/test/beta-reliability.test.mjs:1058:30)
+      at TestContext.<anonymous> (file://<project>/test/memory-reliability.test.mjs:1058:30)
       at Test.runInAsyncScope (node:async_hooks:227:14)
       at Test.run (node:internal/test_runner/test:1306:25)
       at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
@@ -15,13 +15,13 @@ FAIL  hc-liveness. a planted defect made the check fail at src/memory/store.ts:2
     code: 'ERR_INVALID_ARG_TYPE'
   }
 
-test at test/beta-reliability.test.mjs:1111:1
+test at test/memory-reliability.test.mjs:1111:1
 ✖ beta correction: a reworded body without evidence is still refused (2.408946ms)
   TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received undefined
       at join (node:path:1339:7)
       at MemoryStore.rememberSaved (file://<project>/dist/memory/store.js:145:22)
       at MemoryStore.create (file://<project>/dist/memory/store.js:1215:14)
-      at TestContext.<anonymous> (file://<project>/test/beta-reliability.test.mjs:1113:30)
+      at TestContext.<anonymous> (file://<project>/test/memory-reliability.test.mjs:1113:30)
       at Test.runInAsyncScope (node:async_hooks:227:14)
       at Test.run (node:internal/test_runner/test:1306:25)
       at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
@@ -31,13 +31,13 @@ test at test/beta-reliability.test.mjs:1111:1
     code: 'ERR_INVALID_ARG_TYPE'
   }
 
-test at test/beta-reliability.test.mjs:1154:1
+test at test/memory-reliability.test.mjs:1154:1
 ✖ beta correction: a whole-record body keeps every sibling sentence once (2.475727ms)
   TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received undefined
       at join (node:path:1339:7)
       at MemoryStore.rememberSaved (file://<project>/dist/memory/store.js:145:22)
       at MemoryStore.create (file://<project>/dist/memory/store.js:1215:14)
-      at TestContext.<anonymous> (file://<project>/test/beta-reliability.test.mjs:1156:30)
+      at TestContext.<anonymous> (file://<project>/test/memory-reliability.test.mjs:1156:30)
       at Test.runInAsyncScope (node:async_hooks:227:14)
       at Test.run (node:internal/test_runner/test:1306:25)
       at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
@@ -47,13 +47,13 @@ test at test/beta-reliability.test.mjs:1154:1
     code: 'ERR_INVALID_ARG_TYPE'
   }
 
-test at test/beta-reliability.test.mjs:1211:1
+test at test/memory-reliability.test.mjs:1211:1
 ✖ beta correction: a whole-record body without replace gets an append retry hint (2.415815ms)
   TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received undefined
       at join (node:path:1339:7)
       at MemoryStore.rememberSaved (file://<project>/dist/memory/store.js:145:22)
       at MemoryStore.create (file://<project>/dist/memory/store.js:1215:14)
-      at TestContext.<anonymous> (file://<project>/test/beta-reliability.test.mjs:1213:30)
+      at TestContext.<anonymous> (file://<project>/test/memory-reliability.test.mjs:1213:30)
       at Test.runInAsyncScope (node:async_hooks:227:14)
       at Test.run (node:internal/test_runner/test:1306:25)
       at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
@@ -63,13 +63,13 @@ test at test/beta-reliability.test.mjs:1211:1
     code: 'ERR_INVALID_ARG_TYPE'
   }
 
-test at test/beta-reliability.test.mjs:1281:1
+test at test/memory-reliability.test.mjs:1281:1
 ✖ beta correction: a body that repeats an unchanged sentence is refused (2.432317ms)
   TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received undefined
       at join (node:path:1339:7)
       at MemoryStore.rememberSaved (file://<project>/dist/memory/store.js:145:22)
       at MemoryStore.create (file://<project>/dist/memory/store.js:1215:14)
-      at TestContext.<anonymous> (file://<project>/test/beta-reliability.test.mjs:1283:30)
+      at TestContext.<anonymous> (file://<project>/test/memory-reliability.test.mjs:1283:30)
       at Test.runInAsyncScope (node:async_hooks:227:14)
       at Test.run (node:internal/test_runner/test:1306:25)
       at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
@@ -79,13 +79,13 @@ test at test/beta-reliability.test.mjs:1281:1
     code: 'ERR_INVALID_ARG_TYPE'
   }
 
-test at test/beta-reliability.test.mjs:1307:1
+test at test/memory-reliability.test.mjs:1307:1
 ✖ beta correction: ambiguous initials and lowercase boundaries never lose siblings (2.395506ms)
   TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received undefined
       at join (node:path:1339:7)
       at MemoryStore.rememberSaved (file://<project>/dist/memory/store.js:145:22)
       at MemoryStore.create (file://<project>/dist/memory/store.js:1215:14)
-      at TestContext.<anonymous> (file://<project>/test/beta-reliability.test.mjs:1309:28)
+      at TestContext.<anonymous> (file://<project>/test/memory-reliability.test.mjs:1309:28)
       at Test.runInAsyncScope (node:async_hooks:227:14)
       at Test.run (node:internal/test_runner/test:1306:25)
       at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
@@ -95,13 +95,13 @@ test at test/beta-reliability.test.mjs:1307:1
     code: 'ERR_INVALID_ARG_TYPE'
   }
 
-test at test/beta-reliability.test.mjs:1413:1
+test at test/memory-reliability.test.mjs:1413:1
 ✖ beta receipt: different correction targets in one record stay separate (2.348741ms)
   TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received undefined
       at join (node:path:1339:7)
       at MemoryStore.rememberSaved (file://<project>/dist/memory/store.js:145:22)
       at MemoryStore.create (file://<project>/dist/memory/store.js:1215:14)
-      at TestContext.<anonymous> (file://<project>/test/beta-reliability.test.mjs:1415:30)
+      at TestContext.<anonymous> (file://<project>/test/memory-reliability.test.mjs:1415:30)
       at Test.runInAsyncScope (node:async_hooks:227:14)
       at Test.run (node:internal/test_runner/test:1306:25)
       at Test.processPendingSubtests (node:internal/test_runner/test:897:18)

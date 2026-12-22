@@ -13,7 +13,7 @@ import {
 import { instructions } from '../dist/pi/guidance.js';
 import { Workspace } from '../dist/workspace.js';
 
-const root = mkdtempSync(join(tmpdir(), 'hc-beta-demo-'));
+const root = mkdtempSync(join(tmpdir(), 'hc-demo-'));
 try {
   const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
   execFileSync(
@@ -134,7 +134,7 @@ try {
     minute: '2-digit',
     hourCycle: 'h23',
   }).format(Date.parse(reminder.next_due_at));
-  console.log('HermitCrab beta reliability demo');
+  console.log('HermitCrab reliability demo');
   console.log('disposable offline workspace · no network');
   console.log('');
   const summary = bodyCorrect

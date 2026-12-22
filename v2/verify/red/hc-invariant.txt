@@ -1,5 +1,5 @@
-# made by 100x verify mutate
-# command: npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
+# mutation check trace (historical; line numbers predate the test file rename)
+# command: npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/memory-reliability.test.mjs verify/properties.test.mjs
 # defect: src/pi/runtime.ts:313 word: 'reminder_create' becomes 'memory_recall'
 # exit: 1
 # digest: 65bc838dacdc473b
@@ -52,7 +52,7 @@ FAIL  hc-invariant. a planted defect made the check fail at src/pi/runtime.ts:31
 
 ✖ failing tests:
 
-test at test/beta-reliability.test.mjs:211:1
+test at test/memory-reliability.test.mjs:211:1
 ✖ beta reminder: a refused first attempt that succeeds on retry shows only Saved. (107.751626ms)
   AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
   + actual - expected
@@ -60,7 +60,7 @@ test at test/beta-reliability.test.mjs:211:1
   + 'Updated.'
   - 'Saved.'
   
-      at TestContext.<anonymous> (file://<project>/test/beta-reliability.test.mjs:261:12)
+      at TestContext.<anonymous> (file://<project>/test/memory-reliability.test.mjs:261:12)
       at async Test.run (node:internal/test_runner/test:1313:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
     generatedMessage: true,
@@ -71,7 +71,7 @@ test at test/beta-reliability.test.mjs:211:1
     diff: 'simple'
   }
 
-test at test/beta-reliability.test.mjs:864:1
+test at test/memory-reliability.test.mjs:864:1
 ✖ beta reminder: a different pickup body under one title keeps its failure visible (117.045812ms)
   AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
   + actual - expected
@@ -80,7 +80,7 @@ test at test/beta-reliability.test.mjs:864:1
   +   'Updated (operation 2: reminder_create).'
   - 'Failed (operation 1: reminder_create).\nSaved (operation 2: reminder_create).'
   
-      at TestContext.<anonymous> (file://<project>/test/beta-reliability.test.mjs:911:12)
+      at TestContext.<anonymous> (file://<project>/test/memory-reliability.test.mjs:911:12)
       at async Test.run (node:internal/test_runner/test:1313:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
     generatedMessage: true,
@@ -91,7 +91,7 @@ test at test/beta-reliability.test.mjs:864:1
     diff: 'simple'
   }
 
-test at test/beta-reliability.test.mjs:923:1
+test at test/memory-reliability.test.mjs:923:1
 ✖ beta reminder: the same text on a different date keeps its failure visible (119.931695ms)
   AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
   + actual - expected
@@ -100,7 +100,7 @@ test at test/beta-reliability.test.mjs:923:1
   +   'Updated (operation 2: reminder_create).'
   - 'Failed (operation 1: reminder_create).\nSaved (operation 2: reminder_create).'
   
-      at TestContext.<anonymous> (file://<project>/test/beta-reliability.test.mjs:970:12)
+      at TestContext.<anonymous> (file://<project>/test/memory-reliability.test.mjs:970:12)
       at async Test.run (node:internal/test_runner/test:1313:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
     generatedMessage: true,
@@ -111,7 +111,7 @@ test at test/beta-reliability.test.mjs:923:1
     diff: 'simple'
   }
 
-test at test/beta-reliability.test.mjs:1476:1
+test at test/memory-reliability.test.mjs:1476:1
 ✖ beta receipt: event_at retry matching the at instant prints only Saved (108.837492ms)
   AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
   + actual - expected
@@ -119,7 +119,7 @@ test at test/beta-reliability.test.mjs:1476:1
   + 'Updated.'
   - 'Saved.'
   
-      at TestContext.<anonymous> (file://<project>/test/beta-reliability.test.mjs:1520:12)
+      at TestContext.<anonymous> (file://<project>/test/memory-reliability.test.mjs:1520:12)
       at async Test.run (node:internal/test_runner/test:1313:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
     generatedMessage: true,

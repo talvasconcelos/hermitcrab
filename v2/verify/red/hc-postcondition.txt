@@ -1,5 +1,5 @@
-# made by 100x verify mutate
-# command: npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/beta-reliability.test.mjs verify/properties.test.mjs
+# mutation check trace (historical; line numbers predate the test file rename)
+# command: npm run build --silent && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/memory-reliability.test.mjs verify/properties.test.mjs
 # defect: src/memory/store.ts:317 condition: !pending becomes false
 # exit: 2
 # digest: ae28c6fde3123db3
