@@ -25,7 +25,7 @@ Scheduled work can only be created in a conversation with a delivery route. The 
 | --- | --- | --- | --- |
 | Stored reminder | Yes | Yes | Yes, with `hc reminder add`; it has no delivery route |
 | Scheduled model action | Yes | Yes | Never: it cannot be created from the CLI |
-| Completing a task when a reminder is delivered | No: the option is not offered | Yes, after host preview and `/confirm` | No |
+| Completing a task when a reminder is delivered | No: the option is not offered; terminal delivery is queued before acknowledgement | Yes, after host preview and `/confirm` | No |
 | Cancelling a task with its reminder | Yes, after host preview and `/confirm` | Yes, after host preview and `/confirm` | No |
 
 Asking the assistant is the normal way to create any schedule. The CLI forms below create stored reminders only.
@@ -41,7 +41,7 @@ Ask in the conversation where you want the result. The assistant uses `reminder_
 Wording matters in two cases:
 
 - **Exact text.** If you need the reminder to say something precise, include it as a single fenced `text` block and ask to use it verbatim. HermitCrab then copies that block rather than paraphrasing.
-- **Linked tasks.** Linking an existing task to a reminder requires confirmation in the same chat. The host previews the task, pending reminder, destination, schedule and exact effect with a single-use `/confirm <opaque-id>` token valid for five minutes. No reminder is created and no link is applied before you send that command; `/cancel` discards the proposal and leaves the existing task unchanged. The task must still match the approved revision when you confirm.
+- **Linked tasks.** Linking an existing task to a reminder requires confirmation in the same chat. Completion on delivery is offered only in Telegram and Nostr chats because terminal reminders are queued to the local outbox and recorded as delivered before the terminal acknowledges them; cancellation links work in any chat conversation. The host previews the task, pending reminder, destination, schedule and exact effect with a single-use `/confirm <opaque-id>` token valid for five minutes. No reminder is created and no link is applied before you send that command; `/cancel` discards the proposal and leaves the existing task unchanged. The task must still match the approved revision when you confirm.
 
 ### From the command line
 
@@ -151,7 +151,7 @@ For a stuck workflow:
 Scheduled actions run in a restricted mode so a schedule cannot quietly become a general-purpose assistant turn:
 
 - The prompt is the stored instruction plus a fixed scheduled-work directive. Your profiles and ordinary conversation context are not injected.
-- Only read-only workspace tools are offered: outstanding work, memory inspection and recall, store and checklist reads, and project follow-ups. No memory writes, no journal, no shell, no web search, no MCP, no file writes, no subagents.
+- Only read-only workspace tools are offered: outstanding work, memory inspection and recall, store and checklist reads, and project follow-ups. No memory writes, no journal, no shell execution, no web search, no MCP, no file writes, no subagents.
 - The turn has a three-tool-round ceiling and a 45-second timeout. Output is capped at 4000 characters; a longer report is truncated with an explicit notice.
 - Delegated background tasks are tool-free and use their own instruction.
 - Model tuning does not apply to scheduled turns. Routed OpenRouter requests still use their default reply budget of 2048 output tokens.
@@ -165,7 +165,7 @@ Scheduled work consumes model requests, and those requests bill your provider wh
 - Sleep makes at most one model request per identity per local day, only after 30 minutes idle, with a 24,000-character input cap, a 16,384-token output cap and a 90-second limit; empty, unchanged or waiting work makes no request. Legacy extraction/reflection/journal jobs never run. Sleep requests low reasoning when supported. Lower model limits still apply.
 - Hosted consent for the selected model is required at execution time. If you revoke consent, subsequent scheduled turns fail rather than quietly switching to another model.
 - A local pinned model keeps work local; a hosted pinned model sends the stored instruction and tool results to that provider.
-- You do not approve individual occurrences. Create, pause or cancel the schedule, and use `--off` for learning jobs you do not want. Shell effects and irreversible file changes cannot be scheduled.
+- You do not approve individual occurrences. Create, pause or cancel the schedule, and use `--off` for learning jobs you do not want. Purges and irreversible file changes cannot be scheduled.
 - HermitCrab does not keep an aggregate spend or token report; your provider's own dashboard is the authority for usage and charges. There is no spend cap or budget per schedule.
 
 ## Examples and verification

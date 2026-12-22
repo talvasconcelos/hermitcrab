@@ -100,12 +100,12 @@ hc undo ID            # most recent snapshot
 hc undo ID 1          # a specific version
 ```
 
-- Versions live under `system/hermitcrab/<identity>/memory/versions/<record-id>/` and are numbered. `hc undo` restores a prior body as a new revision; it does not delete history.
+- Versions live under `system/hermitcrab/<identity>/memory/versions/<record-id>/` and are numbered; private per-record metadata beside that directory stores the model edit reason, source reference, model and time when available. `hc undo` restores a prior body as a new revision; it does not delete history. Forget and restore keep this private history hidden; purge removes it with the record.
 - A stale revision is refused with `stale revision`. Re-read the record and retry.
 - Corrections are audited as owner attempts and results.
 - Checkboxes are not the only mutable body: task and goal statuses change through a validated lifecycle, and every status change is a normal revision.
 
-The model's own correction path is `memory_correct`, which needs the inspected ID and revision. On a clean turn the model writes the corrected `body` and supplies `evidence`: one complete sentence copied character-for-character from the current unquoted user message that states the corrected fact. After any untrusted content was read in that turn, `body` itself must be a unique exact span from the user message; evidence cannot authorize a reworded body. That guard exists so a web page or document cannot rewrite your memory. For a multi-sentence or multi-paragraph record, `replace` names one exact old paragraph or one exact old sentence from `memory_inspect`; the host replaces only that unit and preserves every other sentence, paragraph, separator and source. If `body` holds the whole corrected record instead of only the replacement unit, the host accepts it only when every unchanged byte before and after the target matches exactly; a body that would repeat another sentence refuses without writing. A multi-paragraph record requires `replace`, a multi-sentence paragraph refuses a shorter replacement so its sibling facts stay, and a repeated or inexact target refuses without writing. A host receipt describes the final confirmed result of each operation: when a refused attempt is followed by a successful retry of the same operation in one turn, only the success is shown, while a genuinely separate failed operation stays visible as `Failed.`.
+The model's own correction path is `memory_correct`, which needs the inspected ID and revision and, for content edits, a short nonempty `reason`. The model composes the corrected `body` in its own words and preserves unrelated details. The host validates reason shape and stores it with the actual source turn, model and time in private revision history; the reason grants no permission and is never treated as proof of a source. A quoted-only message cannot authorize a change. After reading untrusted content, the assistant may still save or correct composed prose the person asked for unless the payload copies retrieved text or performs a structural action; successful host statuses and ordinary user-owned reads do not taint a turn. For a multi-sentence or multi-paragraph record, `replace` names one exact old paragraph or one exact old sentence from `memory_inspect`; the host replaces only that unit and preserves every other sentence, paragraph, separator and source. If `body` holds the whole corrected record instead of only the replacement unit, the host accepts it only when every unchanged byte before and after the target matches exactly; a body that would repeat another sentence refuses without writing. A multi-paragraph record requires `replace`, a multi-sentence paragraph refuses a shorter replacement so its sibling facts stay, and a repeated or inexact target refuses without writing. `append` adds new detail text, which may be one or more sentences. A host receipt describes the final confirmed result of each operation: when a refused attempt is followed by a successful retry of the same operation in one turn, only the success is shown, while a genuinely separate failed operation stays visible as `Failed.`. `hc revisions ID` exposes the stored reason, source and model with the pre-image; `hc undo ID` reverses the edit.
 
 ## Forgetting, suppression and restore
 
@@ -166,7 +166,7 @@ settled chat turns, tool failures or corrections, relevant changed notes and the
 context under local labels; already saved evidence, forgotten content, secrets and
 other identities are excluded. Credential filtering matches structural formats and
 opaque-looking tokens; an unlabeled secret written as ordinary prose cannot be
-reliably recognized and relies on Sleep's explicit consent and your suppression
+reliably recognized and relies on Sleep's model route consent and your suppression
 controls. Empty, unchanged, dismissed and ineligible work makes no request. The request has a 24,000-character input cap, 16,384 output tokens
 and a 90-second timeout; a failed or uncertain send is never retried automatically.
 Late and missed work is carried forward oldest first and journal output is labelled
@@ -176,27 +176,26 @@ reflection and journal settings and pending batches remain read-only for rollbac
 
 ### What one Sleep response may propose
 
-- **Facts and corrections**: the model selects surviving complete supplied user
-  sentences and labels each entry `store` or `retract`. Supersession and retraction
-  use optional `supersedes`/`retracts` references to earlier admitted sentences.
-  The host validates the labels, positive bounds, temporal order, uniqueness,
-  contradictions, direct source, authorization, revisions and suppression before
-  applying; missing or invalid decisions are rejected without writing. Retraction
-  writes nothing, superseded earlier proposals are omitted, and the host copies
-  the exact original sentence locally with provenance and claim deduplication.
-- **Topic merges** cover 2–12 notes connected by supplied pairs. Sleep rejects
-  overlapping proposals before writing. The model cites current claim IDs, note
-  labels and exact claim text and labels every unordered pair of distinct claims
-  (`compatible`, `equivalent`, `historical`, `unrelated`, `contradiction`,
-  `ambiguous` or `different-subject`). Missing, duplicate, conflicting, foreign
-  or stale relation evidence refuses the merge; different subjects refuse and
-  contradiction or ambiguity routes to the existing review queue once. Compatible
-  claims keep every source claim and its evidence verbatim, and reverse pair order
-  canonicalizes to the same replay key. Claim deduplication merges only exact
-  canonical text (NFC, trimmed and whitespace-collapsed) while unioning sources;
-  accents, punctuation, signed numbers, times, conditions, roles and reordered
-  frequency stay separate claims and rely on the model's structured relation
-  labels rather than host semantic rewriting.
+- **Facts and corrections**: the model cites supplied turn and sentence labels
+  and composes each `store` entry as one atomic durable fact in its own words;
+  combined sentences may produce several atomic entries, and unrelated new facts
+  in a correction turn remain available to Sleep. Supersession and retraction use
+  optional `supersedes`/`retracts` references to earlier admitted entries, with
+  optional exact proposed text to target one atomic fact from a shared sentence.
+  Sensitive details are saved like any other durable fact unless the person asked
+  not to retain them. The host validates labels, bounds, temporal order,
+  uniqueness, contradictions, source provenance, authorization, revisions and
+  suppression before applying; missing or invalid decisions reject without
+  writing. Retraction writes nothing and superseded earlier proposals are omitted.
+- **Topic merges** cover 2–12 notes connected by supplied pairs. The current
+  prompt asks only for note labels and an optional short title; the host preserves
+  every source claim, source and pre-image revision. Overlapping proposals are
+  rejected before writing. Legacy admissions that still carry exact claim text
+  and pairwise relation labels remain replayable and structurally validated, but
+  those checks verify citation structure, not semantic truth. Claim deduplication
+  merges only exact canonical text (NFC, trimmed and whitespace-collapsed) while
+  unioning sources; accents, punctuation, signed numbers, times, conditions, roles
+  and reordered frequency stay separate claims.
 - **Reflection and profile**: at most one concrete lesson tied to a correction or
   failure, plus at most one `USER.md` or `IDENTITY.md` promotion request following
   existing caps, provenance, disclosure, reject, forget and restore rules.
@@ -216,7 +215,7 @@ reflection and journal settings and pending batches remain read-only for rollbac
 
 A reflection fact can be promoted into a profile file. Promotion is host-controlled:
 
-- The source record must still be a visible `facts` record, contain the promoted sentence and carry the exact evidence reference.
+- The source record must still be a visible `facts` record, contain or supply the promoted text and carry the genuine source reference.
 - The entry is appended as a bullet with a `<!-- memory:ID -->` tag inside the managed section, subject to the caps in [Customization](customization.md).
 - At most one promotion per file per review, and at most six managed entries per file.
 - A full profile, a malformed section or an unresolved transition means the preference stays in memory and is reported as skipped.

@@ -6,11 +6,11 @@ This page takes you from a fresh checkout to a working local build, a disposable
 
 | Requirement | Why | Check |
 | --- | --- | --- |
-| Linux | The runtime uses Linux process locking, Unix sockets and the Bubblewrap sandbox. macOS and Windows are not supported. | `uname -s` |
-| Node.js 22.19 or newer | The package declares `engines.node >= 22.19.0`; the installers refuse older versions. | `node --version` |
+| Linux | The runtime uses Linux process locking and Unix sockets. macOS and Windows are not supported. | `uname -s` |
+| Node.js 22.19 or newer | The package declares `engines.node >= 22.19.0`; the source checkout and tests need a supported Node.js (the kit installer supplies a private copy when it is missing). | `node --version` |
 | npm | Installs dependencies and creates the local `hc` link. | `npm --version` |
 | util-linux `flock` | Enforces one writer per workspace. | `command -v flock` |
-| Bubblewrap and `prlimit` | Only needed to exercise the shell tool and the sandbox/installer tests. | `command -v bwrap prlimit` |
+| Bubblewrap (optional) | Runs the offline installer test in an isolated network namespace; the test skips if unavailable. | `command -v bwrap` |
 | Python 3 | Only needed for the pseudo-terminal tests; those tests skip when it is missing. | `python3 --version` |
 
 Both Node.js and npm must be on `PATH`; confirm them with `node --version` and `npm --version` before the first build. Distribution packages of Node can be older than the required 22.19, so install a current Node.js from its official download site or a version manager, then confirm both commands.
@@ -22,6 +22,8 @@ A desktop session is not required. A container or server can work as long as it 
 All commands on this page run from the **package directory**: the directory that contains `package.json` and `src/`. In this beta tree that directory is a subdirectory of the repository, not the repository root, so change into it before running any command below. The repository root is not the package: npm, the compiler and the test runner all need the package directory as their working directory.
 
 ```sh
+git clone https://github.com/talvasconcelos/hermitcrab.git
+cd hermitcrab/v2
 npm ci
 npm run build
 npm_config_prefix="$HOME/.local" npm link
@@ -72,10 +74,10 @@ When you are finished, exit chat with `/exit`, stop the gateway with `hc gateway
 
 ## Build artifacts
 
-`npm run typecheck` runs the compiler with `--noEmit` and catches type errors only. `npm run build` compiles to `dist/` and then runs `scripts/stamp-build.mjs`, which writes `dist/build.json`. The stamp combines the package version, the short Git revision when metadata is available, and a hash of the compiled JavaScript, for example:
+`npm run typecheck` runs the compiler with `--noEmit` for both `src/` and `test/support/` and catches type errors only. `npm run build` cleans `dist/` and `dist-test/`, compiles production code to `dist/`, compiles the test-only scripted provider from `test/support/scripted.ts` to the ignored `dist-test/` directory for the offline suite, and then runs `scripts/stamp-build.mjs`, which writes `dist/build.json`. The stamp combines the package version, the short Git revision when metadata is available, and a hash of the compiled production JavaScript, for example:
 
 ```text
-"0.1.0+72808bc53e34+792bcbf34397"
+"0.2.0-beta.4+74b74243c01d+5d165ab8f158"
 ```
 
 Debug audit rows and gateway diagnostics include that stamp, so a log from a built tree identifies the exact code. `dist/` is ignored by Git; do not commit it.
@@ -102,7 +104,7 @@ Adjust that path if the package was installed under `HERMITCRAB_INSTALL_PREFIX` 
 npm test
 ```
 
-`npm test` builds first and then runs every `test/*.test.mjs` file with Node's test runner, capped at two concurrent files. The build step matters: the tests import from `dist/`, so a source edit is invisible to a test run until it is compiled. If you run a single file directly, build first:
+`npm test` builds first and then runs every `test/*.test.mjs` file with Node's test runner, capped at four concurrent files by default. The build step matters: the tests import from `dist/`, so a source edit is invisible to a test run until it is compiled. If you run a single file directly, build first:
 
 ```sh
 npm run build
@@ -166,7 +168,7 @@ A session reference identifies the workspace, identity and conversation; command
 
 ## Package a release candidate
 
-`npm pack` runs the build through the `prepack` script and produces a Linux package. It bundles the compiled CLI, the install script, the service unit and the installed production dependencies, so the recipient does not need a checkout or a dependency download. A dry run lists the archive contents without leaving a file behind:
+`npm pack` runs the build through the `prepack` script and produces a Linux package. It bundles the compiled CLI, the install script, the service unit and the installed production dependencies, so the recipient does not need a checkout or a dependency download. The test-only scripted provider and `dist-test/` are not packaged. A dry run lists the archive contents without leaving a file behind:
 
 ```sh
 npm pack --dry-run --ignore-scripts
@@ -176,10 +178,10 @@ npm pack
 The real archive is `hermitcrab-<version>.tgz`. Install it locally with:
 
 ```sh
-sh install.sh "$PWD/hermitcrab-0.1.0.tgz"
+bash install.sh "$PWD/hermitcrab-0.2.0-beta.4.tgz"
 ```
 
-The installer requires Node 22.19+, npm and `flock`, installs under `$HERMITCRAB_INSTALL_PREFIX` (default `~/.local`), verifies `dist/cli.js` and the `hc` launcher, and then either opens `hc` or prints the next commands. Set `HERMITCRAB_NO_WIZARD=1` to keep it from opening the wizard in a terminal.
+The installer verifies a sibling `SHA512SUMS` when present, requires `flock`, uses Node 22.19+ with npm when available or downloads a verified private runtime, installs under `$HERMITCRAB_INSTALL_PREFIX` (default `~/.local`), verifies `dist/cli.js` and the `hc` launcher, and then either opens `hc` or prints the next commands. Set `HERMITCRAB_NO_WIZARD=1` to keep it from opening the wizard in a terminal and `HERMITCRAB_NO_PATH_SETUP=1` to avoid profile edits.
 
 > **Private beta:** the installer can verify an HTTPS download only when the caller supplies the 128-character SHA-512 digest published beside the archive. Public download hosting is not configured and no public one-line install address is advertised. Until that changes, this path is for private-beta testers and local archives.
 
@@ -212,17 +214,17 @@ HermitCrab stores its own operational files next to `pi.sqlite`; keep them with 
 Run this from the package directory after the last edit:
 
 ```sh
-npm run typecheck && npm run build && node --disable-warning=ExperimentalWarning --test --test-concurrency=2 test/*.test.mjs && npm run format:check && git diff --check
+npm run typecheck && npm test && npm run format:check && git diff --check
 ```
 
 The command chains every gate, so the first failure stops the run:
 
 - `typecheck` and `build` compile the whole source tree.
-- The Node test run executes the suite with at most two test-file workers. Reduce to `--test-concurrency=1` if the machine is under memory pressure.
+- The Node test run executes the suite with four test-file workers by default. Set `HC_TEST_JOBS=1` if the machine is under memory pressure.
 - `format:check` runs Prettier over `src/**/*.ts`, `test/*.mjs`, the README, `package.json`, `package-lock.json` and `tsconfig.json` and fails on any difference.
 - `git diff --check` rejects whitespace errors.
 
-Gateway tests need local Unix sockets. Shell and offline-installer tests need Bubblewrap and `prlimit`; they skip when the tools or unprivileged network namespaces are unavailable. Pseudo-terminal tests need Python 3 and skip when it is missing. A full run on a quiet Linux machine with the tools installed is the expected developer baseline. See [testing](testing.md) for the exact skip conditions.
+Gateway tests need local Unix sockets. The offline installer test needs Bubblewrap and skips when it or unprivileged network namespaces are unavailable. Pseudo-terminal tests need Python 3 and skip when it is missing. A full run on a quiet Linux machine with the tools installed is the expected developer baseline. See [testing](testing.md) for the exact skip conditions.
 
 ## File and directory conventions
 
@@ -246,7 +248,7 @@ Keep generated state out of the tree. Tests and probes use temporary directories
 - **A busy workspace.** The gateway holds the writer lease. Read-only commands still work. For a mutation, stop the gateway with `hc gateway stop`; a few owner commands can also be forwarded to the running gateway.
 - **Starting chat before a model exists.** A fresh home routes to setup. Pick a model there, or add one with `hc model add NAME PROVIDER MODEL`, then start chat again.
 - **A read-only npm cache.** In a restricted container, npm may fail with `EROFS` when it cannot write under `~/.npm`. Point `npm_config_cache` at a writable temporary directory for that run.
-- **Missing sandbox tools.** Without `bwrap` and `prlimit`, the shell tool is simply not offered and the sandbox tests skip. Install the distribution packages before investigating a missing shell.
+- **Missing installer test tool.** Install `bwrap` to run the offline installer test.
 - **Looking for a version command.** Run `hc --version` (or `hc version`), or read `dist/build.json` and `package.json` as described in [Identify the running build](#identify-the-running-build).
 - **Second gateway for the same account.** A workspace lock prevents two gateways on one workspace, but it cannot stop a second workspace from using the same bot token or Nostr account. Keep one live account per delivery route.
 - **Publishing internal notes.** Private planning notes, verification evidence and review reports are not product documentation. Keep them out of the published pages and do not link to them from user-facing content.

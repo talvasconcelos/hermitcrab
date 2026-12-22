@@ -15,6 +15,7 @@ HermitCrab reads a small, fixed set of variables. Anything else in the environme
 | `HERMITCRAB_<PROVIDER>_API_KEY` | Supply an API key to a headless provider login. | `hc provider login PROVIDER --api-key` with non-terminal input only | read one key line from standard input |
 | `HERMITCRAB_INSTALL_PREFIX` | Choose the installer's npm prefix. | `install.sh` | `$HOME/.local` |
 | `HERMITCRAB_NO_WIZARD` | Prevent the installer from starting the setup wizard. | `install.sh` | unset; a terminal install opens `hc` |
+| `HERMITCRAB_NO_PATH_SETUP` | Skip adding `<prefix>/bin` to shell profile files. | `install.sh` | unset; the installer adds it when missing |
 | `HOME` | Locate the default workspace and the assistant key directory. | CLI, gateway and installer | the process account's home; set by the operating system |
 | `<name>` named in `tokenEnv` | Bearer token for one MCP server. | MCP tool calls | no token; the call refuses if the variable is configured but unset |
 
@@ -91,13 +92,19 @@ Rules:
 
 > **Private beta:** the installer is distributed through the private beta. Treat the installer variables in this section as beta-only instructions that can be replaced when a public installation route exists.
 
-`install.sh` installs the npm package into `$HERMITCRAB_INSTALL_PREFIX`, defaulting to `$HOME/.local`. The value must be an absolute path. The installer then creates `<prefix>/bin/hc` and reports the `PATH` entry you need. Reinstalling replaces only the program under the prefix; the workspace, memory, keys and stored credentials are untouched.
+`install.sh` installs the npm package into `$HERMITCRAB_INSTALL_PREFIX`, defaulting to `$HOME/.local`. The value must be an absolute path. The installer verifies the archive against `SHA512SUMS` when that file sits beside it, uses an existing Node.js 22.19+ or downloads a verified private runtime under `<prefix>/lib/hermitcrab/node`, creates `<prefix>/bin/hc` and reports or configures the `PATH` entry you need. Reinstalling replaces only the program under the prefix; the workspace, memory, keys and stored credentials are untouched.
 
 ## HERMITCRAB_NO_WIZARD
 
 > **Private beta:** like the prefix variable, this applies to the private-beta installer.
 
 Set any non-empty value to stop `install.sh` from starting `hc` at the end. The installer prints the two follow-up commands instead: `<prefix>/bin/hc setup` and `<prefix>/bin/hc chat`. The installer also skips the wizard automatically when its output is not a terminal, so this variable is for scripted or captured installs that still have a terminal available.
+
+## HERMITCRAB_NO_PATH_SETUP
+
+> **Private beta:** like the other installer variables, this applies to the private-beta installer.
+
+Set any non-empty value to stop `install.sh` from adding `<prefix>/bin` to `~/.profile` and existing shell rc files (`~/.bashrc`, `~/.zshrc`, `~/.bash_profile`, `~/.bash_login`, `~/.zprofile`). The installer still prints the `PATH` line to add yourself. By default the entry is added once, with a marked block, when the directory is not already on `PATH`.
 
 ## HOME
 
@@ -148,7 +155,7 @@ An environment variable is never written into the workspace, so a value you set 
 
 HermitCrab does not read generic configuration variables such as `NODE_ENV`, `DEBUG`, `EDITOR`, proxy variables, or a `HERMITCRAB_*` prefix beyond the names listed above. Unknown variables have no effect, including misspelled variants of the supported names. This is deliberate: there is one documented way to configure each behaviour, and an unlisted variable cannot silently change a security decision such as hosted consent or a channel binding.
 
-Two platform-provided variables still matter implicitly: `HOME` locates the default workspace and assistant key, and the temporary directory used for shell staging follows Node's standard temporary-directory resolution. The first is documented above; the second is internal and should be left at its default.
+One platform-provided variable still matters implicitly: `HOME` locates the default workspace and assistant key. It is documented above.
 
 ## Related
 

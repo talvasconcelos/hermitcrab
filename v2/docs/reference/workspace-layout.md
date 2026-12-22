@@ -124,7 +124,7 @@ A fresh workspace creates all five category folders. A category folder appears w
 | `workspace-id` | The workspace UUID copied from `workspace.json`. | A mismatch refuses with `workspace binding changed`. |
 | `pi.sqlite` | Durable conversation, compaction, scheduling and recovery state. | Owned by the durable runtime. Includes `-wal` and `-shm` companions while running. Never edit or copy one file out of the set. |
 | `audit/audit.jsonl` | Append-only audit events for owner and model actions. | Rotates into `audit/archive/audit-*.jsonl` at 256 KiB per file; at most five archives are kept and older ones are deleted. See the retention note below. |
-| `approvals/` | Single-use approval tokens for `purge`, `import` and `shell-effect`. | Expire after one hour; a consumed token is renamed `.used` and then cleaned up. Do not copy between workspaces. |
+| `approvals/` | Single-use approval tokens for `purge` and `import`. | Expire after one hour; a consumed token is renamed `.used` and then cleaned up. Do not copy between workspaces. |
 | `trash/<identity>/` | Records removed with `hc store ... remove`. | Kept for the identity so a removal is inspectable; not offered in normal reads. |
 
 The audit trail is metadata, not a transcript: it holds event names, timestamps, identity, tool names, digests and status, not message bodies or credentials. Owner CLI commands appear as `owner.attempt`/`owner.result` rows where that command path writes them; `hc config set` changes (including hosted consent) are not audited. Web-search phrases and a reminder's title or body can appear in some rows, so treat the audit directory as private. Consent and configuration changes are not currently audited. Retention is bounded: `audit.jsonl` rotates at 256 KiB into `audit/archive/`, at most five archives are kept, and the oldest is deleted after that. To retain evidence for longer, copy the whole `audit/` directory during a backup or on a schedule; workspace backups include it.
@@ -142,10 +142,12 @@ Each identity has its own private directory, `system/hermitcrab/<identity>/`. Ta
 | `onboarding/USER.md.unresolved`, `onboarding/IDENTITY.md.unresolved` | Markers for an interrupted profile transition. Their presence blocks the affected write until it is resolved. |
 | `onboarding/versions/USER.md/`, `onboarding/versions/IDENTITY.md/` | Numbered `000000000001.md` pre-images for profile edits. |
 | `memory/versions/<record-id>/<order>.md` | Numbered pre-images for corrected memory records. |
+| `memory/versions/<record-id>.json` | Private per-record revision metadata: edit reason, source reference, model, action and time when available. Removed with the record on purge. |
 | `memory/forgotten.md` | Suppression ledger: which records are forgotten, with their revisions and fingerprints. |
 | `memory/forgotten/<record-id>.md` | Recoverable copy of a forgotten record. |
 | `corrections/` | In-flight correction intents and their `.status` markers, used to finish or resolve an interrupted correction safely. |
 | `store-versions/<store>/<record-id>/<order>.md` | Numbered pre-images for everyday-store edits, used by `hc revisions` and `hc undo` (and `list undo` for checklists). |
+| `store-versions/<store>/<record-id>.json` | Private revision metadata for the same edits: reason, source, model, action and time when available. |
 | `history.json` | Archived conversations and entries kept for search and export after live state rolls out. |
 | `history/chat` | Terminal input history, one line per submitted message. A convenience, not a transcript. |
 | `sleep/` | Sleep admissions (`admissions/YYYY-MM-DD.json`), `consumed/` replay markers and `scan.json`. |
@@ -160,7 +162,9 @@ Each identity has its own private directory, `system/hermitcrab/<identity>/`. Ta
 | --- | --- | --- |
 | `~/.hermitcrab-nostr/<workspace-id>.key` | The assistant's Nostr secret key, mode `0600`. | No — back it up separately and keep it private. |
 | `~/.config/hermitcrab/gateway.env` | Optional environment file for the systemd user unit, mode `0600`. | No |
-| Installed program (`~/.local/lib/node_modules/hermitcrab`, `~/.local/bin/hc`) | The executable. | No |
+| Installed program (`~/.local/lib/node_modules/hermitcrab`, `~/.local/bin/hc`, `~/.local/bin/hc-demo`) | The executable. | No |
+| Optional private Node.js runtime (`~/.local/lib/hermitcrab/node`) | Created by the kit installer when Node.js 22.19+ was missing; the `hc` launchers use it. Reinstalling reuses it. | No |
+| Shell profile lines (`~/.profile`, `~/.bashrc`, `~/.zshrc` and similar) | The installer adds `<prefix>/bin` to `PATH` once when it is missing. Set `HERMITCRAB_NO_PATH_SETUP=1` to skip. | No |
 | A backup destination you choose | Operational clone or encrypted archive. | Not part of the live workspace |
 
 ## Permissions guidance

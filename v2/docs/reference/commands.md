@@ -45,7 +45,7 @@ The gateway owns the workspace while it runs. Read-only commands work normally; 
 | Routed through a running gateway | `forget`, `restore` — the CLI asks the local gateway to make the change instead of refusing |
 | Starts or stops the gateway | `chat` (starts it), `gateway start` (detaches), `gateway`/`serve` (foreground), `gateway stop` |
 
-> **Destructive or irreversible:** `purge` permanently removes a record, `archive import` merges another bundle into this identity, `backup restore` writes a whole workspace, and a shell `effect` with operation `replace` or `delete` overwrites or removes a file. Each needs a single-use owner approval for the exact effect, and none can be undone by the assistant. `forget` is reversible: suppression can be restored. `store ... remove` moves the file to the private trash under `system/hermitcrab/trash/<identity>/`, but there is no restore command, so treat it as permanent unless you recover the file by hand. Neither erases copies in transcripts or backups.
+> **Destructive or irreversible** operations include purging a record, importing an archive and restoring a backup. Review the destination and keep a separate backup before proceeding.
 
 > **Owner only:** commands marked *owner* require the workspace owner identity. They refuse with `owner administration required` or `this operation requires the owner identity` when run under another identity. This includes channel setup, the gateway, backups, approvals, purges, archive import, audit reading, configuration changes, model changes, onboarding control and identity administration. Read-only commands in those areas, such as `users list` and `onboarding status`, are also owner-only.
 
@@ -85,7 +85,7 @@ Notes:
 | `save CATEGORY TITLE BODY` | Save a record. Categories: `facts`, `decisions`, `goals`, `tasks`, `reflections`. Flags: `--due VALUE`, `--priority p1|p2|p3`, `--related ID` (repeatable), `--related-goal ID`. Source is recorded as a local owner entry. | Stop it first |
 | `recall QUERY [CATEGORY]` | Rank and search saved memory records by words in the title or body. It does not search everyday stores (knowledge, people, lists, projects, reminders, scratchpads); use `hc store STORE list` for those. | Read only |
 | `show ID` | Show one record's title, category, ID and body. `--json` adds the revision hash, frontmatter and provenance. | Read only |
-| `revisions ID` | Inspect one record's current revision and ordered pre-images, including each version's revision, body, sources and timestamp. Works for memory records and the everyday stores. | Read only |
+| `revisions ID` | Inspect one record's current revision and ordered pre-images, including each version's revision, body, sources, timestamp and any stored edit reason, source reference, model and action. Works for memory records and the everyday stores. | Read only |
 | `whats-left` | Show open tasks, active goals, checklists with remaining items, unticked project follow-ups and active reminders. | Read only |
 | `index rebuild` | Regenerate `Index.md` for this identity. The index is derived, never authoritative. | Stop it first |
 | `status ID VALUE` | Change a record's lifecycle status without editing its body. Tasks: `open`, `in_progress`, `done`, `deferred`, `cancelled`. Goals: `active`, `achieved`, `abandoned`. Decisions: `active`, `superseded`. | Stop it first |
@@ -124,12 +124,12 @@ Notes:
 | `model list` | List named models with provider, model ID, default, selection and supported-release flags. | Read only |
 | `model show NAME` | Show a model and its tuning overrides. | Read only |
 | `model add NAME PROVIDER MODEL [--default]` | Register a short name for an exact catalog model. `--default` also makes it the workspace default. | Runs alongside |
-| `model tune NAME reasoning-effort\|output-tokens VALUE\|--clear` | Set a supported reasoning level or the per-request reply token ceiling; `--clear` restores the default. Applies to the next interactive turn. | Runs alongside |
+| `model tune NAME reasoning-effort\|output-tokens VALUE\|--clear` | Set a supported reasoning level or the per-request reply token ceiling; `--clear` restores the default (low when supported, otherwise off). Applies to the next interactive turn. | Runs alongside |
 | `model remove NAME` | Remove a name that no identity, default or Sleep setting uses. | Runs alongside |
 | `model set-default NAME\|--clear` | Set or clear the workspace default for new sessions. An identity override wins and existing sessions keep their model. | Runs alongside |
 | `model test NAME` | Check configuration and credential presence without sending a model request. It does not prove a provider will accept a live turn. Live probes require explicit owner permission. | Read only |
 | `provider list` | List catalog providers, readiness, OAuth support, model counts and endpoints. | Read only |
-| `provider models PROVIDER` | List the full provider catalog with exact model IDs, limits and a supported-release highlight; catalog search remains available in setup. | Read only |
+| `provider models PROVIDER` | List the full provider catalog with exact model IDs, limits and a highlight for the beta test models; catalog search remains available in setup. | Read only |
 | `provider login PROVIDER [--oauth\|--api-key]` | Sign in or store an API key for this identity. Headless `--api-key` reads `HERMITCRAB_<PROVIDER>_API_KEY` or one key line on stdin. Sign-in does not select a model or grant data consent. | Runs alongside; restart afterwards recommended |
 | `provider logout PROVIDER` | Remove stored credentials for this identity. | Runs alongside; restart afterwards recommended |
 | `config show` | Print the effective workspace and identity configuration, paths included. | Read only |
@@ -183,7 +183,7 @@ HermitCrab does not keep an aggregate spend or token report. `hc status --json` 
 | `tick` | Process due reminders and one Sleep pass when idle and within the identity's local-day budget, then exit. | Stop it first |
 | `archive export PATH` | Write one identity-scoped JSON bundle: memory records with their suppression state and stored revisions, the everyday stores and journal, and Pi session history. Refuses while a turn is pending and writes the bundle with owner-only permissions. | Stop it first |
 | `archive import PATH [APPROVAL]` | Merge one identity's bundle from a different workspace. Refuses a different identity, overlapping session origins, or conflicting records and suppression state; replaces the destination only when it is empty. In a non-empty destination only additions are accepted, and those need a single-use owner approval. | Stop it first |
-| `approve purge\|import\|shell-effect ARGS` | Mint a single-use owner approval for one exact effect. `shell-effect` expects `replace PATH OLD_HASH NEW_HASH` or `delete PATH OLD_HASH -`; `import` expects a bundle path. Prints the approval JSON including its ID and expiry. | Stop it first; `shell-effect` can be issued through a running gateway |
+| `approve purge` or `approve import` | Mint a single-use owner approval for the exact operation. For import, supply the bundle path. | Stop the gateway first. |
 | `purge CATEGORY_OR_STORE ID APPROVAL` | Permanently remove one record after a matching purge approval. This is not recoverable from the trash and is owner-only. | Stop it first |
 
 Approvals expire after one hour and are bound to the workspace, identity, action and exact arguments. Never copy an approval token between workspaces or reuse it; it is single-use by design. The permission model is described in the permissions reference.

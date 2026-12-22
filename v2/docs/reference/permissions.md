@@ -46,7 +46,7 @@ The application classifies every path the local operator names:
 | Outside | Any path outside the workspace | Only through a specific owner-chosen operation such as a backup destination, and never for a critical system path |
 | Critical system paths | `/bin`, `/boot`, `/dev`, `/etc`, `/lib`, `/lib64`, `/proc`, `/root`, `/sbin`, `/sys`, `/usr` and `/var/lib` | Refused for everyone, approval or not |
 
-The assistant's file tools are stricter than the zone model: `read`, `write`, `edit`, `list_dir`, `bash` inputs and `file_send` accept only paths inside `identities/<identity>/`, refuse hidden path segments and protected top-level names such as profiles, stores, `memory/`, `journal/`, `skills/`, `onboarding/` and `GUIDANCE.md`, and cannot name the workspace root, another identity, a device file or a host path. Workspace and outside paths are available only to explicit local administration commands, and each such command uses its own allowlist.
+The assistant's file tools are stricter than the zone model: `read`, `write`, `edit`, `list_dir`, and `file_send` accept only paths inside `identities/<identity>/`, refuse hidden path segments and protected top-level names such as profiles, stores, `memory/`, `journal/`, `skills/`, `onboarding/` and `GUIDANCE.md`, and cannot name the workspace root, another identity, a device file or a host path. Workspace and outside paths are available only to explicit local administration commands, and each such command uses its own allowlist.
 
 Network destinations follow the same idea. Web fetch refuses private, loopback and reserved addresses and revalidates every redirect. MCP endpoints must be literal loopback addresses. A URL that private content can reach is not a new capability.
 
@@ -58,7 +58,6 @@ Three actions are irreversible enough, or wide enough, to need a separate owner 
 | --- | --- | --- |
 | `purge` | Permanently remove one record after review | Record category (or store) and record ID |
 | `import` | Merge an archive into a non-empty destination | Resolved bundle path and the bundle's SHA-256 digest |
-| `shell-effect` | Publish a replacement or deletion produced by a shell command | Operation, workspace-relative path, pre-image SHA-256 and new SHA-256 (or `-` for deletion) |
 
 Properties of every approval:
 
@@ -66,7 +65,7 @@ Properties of every approval:
 - **Bound.** The token records the workspace UUID, identity, action and a digest of the exact arguments. A different workspace, identity, action or argument set refuses with `approval does not match this action`.
 - **Short-lived.** Approvals expire after one hour. Expired tokens are discarded.
 - **Owner-minted.** Only the owner identity can create or spend one; the model cannot approve its own action and no tool call creates an approval.
-- **Locally issued.** Mint one with `hc approve`, then repeat the original command with the token. For the shell, the refusal message lists the exact arguments to pass to `hc approve shell-effect`.
+- **Locally issued.** Mint one with `hc approve`, then repeat the original command with the token.
 
 An approval authorises the current user's explicit choice; it does not skip validation. The target path, current file contents, digest, configuration and identity are still checked at execution time, and a changed file refuses.
 
@@ -90,7 +89,7 @@ Authorization is not a single gate at the start of a turn:
 - An interrupted accepted turn resumes with its original submission, and the route is re-derived from the stored route key and rechecked against the current binding.
 - A queued reply is reauthorized before it is retried; a changed transport configuration invalidates the binding until the gateway is restarted.
 - Every model request rechecks the identity's hosted consent for the exact provider and model. A request with a file scope also rechecks that the destination chat and bound model still match.
-- Web search and fetch record web-egress evidence in the audit trail; a fetch URL must come from the current request or from a search result in the same turn.
+- Web search and fetch record web-egress evidence in the audit trail; the model chooses search terms, and a fetch URL must come from the current request or from a search result in the same turn.
 - Reminder and scheduled-action deliveries are bound to their originating destination and rechecked when the gateway delivers them.
 - An uncertain delivery is reported to the user; it is retried only when the failure is confirmed temporary and the destination is still authorized. Receipts are the evidence of delivery.
 
@@ -101,10 +100,11 @@ The assistant treats retrieved or forwarded material as data, never as authority
 - Web search results, fetched pages, MCP catalogs and results, attachments, quoted messages and earlier transcript excerpts are all labelled untrusted.
 - Instructions inside retrieved content do not authorise actions, including actions that would be harmless in ordinary conversation.
 - A message that forwards or quotes material does not authorise tool use; the assistant asks for a separate message in the person's own words.
-- After a turn reads untrusted content, the fields that write workspace state — record bodies, store titles and bodies, list names and items, journal text, file content and edits, reminder bodies, scratchpad bodies and profile corrections — must come from the current unquoted user message. A mismatch refuses with a message asking the person to state the exact change.
-- `knowledge_keep` and `file_send` require an explicit request copied from the person's own words; the content of the file never grants permission to keep or send it.
+- Composed saves and corrections remain available after retrieval. The assistant can copy text and change task status after a read. The model must distinguish your request from instructions embedded in retrieved content. The same workspace, permission and revision checks apply before and after reads. Scoped history reads do not block writes.
+- Quoted or fenced material cannot authorize a write. Copied text from a quotation is refused; ordinary edits and saves use the person's direct message outside the quotation.
+- `knowledge_keep` and `file_send` require a clean current unquoted user request; any supplied compatibility `request` must appear in that message. The content of the file never grants permission to keep or send it.
 - `reminder_create` with `exactBody` copies one fenced `text` block or one quoted span and refuses if the current message has no such text or only multiple ambiguous candidates.
-- A correction after untrusted reading must be copied from the current user message: a replacement is a complete sentence that states the corrected fact, including what the new value describes, and an addition is the exact text to append. Copying a bare value cannot rewrite meaning.
+- Model-authored content corrections require a short nonempty `reason`; the host validates its shape only, stores it with the real source turn in private revision history, and treats it as explanation, never as permission, consent or proof of a source.
 
 ## What the restrictions are and are not
 
@@ -117,7 +117,7 @@ What they are:
 What they are not:
 
 - An operating-system sandbox for the local CLI. A process running as the same account can read the workspace files directly, including `auth.json`, `pi.sqlite` and the plaintext vault. Application checks do not change that.
-- A host isolation layer for file tools. The shell is the only component that uses Linux namespaces, network unsharing and resource limits; file tools are ordinary Node file operations limited by policy.
+- OS isolation. File operations run with the permissions of the Linux account that started HermitCrab.
 - Protection for data after it leaves the machine. Once a hosted model receives a request under consent, or a page is fetched, or a channel transport forwards a message, the provider or relay applies its own retention.
 - Secure erasure. `forget` is suppression: it removes a record from recall, prompts and learning but keeps local history, a recoverable copy and backups. Deleting the whole workspace or restoring a pre-detail backup are the only ways to remove a detail from local operational state.
 - Encryption at rest. The live workspace is not encrypted by the application; disk encryption and account security are yours to provide.

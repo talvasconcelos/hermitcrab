@@ -20,12 +20,12 @@ The fourth layer cannot be edited. It is the assistant's fixed baseline: be hone
 
 You do not configure a personality. You talk, and the assistant saves what looks durable:
 
-- A lasting preference is stored as a sourced profile entry. The assistant selects the field — for example `Name`, `Occupation`, `Language`, `Goals`, `Personal fact` or `Assistant voice` — and keeps the sentence it came from as evidence.
+- A lasting preference is stored as a sourced profile entry. The assistant selects the field — for example `Name`, `Occupation`, `Language`, `Goals`, `Personal fact` or `Assistant voice` — and may write a concise paraphrase or summary linked to the turn it came from.
 - Other durable context, such as a routine, commitment or goal, is stored as an ordinary memory record. See [Memory](memory.md) for how those are inspected and corrected.
 - Background learning can promote a repeated, clearly standing preference into `USER.md` or `IDENTITY.md` with a link back to the source record. Every promoted entry can be reviewed, corrected, rejected or forgotten.
 - While a workspace is new, the assistant may ask at most one natural question at a time to learn a useful detail. It is taught to help with your current request first and to skip anything you decline. See [Your first conversation](../getting-started/first-conversation.md) for the opening conversations.
 
-The assistant does not save questions, one-off instructions, quotations, another person's details or sensitive information as preferences. A sentence that withdraws an earlier statement is not treated as a new lasting fact.
+The assistant does not save questions, one-off instructions, quotations or another person's details as preferences. It saves durable preferences in its own words, including sensitive ones unless you ask it not to retain them; you can inspect, correct or forget them. A sentence that withdraws an earlier statement is not treated as a new lasting fact.
 
 ## Temporary exceptions versus standing preferences
 

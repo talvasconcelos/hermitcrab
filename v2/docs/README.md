@@ -77,7 +77,7 @@ that explains it properly.
 | Change settings safely and understand precedence | [Configuration](advanced/configuration.md) |
 | Configure providers, aliases, tuning and background models | [Models and providers](advanced/models-and-providers.md) |
 | Understand workspaces and identities | [Workspaces](advanced/workspace.md) |
-| Set up MCP, web search, shell and file access | [Integrations](advanced/integrations.md) |
+| Set up MCP, web search and file access | [Integrations](advanced/integrations.md) |
 | Understand reminders, scheduled actions and Sleep | [Automation](advanced/automation.md) |
 | Look up an exact command or configuration key | [Commands](reference/commands.md) · [Configuration](reference/configuration.md) |
 

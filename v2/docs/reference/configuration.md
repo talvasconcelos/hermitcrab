@@ -92,7 +92,7 @@ Unknown fields in a model reference are refused, so a typo is never silently ign
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `reasoningEffort` | supported thinking level | model default | One of the reasoning levels the model advertises. `hc model tune NAME reasoning-effort --clear` removes it. |
+| `reasoningEffort` | supported thinking level | low when supported, otherwise off | One of the reasoning levels the model advertises. Interactive turns default to low when supported and off otherwise; an explicit value such as off is preserved. `hc model tune NAME reasoning-effort --clear` removes the override. |
 | `outputTokens` | positive integer | model/catalog default | Total reply token ceiling per model request, including requests after tool calls. It includes reasoning on routes that count it toward output. |
 
 Tuning applies to the next interactive turn for that exact provider and model, including an existing conversation. The CLI validates the level against the catalog and the token ceiling against the model's maximum. Learning and scheduled work keep their separate budgets.

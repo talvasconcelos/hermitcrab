@@ -23,7 +23,7 @@ On top of the records, HermitCrab keeps the conversation transcripts in a privat
 
 ## Asking the assistant to remember something
 
-Talk to it normally. A complete sentence in your own words is the most reliable form, because the assistant stores the sentence it was given rather than a paraphrase.
+Talk to it normally, in your own words. The assistant writes a concise stored fact or summary and binds it to your message as its source; you do not need to dictate exact stored wording.
 
 ```text
 You:  Remember that I prefer short agenda bullets and that I drink oolong tea in the afternoon.
@@ -66,12 +66,12 @@ Due dates and priorities apply only to `tasks` and `goals`. A due value is kept 
 
 Learning happens in several places, and none of them is a guarantee that every detail is remembered:
 
-- **Explicit memory.** When you state a durable fact, the assistant can save the exact sentence with provenance.
+- **Explicit memory.** When you state a durable fact, the assistant can save a concise statement in its own words with provenance from your message.
 - **Profile learning.** A standing preference about how you want it to speak or work can be promoted into `USER.md` or `IDENTITY.md`, linked to the source record. See [Personality and preferences](personality.md).
 - **Sleep.** If enabled, one bounded Sleep pass after 30 idle minutes proposes grounded facts, reversible merges, at most one behaviour lesson, supported profile promotions and a partial-day journal from settled conversation, tool failures and relevant notes. It is off until you explicitly choose a model with `hc config set background.sleep`; hosted Sleep requires separate consent for that combined evidence. See [Configuration](../advanced/configuration.md) and [Advanced memory and learning](../advanced/memory-and-learning.md).
 - **Explicit stores.** Knowledge, contacts, lists, projects and reminders are created only when you ask or use the matching tool.
 
-The assistant is instructed to skip questions, one-off instructions, quotations, another person's details and sensitive information, and to route a reminder-only request to the reminder tool. The host validates provenance, structure, permissions, revisions and suppression rather than interpreting wording.
+The assistant is instructed to skip questions, one-off instructions, quotations and another person's details, and to route a reminder-only request to the reminder tool. It saves durable details, including sensitive or private ones, in its own words unless you ask it not to retain them; you can inspect, correct or forget them at any time. The host validates provenance, structure, permissions, revisions and suppression rather than interpreting wording.
 
 ## What it does not necessarily remember
 
@@ -167,9 +167,9 @@ In conversation, ask to inspect a record by ID or ask what a particular saved en
 
 ## Correcting a mistake
 
-Correct in conversation by saying what is wrong and giving the complete replacement in your own words: "That's wrong — I drink green tea in the afternoon now." The assistant inspects the record, then replaces its body. When you only add a detail, say to keep the existing note and add the new detail; the assistant appends it instead of replacing the note. It reports the outcome and keeps the old version. When one record holds several facts (several sentences or paragraphs), the assistant names the exact old sentence or paragraph to change, and only that unit is replaced; the other facts stay untouched. If the assistant sends the whole record as the replacement text, the host accepts it only when every untouched sentence and paragraph is copied byte-for-byte; a body that repeats another sentence is refused without writing. A single correction sentence will not silently replace a multi-fact record without selecting which sentence changes. On a normal conversation turn the assistant may write a concise corrected sentence and attach the exact sentence from your message as evidence; if it read untrusted content such as a saved article in that turn, the saved text itself must be copied exactly from your message. The assistant answers saved-detail questions from the full record returned by recall, not just a short excerpt, and says plainly when a detail was never saved. The approved 2026-12-19 two-model live hosted replay on build `64b8882` passed these correction and fresh-chat recall checks, with model-level limits recorded in the [live replay report](../beta-live-replay-report.md); offline checks prove host contracts and prompt content, and live behavior varies.
+Correct in conversation by saying what is wrong and what you mean instead, in your own words: "That's wrong — I drink green tea in the afternoon now." The assistant inspects the record, then replaces its body with a concise edit in its own words and records a short reason so you can review and undo it. When you only add a detail, say to keep the existing note and add the new detail; the assistant appends it instead of replacing the note. It reports the outcome and keeps the old version. When one record holds several facts (several sentences or paragraphs), the assistant names the exact old sentence or paragraph to change, and only that unit is replaced; the other facts stay untouched. If the assistant sends the whole record as the replacement text, the host accepts it only when every untouched sentence and paragraph is copied byte-for-byte; a body that repeats another sentence is refused without writing. A single correction sentence will not silently replace a multi-fact record without selecting which sentence changes. The assistant answers saved-detail questions from the full record returned by recall, not just a short excerpt, and says plainly when a detail was never saved. Quoted or fenced material cannot authorize a change. After the assistant reads a webpage, file, knowledge record or earlier transcript, it can still save or correct useful information you asked for in its own words; copied retrieved text, reminders, status changes and profile controls are refused in that turn unless you state the change in a clean message.
 
-Task wording can be corrected in chat with `memory_correct` together with `due` and/or `priority` (structured `p1` high, `p2` normal or `p3` low) scheduling metadata; status changes still use `record_status`. Locally, `hc correct ID REVISION BODY --due DATE --priority p1|p2|p3` updates the body and scheduling fields atomically on the same record. For contacts, `person_profile` update (or `store_correct` for the people store) updates notes and free-text role together while preserving the contact ID.
+Task wording can be corrected in chat with `memory_correct` together with `due` and/or `priority` (structured `p1` high, `p2` normal or `p3` low) scheduling metadata; status changes still use `record_status`. Locally, `hc correct ID REVISION BODY --due DATE --priority p1|p2|p3` updates the body and scheduling fields atomically on the same record. For contacts, `person_profile` update (or `store_correct` for the people store) updates notes and free-text role together while preserving the contact ID; conversational edits require a short reason.
 
 Locally, correction needs the exact ID and revision:
 
@@ -188,8 +188,8 @@ A correction:
 
 - replaces only the Markdown body;
 - keeps the record ID, title (unless the title was auto-derived from the body), related links and both the original and correction sources;
-- keeps the exact bytes selected from your current message in conversation (the assistant copies one unique verbatim span outside quotes and fences; it does not add, rewrite or capitalize a lead-in) and keeps CLI edits literal, including negation, punctuation and non-Latin text;
-- can append a new detail without touching the existing body;
+- in conversation, stores the assistant's composed replacement with a short reason, the real source turn and model in private revision history; CLI edits stay literal, including negation, punctuation and non-Latin text;
+- can append new detail (one or more sentences) without touching the existing body;
 - writes a version snapshot of the previous body into the private workspace state;
 - returns a new revision.
 
@@ -197,7 +197,7 @@ If the assistant misunderstands which record you mean, ask it to list the candid
 
 ### Undoing a correction
 
-`hc revisions ID` lists the current revision and ordered pre-images with their sources and timestamps. `hc undo ID` restores the most recent snapshot for a memory record (including tasks) or an everyday store record such as a project or contact. Optionally pass a snapshot order:
+`hc revisions ID` lists the current revision and ordered pre-images with their sources and timestamps, plus any stored edit reason, source reference, model and action. `hc undo ID` restores the most recent snapshot for a memory record (including tasks) or an everyday store record such as a project or contact. Optionally pass a snapshot order:
 
 ```sh
 hc undo ID

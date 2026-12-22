@@ -73,7 +73,7 @@ You: Exactly. And call me Ana, not "the user".
 Assistant: Ana it is.
 ```
 
-Facts such as your name, occupation, language and goals are stored as sourced profile items. The assistant keeps the sentence you actually said as evidence, so you can later inspect where a belief came from instead of trusting a summary.
+Facts such as your name, occupation, language and goals are stored as sourced profile items. The assistant links each entry to the conversation record it came from, so you can later inspect where a belief came from instead of trusting an ungrounded summary.
 
 ## Set how you want to be spoken to
 
@@ -113,7 +113,7 @@ You: When I said short, I meant two or three sentences. Yesterday's one-word ans
 Assistant: Understood. Two or three sentences is the new default, and I'll ask if a task seems to need more.
 ```
 
-Corrections are treated as evidence and can update the saved preference. You can inspect and edit the result from the command line:
+Corrections update the saved preference with a short stored reason and keep the previous version for inspection and undo. You can inspect and edit the result from the command line:
 
 ```sh
 hc profile show USER.md
@@ -202,7 +202,7 @@ A temporary instruction is not a preference. If you say "be blunt for this one r
 Your assistant is useful from the first minute, and it becomes more personal through ordinary use:
 
 - When a request arrives, it checks whether relevant saved memory helps. It uses the facts it has rather than pretending to know more.
-- Durable facts and standing preferences can be captured during conversation, with the original sentence kept as evidence.
+- Durable facts and standing preferences can be captured during conversation, with the originating turn kept as provenance and model edits reviewable and reversible.
 - Background jobs can extract missed facts, reflect on corrections and write a daily journal. Reflection can promote a clearly stated cross-topic preference into the profile, subject to the profile limits below.
 - Corrections are applied to the specific record or item, not by rewriting everything around it.
 - Learned profile items remain linked to the memory record they came from, and you can review, correct, reject, forget or restore them.

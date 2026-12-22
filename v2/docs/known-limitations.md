@@ -9,14 +9,17 @@ These are descriptions of the current product, not promises about later releases
 ## Platform and installation
 
 - **Linux only.** macOS and Windows are not supported. The installer refuses a
-  non-Linux platform, and locking, local sockets, file permissions and the shell
-  sandbox are only exercised on Linux.
+  non-Linux platform. Locking, local sockets and file permissions are tested on Linux.
 - **No Docker support.** There is no supported container image or Compose setup.
 - **No public download.** Public download hosting is not configured, so a normal
   user cannot yet install from a public link. A private-beta tester installs from a
-  built archive, plus its 128-character SHA-512 digest when downloaded over HTTPS.
-- **Node.js 22.19+ with `npm`, and util-linux `flock`, are required.** Older
-  Node, a missing `npm` and minimal systems that lack `flock` are refused.
+  kit (`install.sh`, `SHA512SUMS` and the built archive) with one copy-pasted
+  command, or from an HTTPS URL plus its 128-character SHA-512 digest.
+- **Node.js 22.19+ with `npm` runs the program, and util-linux `flock` is
+  required.** The kit installer downloads a verified private Node.js 24.16.0
+  runtime when a suitable Node.js is missing, so manual Node.js setup is optional.
+  Minimal systems that lack `flock`, `tar` or `gzip` are still refused; downloading
+  Node.js also needs `curl` or `wget`.
 - **Version and build stamp.** `hc --version` (or `hc version`) prints the
   installed build stamp; `--json` returns `{version, build}`. The same stamp is
   stored in `dist/build.json`, and the release number is in `package.json`.
@@ -35,7 +38,7 @@ if the code builds.
 - **Hosted models need your own provider account.** HermitCrab does not include a
   bundled model, free inference or a subscription. You sign in with a provider or
   run a compatible model server yourself, and you pay the provider for usage.
-- **Only a narrow hosted route is release-supported.** The recommended route is
+- **Beta testing covers a subset of Pi models.** HermitCrab supports the full range of models available through Pi. The beta matrix uses
   OpenRouter with `deepseek/deepseek-v4.1-flash` or
   `thinkingmachines/inkling-2-mini`. Other providers and model IDs appear in
   `hc provider list` but are not certified on this platform, and provider
@@ -50,12 +53,9 @@ if the code builds.
   provider's own status and billing pages.
 - **Model quality varies.** Answers can be wrong, incomplete or inconsistent. Do
   not treat a reply as verified fact without checking the source. Scripted checks
-  and the offline `hc-demo` prove host rules and prompts. The approved 2026-12-19
-  two-model live replay on build `64b8882` passed the core memory and reminder
-  checks, with model-level findings (DeepSeek fixed-title mismatches and one
-  malformed edit receipt; Qwen omitted a separate Monday-pasta fact in its final
-  run); see the [live replay report](beta-live-replay-report.md).
-  Live behavior still varies between providers and runs.
+  and the offline `hc-demo` exercise host rules. Models can miss a request to save
+  a routine, infer an assignment or give a wrong date. Check saved records and
+  reminder receipts before relying on a plan.
 - **No aggregate spend or usage report.** `hc status` keeps no token, cost or usage
   counters, and there is no report per conversation or per Sleep attempt. Your
   provider's own dashboard is the authority for usage and charges.
@@ -135,9 +135,11 @@ HermitCrab does **not** provide:
 - a CLI command that creates scheduled actions or task-linked reminders. Ask for a
   scheduled action in a conversation with a delivery route (terminal chat,
   Telegram or Nostr); the result returns to that conversation. Completing a task
-  when a reminder is delivered is offered only in Telegram and Nostr chats;
-  cancelling a task with its reminder is available in any chat conversation
-  through the host preview and `/confirm <opaque-id>` token.
+  when a reminder is delivered is offered only in Telegram and Nostr chats:
+  terminal chat reminders are queued to the local outbox and recorded as
+  delivered before the terminal acknowledges them. Cancelling a task with its
+  reminder is available in any chat conversation through the host preview and
+  `/confirm <opaque-id>` token.
 
 It does provide a useful subset: conversation with memory, reminders and scheduled
 actions, lists and tasks, web research, local files and documents, a terminal chat,
@@ -182,8 +184,6 @@ need to remove or hide a record.
   Their retention and security practices are outside HermitCrab's control.
 - Approvals constrain irreversible file effects; they do not make the model
   trustworthy or guarantee that a suggestion is safe.
-- The shell tool needs Linux `bwrap` and `prlimit`. Without them, shell execution
-  is unavailable rather than falling back to an unsandboxed shell.
 - **No per-identity switch for web search or fetch.** Every active identity can use
   them. Not setting `BRAVE_API_KEY` does not disable search: the query falls back to
   the DuckDuckGo HTML endpoint. To prevent that egress, block the destination at the
