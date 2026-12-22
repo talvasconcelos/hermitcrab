@@ -7,13 +7,11 @@ This page is for running HermitCrab continuously on a personal Linux computer or
 | Requirement | Why it matters | Check |
 | --- | --- | --- |
 | Linux | File locking, the local socket and private-file handling are written for Linux. The installer refuses other systems. | `uname -s` |
-| Node.js 22.19 or newer | The program runs on Node.js. The installer refuses anything older than 22.19. | `node --version` |
-| npm | The installer installs the program with npm under your account. | `command -v npm` |
+| Node.js 22.19 or newer and npm | The program runs on Node.js. The installer uses an existing Node.js 22.19+ with npm, or downloads a verified private copy into the prefix when it is missing. | `node --version` (optional) |
 | util-linux `flock` | The single-writer lease is enforced with `flock`. | `command -v flock` |
-| Owner shell tool (optional) | Shell commands require Linux Bubblewrap and `prlimit`; without them the shell tool is not offered. See [Known limitations](../known-limitations.md). | `command -v bwrap && command -v prlimit` |
 | A systemd user manager, for the service route | The supplied unit is a `systemd --user` unit, which needs no root access. | `systemctl --user status` |
 | A model you can use | No reply is possible without a configured model and, for hosted routes, explicit consent. | `hc doctor`; see [Choosing a model](../getting-started/choosing-a-model.md) |
-| Free disk space | The program is small, but conversation history, knowledge and backups grow. Keep room for backups. | `df -h ~` |
+| Free disk space | The program and any private Node.js runtime are small, but conversation history, knowledge and backups grow. Keep room for backups. | `df -h ~` |
 
 HermitCrab needs no root access, no database server, no container runtime and no cloud account of its own. Docker is not a supported installation, and macOS and Windows are not supported. For the full prerequisite and first-run explanation, use [Installation](../getting-started/installation.md); this page does not repeat the wizard.
 
@@ -34,25 +32,36 @@ HermitCrab needs no root access, no database server, no container runtime and no
 
 DNS and outbound TCP 443 are normally required for the HTTPS endpoints and for `wss://` relays on port 443; the relay URL carries its own port. None of these destinations is a listener: an inbound firewall can stay closed.
 
+During installation, an HTTPS package URL contacts the host supplied by your inviter. If Node.js 22.19+ with npm is missing, the kit installer also contacts `nodejs.org` to download the verified private Node.js runtime. Installation does not contact a model provider or channel account.
+
 ## Install without a source checkout
 
 > **Private beta:** this distribution route is for the private beta. Public download hosting is not configured, so there is no public one-line install link. Obtain the installer and the built archive, or the archive URL and its 128-character SHA-512 digest, from the maintainer. Do not treat the archive as a public release.
 
-The package is a built archive that bundles its production dependencies, so the target machine needs no checkout, compiler or dependency download. You install it with the installer script that accompanies it:
+The package is a built archive that bundles its production dependencies, so the target machine needs no checkout, compiler or dependency download. The normal path is one copy-pasted command in the folder containing the beta kit (`install.sh`, `SHA512SUMS` and the archive):
 
-```sh
-sh install.sh /absolute/path/hermitcrab-<version>.tgz
-sh install.sh HTTPS_URL EXPECTED_SHA512
+```bash
+bash install.sh
 ```
 
-Use one form only. In order, the installer:
+Other forms are available for a path, URL or contributor checkout:
+
+```bash
+bash install.sh /absolute/path/hermitcrab-<version>.tgz
+bash install.sh HTTPS_URL EXPECTED_SHA512
+git clone https://github.com/talvasconcelos/hermitcrab.git
+cd hermitcrab/v2 && npm ci && npm run build && npm_config_prefix="$HOME/.local" npm link
+```
+
+Use one installer form only. In order, the installer:
 
 1. Refuses a non-Linux operating system.
-2. Requires `node`, `npm` and `flock` on `PATH`, and Node.js 22.19 or newer.
-3. For the URL form, rejects anything but `https://`, requires `curl` and `sha512sum`, and verifies the digest before installing anything. For the local form, requires an existing archive file and `realpath`.
+2. Verifies the archive against the sibling `SHA512SUMS` entry when present. For the URL form, rejects anything but `https://`, requires `curl` or `wget` and `sha512sum`, and verifies the digest before installing anything.
+3. Requires `flock` from util-linux. It uses `node` and `npm` when Node.js 22.19 or newer is already available; otherwise it downloads the official Node.js 24.16.0 build for x86_64 or arm64, checks its SHA-256 digest and unpacks it under `<prefix>/lib/hermitcrab/node`.
 4. Runs `npm install --global --prefix PREFIX --ignore-scripts --no-audit --no-fund` with the archive. The prefix is `HERMITCRAB_INSTALL_PREFIX` when set, otherwise `$HOME/.local`; a non-absolute prefix is refused.
-5. Verifies that `dist/cli.js` and `<prefix>/bin/hc` exist and that the launcher is executable.
-6. Starts `hc` for you when the command has a terminal and `HERMITCRAB_NO_WIZARD` is unset, so a fresh home opens the setup wizard. Otherwise it prints the two commands to run and a `PATH` hint.
+5. Verifies that `dist/cli.js` and `<prefix>/bin/hc` exist and that the launcher is executable. If a private Node.js runtime is present, `hc` and `hc-demo` become small launchers that use it, so they work without Node.js on `PATH`.
+6. Adds `<prefix>/bin` to `~/.profile` and existing shell rc files when it is not already on `PATH` (set `HERMITCRAB_NO_PATH_SETUP=1` to skip).
+7. Starts `hc` for you when the command has a terminal and `HERMITCRAB_NO_WIZARD` is unset, so a fresh home opens the setup wizard. Otherwise it prints the two commands to run and a `PATH` note.
 
 Typical output in a non-interactive context:
 
@@ -61,17 +70,19 @@ Installed HermitCrab. Run:
   /home/<user>/.local/bin/hc setup
   /home/<user>/.local/bin/hc chat
 
-Add /home/<user>/.local/bin to PATH to run hc from any directory.
+Added /home/<user>/.local/bin to PATH in /home/<user>/.profile.
+Open a new terminal to run hc from any directory.
 ```
 
-The installer does not install a service, start a daemon, edit your shell profile or touch an existing workspace. Reinstalling replaces only the program under the prefix. Two optional variables change the install:
+The installer does not install a service, start a daemon or touch an existing workspace. Reinstalling replaces only the program under the prefix. Optional variables change the install:
 
 ```sh
-HERMITCRAB_INSTALL_PREFIX=/opt/hermitcrab sh install.sh /absolute/path/hermitcrab-<version>.tgz
-HERMITCRAB_NO_WIZARD=1 sh install.sh /absolute/path/hermitcrab-<version>.tgz
+HERMITCRAB_INSTALL_PREFIX=/opt/hermitcrab bash install.sh /absolute/path/hermitcrab-<version>.tgz
+HERMITCRAB_NO_WIZARD=1 bash install.sh /absolute/path/hermitcrab-<version>.tgz
+HERMITCRAB_NO_PATH_SETUP=1 bash install.sh /absolute/path/hermitcrab-<version>.tgz
 ```
 
-With the default prefix, the launcher is `~/.local/bin/hc`, the program is under `~/.local/lib/node_modules/hermitcrab/` (including `deploy/hermitcrab.service`), and the default workspace is `~/.hermitcrab`. The assistant's Nostr key and the optional `~/.config/hermitcrab/gateway.env` are described below and in [Workspace layout](../reference/workspace-layout.md).
+With the default prefix, the launchers are `~/.local/bin/hc` and `~/.local/bin/hc-demo`, the program is under `~/.local/lib/node_modules/hermitcrab/` (including `deploy/hermitcrab.service`), an optional private Node.js runtime is under `~/.local/lib/hermitcrab/node`, and the default workspace is `~/.hermitcrab`. The assistant's Nostr key and the optional `~/.config/hermitcrab/gateway.env` are described below and in [Workspace layout](../reference/workspace-layout.md).
 
 ## Choose how the gateway runs
 
@@ -159,7 +170,7 @@ An empty `ExecStart=` line resets the previous command, so the second line repla
 Environment=PATH=/absolute/node/bin:/usr/local/bin:/usr/bin:/bin
 ```
 
-The `hc` launcher uses the first `node` on the service manager's `PATH`; a version-managed Node is usually missing there, so the service fails while `hc` works in your shell. Apply changes with:
+When the installer supplied a private Node.js runtime, the `hc` launcher points at it directly and needs no `Environment=PATH` drop-in. Otherwise `hc` uses the first `node` on the service manager's `PATH`; a version-managed Node is usually missing there, so the service fails while `hc` works in your shell. Apply changes with:
 
 ```sh
 systemctl --user daemon-reload
@@ -320,10 +331,11 @@ systemctl --user disable --now hermitcrab.service
 rm ~/.config/systemd/user/hermitcrab.service
 systemctl --user daemon-reload
 npm uninstall --global --prefix ~/.local hermitcrab
+rm -rf ~/.local/lib/hermitcrab
 rm ~/.config/hermitcrab/gateway.env
 ```
 
-The last line removes a stale token or debug setting from the service environment; keep the file instead if you will reinstall. The workspace, the assistant Nostr key and backups are not removed. Delete those deliberately, and only after a backup you have checked: removing the workspace removes your local memory, history and delivery state. If you installed to another prefix, use that prefix in the uninstall command.
+The `npm uninstall` command removes `hc` and `hc-demo` and the package under `~/.local/lib/node_modules/hermitcrab`. The `rm -rf ~/.local/lib/hermitcrab` line removes the optional private Node.js runtime that the kit installer may have added; omit it if you installed with your own Node.js or want a later reinstall to reuse it. The last line removes a stale token or debug setting from the service environment; keep the file instead if you will reinstall. The workspace, the assistant Nostr key and backups are not removed. Delete those deliberately, and only after a backup you have checked: removing the workspace removes your local memory, history and delivery state. If you installed to another prefix, use that prefix in these commands.
 
 ## Supported and unverified
 
@@ -334,7 +346,7 @@ The last line removes a stale token or debug setting from the service environmen
 | Detached `hc gateway start` | Documented; no supervision, logs or boot start. |
 | A system-wide unit with `User=`, another init system or a container runtime | Not supported. |
 | macOS, Windows, or a public download URL | Not supported or not configured. |
-| A minimal host without `systemctl --user`, or without `node` on the service manager's `PATH` | Expect startup failure until the unit is corrected. |
+| A minimal host without `systemctl --user`, or without `node` on the service manager's `PATH` and without the installer's private runtime | Expect startup failure until the unit is corrected. |
 
 ## Related
 

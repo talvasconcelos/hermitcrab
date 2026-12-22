@@ -11,6 +11,7 @@ import {
   readFileSync,
   readlinkSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -18,15 +19,22 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-test('beta package manifest declares docs, quickstart, README and LICENSE', () => {
+test('package manifest declares docs, quickstart, changelog, README and LICENSE', () => {
   const root = fileURLToPath(new URL('..', import.meta.url));
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   assert.equal(pkg.license, 'MIT');
-  for (const entry of ['docs/', 'LICENSE', 'QUICKSTART.md', 'README.md'])
+  for (const entry of [
+    'docs/',
+    'LICENSE',
+    'CHANGELOG.md',
+    'QUICKSTART.md',
+    'README.md',
+  ])
     assert.ok(pkg.files.includes(entry), entry);
   for (const name of [
     'docs/README.md',
     'LICENSE',
+    'CHANGELOG.md',
     'QUICKSTART.md',
     'README.md',
   ])
@@ -160,6 +168,7 @@ chmod 700 "$HERMITCRAB_INSTALL_PREFIX/bin/hc"
     });
     const env = {
       ...process.env,
+      HOME: home,
       PATH: `${home}:${process.env.PATH}`,
       HERMITCRAB_INSTALL_PREFIX: prefix,
     };
@@ -190,6 +199,261 @@ chmod 700 "$HERMITCRAB_INSTALL_PREFIX/bin/hc"
     assert.equal(captured.status, 0, captured.stderr);
     assert.match(captured.stdout, /Installed HermitCrab\. Run:/);
     assert.doesNotMatch(captured.stdout, /WIZARD_/);
+  },
+);
+
+test(
+  'kit folder installs with one command and verifies SHA512SUMS before npm',
+  { skip: process.platform !== 'linux' },
+  (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'hc-install-kit-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const home = join(root, 'home');
+    const kit = join(root, 'kit');
+    mkdirSync(kit, { recursive: true });
+    mkdirSync(home, { recursive: true });
+    const archiveName = 'hermitcrab-0.2.0-beta.4.tgz';
+    const archive = join(kit, archiveName);
+    const archiveBytes = 'synthetic archive bytes';
+    writeFileSync(archive, archiveBytes);
+    const installerCopy = join(kit, 'install.sh');
+    copyFileSync(new URL('../install.sh', import.meta.url), installerCopy);
+    const digest = createHash('sha512').update(archiveBytes).digest('hex');
+    const sums = join(kit, 'SHA512SUMS');
+    writeFileSync(sums, `${digest}  ${archiveName}\n`);
+    const record = join(home, 'npm-package');
+    writeFileSync(
+      join(home, 'npm'),
+      `#!/bin/sh
+for package do :; done
+cat "$package" > "$INSTALL_RECORD"
+mkdir -p "$HERMITCRAB_INSTALL_PREFIX/lib/node_modules/hermitcrab/dist" "$HERMITCRAB_INSTALL_PREFIX/bin"
+: > "$HERMITCRAB_INSTALL_PREFIX/lib/node_modules/hermitcrab/dist/cli.js"
+printf '#!/bin/sh\\nexit 0\\n' > "$HERMITCRAB_INSTALL_PREFIX/bin/hc"
+chmod 700 "$HERMITCRAB_INSTALL_PREFIX/bin/hc"
+`,
+      { mode: 0o700 },
+    );
+    const env = {
+      ...process.env,
+      HOME: home,
+      HERMITCRAB_INSTALL_PREFIX: join(home, '.local'),
+      INSTALL_RECORD: record,
+      PATH: `${home}:${process.env.PATH}`,
+    };
+    delete env.HERMITCRAB_NO_WIZARD;
+    const installed = spawnSync('sh', [installerCopy], {
+      cwd: root,
+      encoding: 'utf8',
+      env,
+    });
+    assert.equal(installed.status, 0, installed.stderr);
+    assert.equal(readFileSync(record, 'utf8'), archiveBytes);
+    assert.match(installed.stdout, /Verified the package SHA-512 digest\./);
+    assert.match(installed.stdout, /Installed HermitCrab\. Run:/);
+    const explicit = spawnSync('sh', [installerCopy, archive], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...env, INSTALL_RECORD: join(home, 'explicit-record') },
+    });
+    assert.equal(explicit.status, 0, explicit.stderr);
+    assert.equal(
+      readFileSync(join(home, 'explicit-record'), 'utf8'),
+      archiveBytes,
+    );
+    writeFileSync(sums, `${'0'.repeat(128)}  ${archiveName}\n`);
+    rmSync(record);
+    const corrupt = spawnSync('sh', [installerCopy], {
+      cwd: root,
+      encoding: 'utf8',
+      env,
+    });
+    assert.equal(corrupt.status, 1);
+    assert.match(corrupt.stderr, /Package SHA-512 digest does not match\./);
+    assert.equal(existsSync(record), false);
+    writeFileSync(sums, `${digest}  some-other-archive.tgz\n`);
+    const missingEntry = spawnSync('sh', [installerCopy], {
+      cwd: root,
+      encoding: 'utf8',
+      env,
+    });
+    assert.equal(missingEntry.status, 1);
+    assert.match(
+      missingEntry.stderr,
+      /No entry for hermitcrab-0\.2\.0-beta\.4\.tgz/,
+    );
+    const help = spawnSync('sh', [installerCopy, '--help'], {
+      encoding: 'utf8',
+      env,
+    });
+    assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, /bash install\.sh/);
+    assert.match(help.stdout, /HTTPS_URL EXPECTED_SHA512/);
+  },
+);
+
+test(
+  'installer adds the prefix to shell profiles once and skips when already on PATH',
+  { skip: process.platform !== 'linux' },
+  (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'hc-install-path-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const home = join(root, 'home');
+    mkdirSync(home, { recursive: true });
+    const archive = join(root, 'fixture.tgz');
+    writeFileSync(archive, 'synthetic archive bytes');
+    writeFileSync(join(home, '.bashrc'), '# existing profile line\n');
+    writeFileSync(
+      join(home, 'npm'),
+      `#!/bin/sh
+mkdir -p "$HERMITCRAB_INSTALL_PREFIX/lib/node_modules/hermitcrab/dist" "$HERMITCRAB_INSTALL_PREFIX/bin"
+: > "$HERMITCRAB_INSTALL_PREFIX/lib/node_modules/hermitcrab/dist/cli.js"
+printf '#!/bin/sh\\nexit 0\\n' > "$HERMITCRAB_INSTALL_PREFIX/bin/hc"
+chmod 700 "$HERMITCRAB_INSTALL_PREFIX/bin/hc"
+`,
+      { mode: 0o700 },
+    );
+    const prefix = join(home, '.local');
+    const env = {
+      ...process.env,
+      HOME: home,
+      HERMITCRAB_INSTALL_PREFIX: prefix,
+      HERMITCRAB_NO_WIZARD: '1',
+      PATH: `${home}:${process.env.PATH}`,
+    };
+    delete env.HERMITCRAB_NO_PATH_SETUP;
+    const installer = fileURLToPath(new URL('../install.sh', import.meta.url));
+    const first = spawnSync('sh', [installer, archive], {
+      encoding: 'utf8',
+      env,
+    });
+    assert.equal(first.status, 0, first.stderr);
+    assert.match(first.stdout, /Added .* to PATH in .*\.bashrc/);
+    const bashrc = readFileSync(join(home, '.bashrc'), 'utf8');
+    assert.match(bashrc, /# existing profile line/);
+    const marker = `# HermitCrab installer: ${prefix}/bin`;
+    assert.equal(bashrc.split(marker).length - 1, 1);
+    assert.match(bashrc, /PATH=".*\/\.local\/bin":"\$PATH"; export PATH/);
+    assert.equal(existsSync(join(home, '.profile')), false);
+    const second = spawnSync('sh', [installer, archive], {
+      encoding: 'utf8',
+      env,
+    });
+    assert.equal(second.status, 0, second.stderr);
+    assert.equal(readFileSync(join(home, '.bashrc'), 'utf8'), bashrc);
+    const homeAlreadyOnPath = join(root, 'home2');
+    mkdirSync(homeAlreadyOnPath, { recursive: true });
+    const onPath = spawnSync('sh', [installer, archive], {
+      encoding: 'utf8',
+      env: {
+        ...env,
+        HOME: homeAlreadyOnPath,
+        PATH: `${prefix}/bin:${homeAlreadyOnPath}:${home}:${process.env.PATH}`,
+      },
+    });
+    assert.equal(onPath.status, 0, onPath.stderr);
+    assert.equal(existsSync(join(homeAlreadyOnPath, '.profile')), false);
+  },
+);
+
+test(
+  'installer reuses a private Node runtime and writes launchers that work without system node',
+  { skip: process.platform !== 'linux' },
+  (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'hc-install-runtime-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const home = join(root, 'home');
+    mkdirSync(home, { recursive: true });
+    const prefix = join(root, 'prefix');
+    const runtimeBin = join(prefix, 'lib', 'hermitcrab', 'node', 'bin');
+    mkdirSync(runtimeBin, { recursive: true });
+    symlinkSync(process.execPath, join(runtimeBin, 'node'));
+    writeFileSync(
+      join(runtimeBin, 'npm'),
+      `#!/bin/sh
+mkdir -p "$HERMITCRAB_INSTALL_PREFIX/lib/node_modules/hermitcrab/dist" "$HERMITCRAB_INSTALL_PREFIX/lib/node_modules/hermitcrab/scripts" "$HERMITCRAB_INSTALL_PREFIX/bin"
+printf 'console.log("installed-ok");\\n' > "$HERMITCRAB_INSTALL_PREFIX/lib/node_modules/hermitcrab/dist/cli.js"
+: > "$HERMITCRAB_INSTALL_PREFIX/lib/node_modules/hermitcrab/scripts/demo-reliability.mjs"
+printf '#!/bin/sh\\nexit 1\\n' > "$HERMITCRAB_INSTALL_PREFIX/bin/hc"
+chmod 700 "$HERMITCRAB_INSTALL_PREFIX/bin/hc"
+`,
+      { mode: 0o700 },
+    );
+    const archive = join(root, 'fixture.tgz');
+    writeFileSync(archive, 'synthetic archive bytes');
+    const installer = fileURLToPath(new URL('../install.sh', import.meta.url));
+    const env = {
+      ...process.env,
+      HOME: home,
+      HERMITCRAB_INSTALL_PREFIX: prefix,
+      HERMITCRAB_NO_WIZARD: '1',
+      HERMITCRAB_NO_PATH_SETUP: '1',
+      PATH: '/usr/bin:/bin',
+    };
+    delete env.NODE_OPTIONS;
+    const installed = spawnSync('sh', [installer, archive], {
+      encoding: 'utf8',
+      env,
+    });
+    assert.equal(installed.status, 0, installed.stderr);
+    const launcher = join(prefix, 'bin', 'hc');
+    assert.equal(lstatSync(launcher).isSymbolicLink(), false);
+    assert.match(readFileSync(launcher, 'utf8'), /lib\/hermitcrab\/node\/bin/);
+    const version = spawnSync(launcher, ['--version'], {
+      encoding: 'utf8',
+      env: { ...env, NODE_OPTIONS: '' },
+    });
+    assert.equal(version.status, 0, version.stderr);
+    assert.equal(version.stdout.trim(), 'installed-ok');
+    const demo = spawnSync(join(prefix, 'bin', 'hc-demo'), [], {
+      encoding: 'utf8',
+      env: { ...env, NODE_OPTIONS: '' },
+    });
+    assert.equal(demo.status, 0, demo.stderr);
+  },
+);
+
+test(
+  'installer verifies a downloaded Node runtime before installing',
+  { skip: process.platform !== 'linux' },
+  (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'hc-install-node-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const home = join(root, 'home');
+    const stubs = join(root, 'stubs');
+    mkdirSync(home, { recursive: true });
+    mkdirSync(stubs, { recursive: true });
+    const archive = join(root, 'fixture.tgz');
+    writeFileSync(archive, 'synthetic archive bytes');
+    writeFileSync(
+      join(stubs, 'curl'),
+      `#!/bin/sh
+while [ "$1" != --output ]; do shift; done
+printf 'not a real node archive' > "$2"
+`,
+      { mode: 0o700 },
+    );
+    const prefix = join(root, 'prefix');
+    const installer = fileURLToPath(new URL('../install.sh', import.meta.url));
+    const env = {
+      ...process.env,
+      HOME: home,
+      HERMITCRAB_INSTALL_PREFIX: prefix,
+      HERMITCRAB_NO_WIZARD: '1',
+      HERMITCRAB_NO_PATH_SETUP: '1',
+      PATH: `${stubs}:/usr/bin:/bin`,
+    };
+    delete env.NODE_OPTIONS;
+    const result = spawnSync('sh', [installer, archive], {
+      encoding: 'utf8',
+      env,
+    });
+    assert.equal(result.status, 1);
+    assert.match(
+      result.stderr,
+      /downloaded Node\.js archive failed its checksum check/,
+    );
+    assert.equal(existsSync(prefix), false);
   },
 );
 
@@ -320,6 +584,7 @@ test('standalone Linux package installs offline, completes setup and starts/stop
   for (const name of [
     'docs/README.md',
     'LICENSE',
+    'CHANGELOG.md',
     'QUICKSTART.md',
     'README.md',
   ])
