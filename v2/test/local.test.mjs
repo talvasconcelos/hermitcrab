@@ -1,3 +1,4 @@
+import { fixtureArgs } from '../dist-test/fixture-args.js';
 import { reviewFixture } from './review-fixture.mjs';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -14,7 +15,7 @@ import {
 } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { createConnection, createServer } from 'node:net';
+import { createConnection } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -1582,7 +1583,10 @@ test(
                 index: 0,
                 id: `call_${providerCalls.length}`,
                 type: 'function',
-                function: { name: call[0], arguments: JSON.stringify(call[1]) },
+                function: {
+                  name: call[0],
+                  arguments: JSON.stringify(fixtureArgs(call[0], call[1])),
+                },
               },
             ],
           }
@@ -1626,10 +1630,10 @@ test(
     const id = (n) => `aaaa0000-0000-4000-8000-${String(n).padStart(12, '0')}`;
     const create = () => other.command('new', []);
     const { session: ref } = await create();
-    const limit = (promise) =>
+    const limit = (promise, timeout = 2_500) =>
       Promise.race([
         promise,
-        sleep(2_500, undefined, { ref: false }).then(() =>
+        sleep(timeout, undefined, { ref: false }).then(() =>
           assert.fail('gateway did not settle promptly'),
         ),
       ]);
@@ -1712,7 +1716,8 @@ test(
         child.stdout.on('data', (chunk) => (output += chunk));
         child.stderr.on('data', (chunk) => (output += chunk));
         try {
-          await limit(held.get('cancel terminal').promise);
+          // Allow the PTY and model to start before measuring cancellation.
+          await limit(held.get('cancel terminal').promise, 15_000);
           child.stdin.end('go\n');
           assert.deepEqual(await done, [0, null], output.slice(-4000));
         } finally {
@@ -1954,6 +1959,7 @@ test('a real pseudo-terminal pastes multiple lines as one message', async (t) =>
       root,
       'alpha',
       'Intro line\n- task one\n- task two\n- task three',
+      'No fixture action requested',
     ],
     { encoding: 'utf8', timeout: 30_000, env },
   );
@@ -2290,7 +2296,15 @@ test('offline reminders survive readiness and unacknowledged disconnects until r
 
   const result = spawnSync(
     'python3',
-    [pty, process.execPath, cli, root, 'alpha', '/status'],
+    [
+      pty,
+      process.execPath,
+      cli,
+      root,
+      'alpha',
+      '/status',
+      'Second pending reminder',
+    ],
     { encoding: 'utf8', timeout: 30_000, env },
   );
   assert.equal(result.status, 0, result.error?.message ?? result.stderr);
@@ -2687,20 +2701,10 @@ test('background delegation and contact follow-ups use the authorized chat deliv
   assert.equal(sessions(root).length, 1);
 });
 
-test('sandboxed Bash stages reads and requires owner approval only for destructive file effects', async (t) => {
-  if (!existsSync('/usr/bin/bwrap') || !existsSync('/usr/bin/prlimit')) {
-    t.skip('Bubblewrap and prlimit are required to exercise the Linux sandbox');
-    return;
-  }
+test('terminal chat cannot discover or run a shell', async (t) => {
   const root = workspace(t);
   const ws = new Workspace(root, 'alpha');
-  const input = join(ws.identityRoot, 'input.txt');
   const result = join(ws.identityRoot, 'result.txt');
-  writeFileSync(input, 'hello from the staged file');
-  writeFileSync(join(ws.identityRoot, 'USER.md'), 'PROTECTED_PROFILE_CANARY');
-  const listener = createServer((socket) => socket.end('HOST_NETWORK_CANARY'));
-  await new Promise((resolve) => listener.listen(0, '127.0.0.1', resolve));
-  t.after(() => listener.close());
   await gateway(t, root);
   const connection = await connectLocal(ws);
   t.after(() => connection.close());
@@ -2712,67 +2716,17 @@ test('sandboxed Bash stages reads and requires owner approval only for destructi
         JSON.stringify({ call: { name, arguments: args } }),
       )
     ).text;
-  // Phase A offers bash in the first request; another file tool still needs discovery.
   assert.match(
-    await call('tool_search', { query: 'list_dir', limit: 1 }),
-    /list_dir/,
+    await call('tool_search', { query: 'bash', limit: 1 }),
+    /no matching tools/i,
   );
-  const bash = (args) => call('bash', args);
-  const denied = await bash({
-    command: 'cat /inputs/USER.md',
-    inputs: ['USER.md'],
-  });
-  assert.match(denied, /outside the allowed workspace files/);
-  assert.doesNotMatch(denied, /PROTECTED_PROFILE_CANARY/);
-  const made = await bash({
-    command: `set -e; test ! -e /etc/passwd; test ! -e /home; test ! -e /usr/local; if (echo hello >/dev/tcp/127.0.0.1/${listener.address().port}) 2>/dev/null; then exit 77; fi; cat /inputs/input.txt > /result`,
-    inputs: ['input.txt'],
-    effect: { operation: 'create', path: 'result.txt' },
-  });
-  assert.ok(existsSync(result), made);
-  assert.equal(readFileSync(result, 'utf8'), 'hello from the staged file');
-
-  const replace = {
-    command: 'printf changed > /result',
-    effect: { operation: 'replace', path: 'result.txt' },
-  };
-  assert.match(await bash(replace), /Owner approval required/);
-  assert.equal(readFileSync(result, 'utf8'), 'hello from the staged file');
-  const issue = (operation, prior, next) => {
-    const approved = run(root, [
-      'approve',
-      'shell-effect',
-      operation,
-      'result.txt',
-      sha(prior),
-      next ? sha(next) : '-',
-    ]);
-    assert.equal(approved.status, 0, approved.stderr);
-    return JSON.parse(approved.stdout).id;
-  };
-  replace.effect.approval = issue(
-    'replace',
-    'hello from the staged file',
-    'changed',
+  assert.match(
+    await call('bash', {
+      command: 'echo unsafe > /result',
+      effect: { operation: 'create', path: 'result.txt' },
+    }),
+    /unknown|unavailable|not available|not found/i,
   );
-  const wrong = await bash({
-    ...replace,
-    command: 'printf unexpected > /result',
-  });
-  assert.match(wrong, /approval does not match/);
-  assert.equal(readFileSync(result, 'utf8'), 'hello from the staged file');
-  await bash(replace);
-  assert.equal(readFileSync(result, 'utf8'), 'changed');
-  writeFileSync(result, 'hello from the staged file');
-  assert.match(await bash(replace), /already used/);
-  const remove = {
-    command: 'true',
-    effect: { operation: 'delete', path: 'result.txt' },
-  };
-  assert.match(await bash(remove), /Owner approval required/);
-  assert.equal(readFileSync(result, 'utf8'), 'hello from the staged file');
-  remove.effect.approval = issue('delete', 'hello from the staged file');
-  await bash(remove);
   assert.equal(existsSync(result), false);
 });
 
@@ -2988,7 +2942,7 @@ test('terminal review uses /review numeric grammar for replace, keep both, dismi
   await gateway(t, root);
   const terminal = spawnSync(
     'python3',
-    [pty, process.execPath, cli, root, 'alpha', '/review'],
+    [pty, process.execPath, cli, root, 'alpha', '/review', 'Keep both'],
     { encoding: 'utf8', timeout: 30000, env },
   );
   assert.equal(terminal.status, 0, terminal.stderr);

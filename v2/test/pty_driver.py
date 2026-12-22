@@ -1,6 +1,6 @@
 """Drive the interactive chat under a real pseudo-terminal.
 
-Usage: python3 pty.py NODE CLI WORKSPACE IDENTITY PASTE [cancel]
+Usage: python3 pty.py NODE CLI WORKSPACE IDENTITY PASTE EXPECTED_OUTPUT_OR_CANCEL
        python3 pty.py --bare NODE CLI WORKSPACE IDENTITY - URL MESSAGE
        python3 pty.py --exec COMMAND [ARG...]
 Prints the captured terminal output. `--bare` walks the first-run setup wizard
@@ -71,13 +71,17 @@ def main() -> int:
             + ([] if bare else ["chat"]),
         )
 
-    def wait_for(marker: str) -> None:
-        seen = bytearray()
+    transcript = bytearray()
+
+    def wait_for(marker: str, include_prior: bool = False) -> None:
+        seen = transcript if include_prior else bytearray()
         deadline = time.monotonic() + 15
         while marker.encode() not in seen and time.monotonic() < deadline:
             if select.select([fd], [], [], 0.2)[0]:
                 chunk = os.read(fd, 65536)
                 seen.extend(chunk)
+                if seen is not transcript:
+                    transcript.extend(chunk)
                 sys.stdout.buffer.write(chunk)
         if marker.encode() not in seen:
             raise RuntimeError(f"Missing terminal marker: {marker}")
@@ -123,11 +127,11 @@ def main() -> int:
         _, status = os.waitpid(pid, 0)
         return os.waitstatus_to_exitcode(status)
 
-    time.sleep(1.5)
+    wait_for('/help')
     os.write(fd, b"\x1b[200~" + paste.encode() + b"\x1b[201~")
     time.sleep(0.4)
     os.write(fd, b"\r")
-    time.sleep(2.0)
+    wait_for(rest[0], include_prior=True)
     os.write(fd, b"/exit\r")
     time.sleep(0.5)
     while True:

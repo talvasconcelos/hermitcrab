@@ -68,6 +68,13 @@ import {
   type RelatedCandidate,
 } from './notes.js';
 import { enqueueReview } from './review.js';
+import {
+  normalizeRevisionDetail,
+  readRevisionDetail,
+  revisionMetaPath,
+  writeRevisionDetail,
+  type RevisionDetail,
+} from '../revisions.js';
 
 export { fingerprint };
 
@@ -177,6 +184,7 @@ type Intent = {
   after: string;
   original: string;
   intended: string;
+  detail?: RevisionDetail;
 };
 type Outcome = {
   status: 'corrected' | 'unchanged' | 'unresolved';
@@ -259,6 +267,13 @@ type UnmergeManifest = {
   absorbed: MergeAbsorbed[];
   status: 'pending' | 'verified' | 'unresolved';
 };
+
+function recordTitle(value: string) {
+  const title = value.trim();
+  if (!title || title.length > 200 || /[\u0000\r\n]/u.test(title))
+    refuse('invalid record title');
+  return title;
+}
 
 export class MemoryStore {
   // Files skipped by the last scan because their frontmatter or encoding could
@@ -873,12 +888,21 @@ export class MemoryStore {
     };
   }
 
+  // Keep old bodies and private edit reasons out of model-facing recall.
+  lastEditSource(id: string) {
+    this.fact(id);
+    const order = this.orders(id).at(-1);
+    if (!order) return;
+    return readRevisionDetail(this.versions(id)!, order)?.source;
+  }
+
   // Inspect the current record with its ordered pre-images. Snapshots stay in
   // identity-local private state and survive forget/restore and backups.
   revisions(id: string) {
     if (!uuid.test(id)) refuse('invalid fact ID');
     this.assertReadable();
     const fact = this.fact(id);
+    const dir = this.versions(id)!;
     return {
       id,
       category: fact.category,
@@ -890,12 +914,18 @@ export class MemoryStore {
         if (!raw || record(raw).id !== id) refuse('invalid snapshot binding');
         const previous = record(raw);
         const info = stat(path);
+        const detail = readRevisionDetail(dir, order);
         return {
           version: order,
           revision: previous.revision,
           sources: sources(raw),
           createdAt: (info?.mtime ?? new Date(0)).toISOString(),
           body: previous.body,
+          ...(detail?.reason ? { reason: detail.reason } : {}),
+          ...(detail?.source ? { source: detail.source } : {}),
+          ...(detail?.model ? { model: detail.model } : {}),
+          ...(detail?.action ? { action: detail.action } : {}),
+          ...(detail?.at ? { at: detail.at } : {}),
         };
       }),
     };
@@ -1391,10 +1421,8 @@ export class MemoryStore {
     },
     taskId?: string,
   ) {
-    const title = input.title.trim();
+    const title = recordTitle(input.title);
     const body = input.body;
-    if (!title || title.length > 200 || /[\u0000\r\n]/u.test(title))
-      refuse('invalid record title');
     if (!body.trim() || body.length > 32_768 || body.includes('\0'))
       refuse('invalid record body');
     if (
@@ -1409,7 +1437,9 @@ export class MemoryStore {
       (due !== undefined || priority !== undefined) &&
       !['tasks', 'goals'].includes(category)
     )
-      refuse('due dates and priority apply to tasks and goals');
+      refuse(
+        'title corrections, due dates and priority apply to tasks and goals',
+      );
     const active = this.requireReadable();
     const dir = this.dir(category, true);
     if (!this.backgroundFilter().allows(body))
@@ -1598,6 +1628,8 @@ export class MemoryStore {
         typeof data.order !== 'number'
       )
         refuse('invalid correction intent');
+      if (data.detail !== undefined)
+        normalizeRevisionDetail(data.detail as RevisionDetail);
       const intent = data as Intent;
       const original = Buffer.from(intent.original, 'base64');
       const intended = Buffer.from(intent.intended, 'base64');
@@ -1668,6 +1700,11 @@ export class MemoryStore {
         saved === undefined
       ) {
         publish(snapshot, original, true);
+        writeRevisionDetail(
+          this.versions(intent.id, true)!,
+          intent.order,
+          intent.detail,
+        );
         await this.boundary?.('snapshot');
         const current = this.fact(intent.id);
         if (
@@ -1699,6 +1736,7 @@ export class MemoryStore {
     operation: string,
     args: string,
     replacement: (fact: Fact) => Buffer,
+    detail?: RevisionDetail,
   ): Promise<Outcome> {
     if (!uuid.test(id) || !digest.test(revision))
       refuse('invalid fact ID or revision');
@@ -1733,6 +1771,14 @@ export class MemoryStore {
     this.rememberSaved(intended, id);
     const order = (this.orders(id).at(-1) ?? 0) + 1;
     const snapshot = this.snapshot(id, order, true)!;
+    const meta =
+      detail === undefined
+        ? undefined
+        : normalizeRevisionDetail({
+            ...detail,
+            at: detail.at ?? new Date(this.now()).toISOString(),
+          });
+    if (meta) writeRevisionDetail(this.versions(id, true)!, order, meta);
     const data: Intent = {
       binding: this.ws.binding,
       operation: key,
@@ -1745,6 +1791,7 @@ export class MemoryStore {
       after: next.revision,
       original: fact.raw.toString('base64'),
       intended: intended.toString('base64'),
+      ...(meta ? { detail: meta } : {}),
     };
     publish(
       path,
@@ -1918,6 +1965,7 @@ export class MemoryStore {
       right: { id: string; record: string; revision: string; text: string };
       relation: ClaimRelation;
     }[];
+    preserveAll?: boolean;
     key?: string;
     sleepKeys?: string[];
   }) {
@@ -1945,6 +1993,11 @@ export class MemoryStore {
         /[\u0000\r\n]/u.test(input.title))
     )
       refuse('invalid record title');
+    if (
+      input.preserveAll !== undefined &&
+      typeof input.preserveAll !== 'boolean'
+    )
+      refuse('invalid consolidation mode', 'unsupported_proposal');
     const survivorId =
       input.survivor ?? [...input.participants.map((row) => row.id)].sort()[0];
     if (!input.participants.some((row) => row.id === survivorId))
@@ -2026,6 +2079,7 @@ export class MemoryStore {
           input.claims?.map((row) => [row.record, row.revision, row.text]) ??
             null,
           ...(canonicalRelations ? [canonicalRelations] : []),
+          ...(input.preserveAll ? ['preserve-all'] : []),
         ]),
       );
     if (!/^[a-f0-9]{64}$/u.test(key))
@@ -2233,11 +2287,16 @@ export class MemoryStore {
             ? `${combined[i].id}:${combined[j].id}`
             : `${combined[j].id}:${combined[i].id}`;
         const relation = relationLabels.get(pair);
-        if (!relation)
+        if (!relation) {
+          // Sleep's simplified merge groups notes by labels and title while
+          // preserving every source claim and pre-image; it makes no semantic
+          // claim about compatibility. Direct callers still supply relations.
+          if (input.preserveAll) continue;
           refuse(
             'consolidation requires relation evidence for every distinct claim pair',
             'unsupported_proposal',
           );
+        }
         if (relation === 'different-subject')
           refuse(
             'cannot consolidate claims about different subjects',
@@ -2519,7 +2578,8 @@ export class MemoryStore {
     taskId?: string,
     source?: string,
     chat?: { append: boolean; replace?: string },
-    metadata?: { due?: string | null; priority?: string | null },
+    metadata?: Parameters<typeof correctedRecord>[3],
+    detail?: RevisionDetail,
   ) {
     if (!body.trim() || body.length > 32_768 || body.includes('\0'))
       refuse('invalid correction body');
@@ -2528,7 +2588,9 @@ export class MemoryStore {
       (!source.trim() || source.length > 500 || /[\u0000\r\n]/u.test(source))
     )
       refuse('invalid fact provenance');
-    const schedule: { due?: string | null; priority?: string | null } = {};
+    const schedule: NonNullable<typeof metadata> = {};
+    if (metadata?.title !== undefined)
+      schedule.title = recordTitle(metadata.title);
     if (metadata?.due !== undefined)
       schedule.due =
         metadata.due === null
@@ -2540,6 +2602,11 @@ export class MemoryStore {
           ? null
           : (scheduleFields(undefined, metadata.priority).priority ?? null);
     const changes = Object.keys(schedule).length > 0;
+    const revisionDetail = normalizeRevisionDetail({
+      ...(detail ?? {}),
+      ...(source ? { source } : {}),
+      at: detail?.at ?? new Date(this.now()).toISOString(),
+    });
     return this.replace(
       id,
       revision,
@@ -2552,15 +2619,23 @@ export class MemoryStore {
           ...(chat?.append ? ['append'] : []),
           ...(chat?.replace !== undefined ? ['paragraph', chat.replace] : []),
           ...(source ? [source] : []),
+          ...(schedule.title !== undefined ? ['title', schedule.title] : []),
           ...(schedule.due !== undefined ? ['due', schedule.due] : []),
           ...(schedule.priority !== undefined
             ? ['priority', schedule.priority]
+            : []),
+          ...(detail?.reason ? ['reason', detail.reason] : []),
+          ...(detail?.action ? ['action', detail.action] : []),
+          ...(detail?.model
+            ? ['model', detail.model.provider, detail.model.modelId]
             : []),
         ]),
       ),
       (fact) => {
         if (changes && !['tasks', 'goals'].includes(fact.category))
-          refuse('due dates and priority apply to tasks and goals');
+          refuse(
+            'title corrections, due dates and priority apply to tasks and goals',
+          );
         let next = body;
         if (chat?.append) {
           next = `${fact.body.trimEnd()}\n\n${body.trim()}`;
@@ -2771,6 +2846,7 @@ export class MemoryStore {
         ]);
         return raw;
       },
+      revisionDetail,
     );
   }
 
@@ -2864,6 +2940,7 @@ export class MemoryStore {
       `owner:${randomUUID()}`,
       sha(JSON.stringify([id, selected])),
       () => this.sanitizeBefore(previous, id),
+      { action: 'undo' },
     );
   }
 
@@ -3231,7 +3308,11 @@ export class MemoryStore {
     this.invalidateIndex();
     unlinkSync(fact.path);
     const dir = this.versions(id);
-    if (dir) rmSync(dir, { recursive: true });
+    if (dir) {
+      const meta = revisionMetaPath(dir);
+      if (stat(meta)) unlinkSync(meta);
+      rmSync(dir, { recursive: true });
+    }
     const saved = this.savedHistory(id);
     if (saved) rmSync(saved, { recursive: true });
     const corrections = join(this.ws.state, 'corrections');

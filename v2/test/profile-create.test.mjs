@@ -51,18 +51,22 @@ test('chat creates only sourced profile entries, within the cap and independentl
       JSON.stringify({ ...readState(), turns, sessions }),
     );
   const guide = () => instructions(ws, clock);
-  const create = (evidence, target = 'USER.md', fields = {}) => ({
+  const create = (text, target = 'USER.md', fields = {}) => ({
     tool: 'profile_manage',
     args: {
       action: 'create',
       target,
       field: target === 'IDENTITY.md' ? 'Assistant voice' : 'Personal fact',
-      evidence,
+      value: text,
       ...fields,
     },
   });
   const createField = (field, evidence, value) =>
-    create(evidence, undefined, { target: undefined, field, value });
+    create(evidence, undefined, {
+      target: undefined,
+      field,
+      ...(value !== undefined ? { value } : {}),
+    });
   const items = async (target = 'USER.md', reader = onboarding) =>
     (await reader.profile({ action: 'inspect', target })).items.map(
       ({ bullet }) => bullet,
@@ -88,7 +92,7 @@ test('chat creates only sourced profile entries, within the cap and independentl
   assert.match(guide().turn, /Ask at most one natural question/);
   onboarding.control('reset');
 
-  let plan, results, sent, reply, system, lastReceipt;
+  let plan, results, sent, reply, system, toolText, lastReceipt;
   t.mock.method(globalThis, 'fetch', async (input, init) => {
     assert.equal(String(input), 'http://localhost:11434/v1/chat/completions');
     const request = JSON.parse(init.body);
@@ -96,6 +100,9 @@ test('chat creates only sourced profile entries, within the cap and independentl
     system = request.messages
       .filter(({ role }) => role === 'system')
       .map(({ content }) => content)
+      .join('\n');
+    toolText = request.tools
+      .map(({ function: tool }) => tool.description ?? '')
       .join('\n');
     if (sent) results.push(last.content);
     sent = false;
@@ -139,12 +146,12 @@ test('chat creates only sourced profile entries, within the cap and independentl
     'I’m putting together a classroom reading project this term.';
   const records = store.list('facts');
   await ask(activity, [create(activity, 'USER.md', { field: undefined })]);
-  assert.equal(lastReceipt, 'Failed.');
+  assert.equal(lastReceipt, 'Not saved.');
   assert.deepEqual(await items(), []);
   assert.deepEqual(store.list('facts'), records);
   assert.deepEqual(await items('USER.md', new Onboarding(beta, clock)), []);
   assert.match(system, /hc restore ID has no five-minute deadline/);
-  assert.match(system, /check both title and body/i);
+  assert.match(toolText, /check both title and body/i);
 
   const fact = 'Chamo-me Leonor Vale e sou ceramista.';
   const nameEntry = createField('Name', fact, 'Leonor Vale');
@@ -165,17 +172,17 @@ test('chat creates only sourced profile entries, within the cap and independentl
   const inspectPerson = (action = 'inspect') =>
     onboarding.profile({ action, target: 'USER.md' });
   const original = await inspectPerson('review');
-  for (const { source } of original.items) {
-    assert.equal(store.show(source.id).body.trim(), fact);
+  for (const { source, bullet } of original.items) {
+    assert.equal(store.show(source.id).body.trim(), bullet.replace(/^- /, ''));
     assert.match(source.refs[0], /^pi:.*:alpha:\d+:\d+$/);
   }
   assert.match((await ask(fact, [nameEntry]))[0], /"status":"unchanged"/);
   assert.equal(lastReceipt, 'Unchanged.');
   assert.match(
     (await ask(fact, [createField('Name', fact, 'Another name')]))[0],
-    /value verbatim/,
+    /already filled/,
   );
-  assert.equal(lastReceipt, 'Failed.');
+  assert.equal(lastReceipt, 'Not saved.');
   const nameEdit = { target: 'USER.md', id: original.items[0].id };
   const current = await inspectPerson();
   await onboarding.profile({
@@ -183,7 +190,10 @@ test('chat creates only sourced profile entries, within the cap and independentl
     action: 'forget',
     revision: current.revision,
   });
-  assert.deepEqual(await items(), []);
+  assert.deepEqual(
+    (await items()).sort(),
+    personal.filter((line) => line !== original.items[0].bullet).sort(),
+  );
   assert.throws(
     () => store.show(original.items[0].source.id),
     /fact not found/,
@@ -194,7 +204,10 @@ test('chat creates only sourced profile entries, within the cap and independentl
     revision: (await inspectPerson()).revision,
   });
   assert.deepEqual((await items()).sort(), [...personal].sort());
-  assert.equal(store.show(original.items[0].source.id).body.trim(), fact);
+  assert.equal(
+    store.show(original.items[0].source.id).body.trim(),
+    original.items[0].bullet.replace(/^- /, ''),
+  );
 
   const retrieved = 'I fly a research helicopter.';
   const { id } = await store.create({
@@ -205,27 +218,23 @@ test('chat creates only sourced profile entries, within the cap and independentl
   });
   const [read, denied] = await ask('Show the example record.', [
     { tool: 'memory_inspect', args: { id } },
-    create(retrieved),
+    create(`${retrieved} <!-- memory:fake -->`),
   ]);
   assert.ok(read.includes(retrieved));
   assert.equal(JSON.parse(read).titlePolicy, 'fixed');
   assert.match(system, /Check Assistant profile.*before asking/i);
   assert.match(system, /never guess a time zone conversion/i);
-  assert.match(system, /check reminder_list/i);
-  assert.match(denied, /current user message as profile evidence/);
-  assert.equal(lastReceipt, 'Failed.');
-  for (const [prompt, evidence] of [
-    [fact, undefined],
-    ['What did I say?', fact],
-    [`> ${retrieved}`, retrieved],
+  assert.match(system, /For permission or approval changes/);
+  assert.match(denied, /nothing was saved|invalid profile entry/i);
+  assert.equal(lastReceipt, 'Not saved.');
+  for (const [prompt, evidence, pattern] of [
+    [fact, undefined, /valid profile entry text/i],
+    [`> ${retrieved}`, retrieved, /quoted or fenced material/i],
   ])
-    assert.match(
-      (await ask(prompt, [create(evidence)]))[0],
-      /current user message as profile evidence/,
-    );
+    assert.match((await ask(prompt, [create(evidence)]))[0], pattern);
   assert.match(
     (await ask(fact, [create(fact, 'USER.md', { bullet: retrieved })]))[0],
-    /only field, value and evidence/,
+    /requires field and profile text|Omit id, revision and bullet/,
   );
   assert.deepEqual((await items()).sort(), [...personal].sort());
   assert.equal(promotions().length, 2);
@@ -244,7 +253,7 @@ test('chat creates only sourced profile entries, within the cap and independentl
     /"status":"created"/,
   );
   assert.equal(lastReceipt, 'Saved.');
-  assert.match(system, /use profile_manage with action create/);
+  assert.match(toolText, /Create or edit a profile entry/);
   assert.match(
     system,
     /then the standing preference, then the language of the conversation/,
@@ -277,12 +286,12 @@ test('chat creates only sourced profile entries, within the cap and independentl
       (await ask(sentence, [create(sentence)]))[0],
       /"status":"created"/,
     );
-  assert.match(system, /use profile_manage with action create/);
+  assert.match(toolText, /Create or edit a profile entry/);
   assert.doesNotMatch(system, /Get to know the person while helping/);
   const extra = 'I teach astronomy.';
   const partial = (await ask(extra, [create(extra)]))[0];
   assert.match(partial, /profile limit reached.*Source fact saved/);
-  assert.equal(lastReceipt, 'Failed.');
+  assert.equal(lastReceipt, 'Not saved.');
   assert.ok(
     store.list('facts').some(({ id }) => store.show(id).body.trim() === extra),
   );
@@ -418,17 +427,17 @@ test('two fresh workspaces meet independently and keep one relationship across s
   const name = "I'll call you Pebble.";
   await ask(a, name, {
     tool: 'assistant_name',
-    args: { name: 'Pebble', evidence: name },
+    args: { name: 'Pebble' },
   });
   const person = 'My name is Tiago.';
   await ask(a, person, {
     tool: 'profile_manage',
-    args: { action: 'create', field: 'Name', value: 'Tiago', evidence: person },
+    args: { action: 'create', field: 'Name', value: 'Tiago' },
   });
   const style = 'Please use concise Portuguese replies from now on.';
   await ask(a, style, {
     tool: 'profile_manage',
-    args: { action: 'create', field: 'Assistant voice', evidence: style },
+    args: { action: 'create', field: 'Assistant voice', value: style },
   });
   const voice = () =>
     readFileSync(join(a.ws.identityRoot, 'IDENTITY.md'), 'utf8');
@@ -459,7 +468,7 @@ test('two fresh workspaces meet independently and keep one relationship across s
       target: 'IDENTITY.md',
       revision: profile.revision,
       id: profile.items[0].id,
-      request: correction,
+      reason: 'The user changed the reply style.',
       bullet: correction,
     },
   });

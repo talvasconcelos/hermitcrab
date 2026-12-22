@@ -1,3 +1,4 @@
+import { fixtureArgs } from '../dist-test/fixture-args.js';
 import assert from 'node:assert/strict';
 import {
   cpSync,
@@ -25,11 +26,11 @@ import { MemoryStore } from '../dist/memory/store.js';
 import { Reminders } from '../dist/reminders.js';
 import { instructions } from '../dist/pi/guidance.js';
 import { initOnboarding, Onboarding } from '../dist/onboarding.js';
-import { coreTools, openRuntime, releasePhase } from '../dist/pi/runtime.js';
+import { coreTools, openRuntime } from '../dist/pi/runtime.js';
 import { metaOf } from '../dist/records.js';
 import { Journal, RecordStore } from '../dist/stores.js';
 import { Workspace } from '../dist/workspace.js';
-import { cliRun } from './helpers.mjs';
+import { cliRun, sse } from './helpers.mjs';
 
 const source = fileURLToPath(new URL('./fixture', import.meta.url));
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
@@ -420,10 +421,7 @@ test('the prompt carries bounded relevant memory and the behavioral baseline', (
   assert.doesNotMatch(prompt, /just hatched/i);
   assert.match(prompt, /Help first/);
   assert.match(prompt, /Do not expose tool deliberation/);
-  assert.match(
-    prompt,
-    /Use profile_manage for requested preference corrections/,
-  );
+  assert.match(prompt, /Use the tools for exact reads and requested changes/);
   assert.match(
     prompt,
     /Other record forgetting and restoration remain owner CLI controls/,
@@ -694,16 +692,23 @@ test('fresh gateway chat saves a task with a core tool and keeps the same tools 
   let mode = 'greeting';
   // The first request carries the everyday loop; everything else is discoverable.
   const core = [
-    'bash',
     'list_add',
+    'list_check',
+    'list_items',
+    'list_uncheck',
     'memory_correct',
+    'memory_inspect',
     'memory_recall',
     'memory_save',
+    'profile_manage',
+    'record_status',
     'remember',
     'reminder_create',
-    'session_search',
+    'reminder_list',
+    'session_read',
     'tool_search',
     'web_search',
+    'whats_left',
   ];
   const draft = {
     category: 'tasks',
@@ -728,7 +733,10 @@ test('fresh gateway chat saves a task with a core tool and keeps the same tools 
               index: 0,
               id: `call-${requests.length}`,
               type: 'function',
-              function: { name, arguments: JSON.stringify(args) },
+              function: {
+                name,
+                arguments: JSON.stringify(fixtureArgs(name, args)),
+              },
             },
           ],
         }
@@ -772,13 +780,24 @@ test('fresh gateway chat saves a task with a core tool and keeps the same tools 
     `first request: ${requests[0].tools.length} tools, ${Buffer.byteLength(JSON.stringify(requests[0].tools))} bytes`,
   );
   assert.equal(requests.length, 1);
+  const offered = requests[0].tools.map((tool) => tool.function);
+  const save = offered.find((tool) => tool.name === 'memory_save');
+  const recall = offered.find((tool) => tool.name === 'memory_recall');
+  assert.match(save.parameters.properties.body.description, /own words/);
+  const correct = offered.find((tool) => tool.name === 'memory_correct');
+  assert.ok(correct.parameters.properties.reason);
+  assert.equal(correct.parameters.properties.evidence, undefined);
+  assert.match(
+    recall.description,
+    /overlap proves neither availability nor unavailability/,
+  );
   assert.deepEqual(
     requests[0].tools.map(({ function: tool }) => tool.name).sort(),
     core,
   );
   assert.ok(
     JSON.stringify(requests[0].messages).includes(
-      'When a request needs an action or stored information, use an available tool or search for the tool you need.',
+      'When a request needs an action or stored information, use an available tool, or use tool_search by name for a missing tool',
     ),
   );
   mode = 'task';
@@ -808,7 +827,7 @@ test('fresh gateway chat saves a task with a core tool and keeps the same tools 
   assert.equal(store.list('tasks').length, 1);
 });
 
-test('remote and unmarked turns cannot discover or call Bash', async (t) => {
+test('all chat surfaces and unmarked turns cannot discover or call Bash', async (t) => {
   const root = fixture(t);
   const model = { provider: 'ollama', modelId: 'lfm3:1.7b' };
   const observations = [];
@@ -829,7 +848,7 @@ test('remote and unmarked turns cannot discover or call Bash', async (t) => {
             type: 'function',
             function: {
               name: active.name,
-              arguments: JSON.stringify(active.args),
+              arguments: JSON.stringify(fixtureArgs(active.name, active.args)),
             },
           },
         ],
@@ -851,6 +870,7 @@ test('remote and unmarked turns cannot discover or call Bash', async (t) => {
     });
   });
   const targets = [
+    ['alpha', 'cli'],
     ['alpha', 'telegram'],
     ['beta', 'nostr'],
     ['alpha', undefined],
@@ -907,23 +927,261 @@ test('remote and unmarked turns cannot discover or call Bash', async (t) => {
   }
 });
 
-test('the core tool set follows the release phase', () => {
-  const a = [...coreTools('A')];
-  const b = [...coreTools('B')];
-  assert.equal(releasePhase, 'A');
-  assert.deepEqual(a, [
-    'remember',
+test('restart drops legacy Bash offers from a replayed system entry', async (t) => {
+  const { Harness } = await import('@earendil-works/pi-durable');
+  const { BACKGROUND_CONTEXT: ctx } =
+    await import('@earendil-works/chord/context');
+  const open = Harness.open;
+  let writer;
+  t.mock.method(Harness, 'open', async function (storage, options, context) {
+    const harness = await open.call(this, storage, options, context);
+    if (!options.readOnly) writer = harness;
+    return harness;
+  });
+  const root = fixture(t);
+  const store = new MemoryStore(new Workspace(root, 'alpha'));
+  const model = { provider: 'ollama', modelId: 'lfm3:1.7b' };
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    requests.push(JSON.parse(init.body));
+    return sse('Checked.');
+  });
+  const clock = () => Date.UTC(2026, 11, 12);
+  const first = await openRuntime(store, model, clock);
+  try {
+    const turn = await first.turn({
+      request: 'legacy-offer-before',
+      prompt: 'Hello.',
+    });
+    assert.equal(turn.status, 'done');
+    const conversation = await writer.conversation(ROOT_CONVERSATION_ID, ctx);
+    assert.ok(conversation);
+    await conversation.commit(async (tx) => {
+      await tx.appendEntry(conversation.id, {
+        kind: 'pi.system',
+        model: [
+          {
+            role: 'system',
+            content: '',
+            toolsAdded: [
+              {
+                name: 'bash',
+                description: 'Legacy shell offer',
+                parameters: {
+                  type: 'object',
+                  properties: { command: { type: 'string' } },
+                },
+              },
+            ],
+            timestamp: clock(),
+          },
+        ],
+      });
+    }, ctx);
+  } finally {
+    await first.close();
+  }
+  const second = await openRuntime(store, model, () => Date.UTC(2026, 11, 13));
+  try {
+    const turn = await second.turn({
+      request: 'legacy-offer-after',
+      prompt: 'Check the available tools.',
+    });
+    assert.equal(turn.status, 'done');
+  } finally {
+    await second.close();
+  }
+  assert.equal(requests.length, 2);
+  for (const request of requests)
+    assert.ok(
+      request.tools.every(({ function: tool }) => tool.name !== 'bash'),
+      'Bash stays absent from provider tools after restart',
+    );
+});
+
+test('tool schemas are tightened, examples lead core descriptions, and routing stays in descriptions', async (t) => {
+  const root = fixture(t);
+  const store = new MemoryStore(new Workspace(root, 'alpha'));
+  const model = { provider: 'ollama', modelId: 'lfm3:1.7b' };
+  const schemas = new Map();
+  const first = [];
+  const queue = [
+    'session_search',
+    'reminder_reschedule',
+    'person_profile',
+    'knowledge_keep',
+    'store_save',
+    'store_correct',
+    'journal_append',
+    'scratchpad',
+    'assistant_name',
+    'file_send',
+  ];
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    const request = JSON.parse(init.body);
+    if (!first.length)
+      first.push(...request.tools.map(({ function: tool }) => tool.name));
+    for (const tool of request.tools)
+      schemas.set(tool.function.name, tool.function);
+    const last = request.messages.at(-1);
+    if (last.role === 'user')
+      return sse(
+        { tool: 'tool_search', args: { query: queue[0], limit: 1 } },
+        'tool_calls',
+      );
+    if (last.role === 'tool') {
+      const next = queue[1];
+      queue.shift();
+      if (next)
+        return sse(
+          { tool: 'tool_search', args: { query: next, limit: 1 } },
+          'tool_calls',
+        );
+      return sse('Checked.');
+    }
+    return sse('Checked.');
+  });
+  const runtime = await openRuntime(
+    store,
+    model,
+    () => Date.parse('2026-03-08T07:01:00Z'),
+    undefined,
+    {
+      surface: 'telegram',
+      authorize() {},
+      destination: 'a'.repeat(64),
+      async sendFile() {
+        return 'delivered';
+      },
+    },
+  );
+  try {
+    const result = await runtime.turn({
+      request: 'schema-routing',
+      prompt: 'Check the available tools.',
+    });
+    assert.equal(result.status, 'done');
+  } finally {
+    await runtime.close();
+  }
+  const core = [
+    'list_add',
+    'list_check',
+    'list_items',
+    'list_uncheck',
+    'memory_correct',
+    'memory_inspect',
     'memory_recall',
     'memory_save',
-    'memory_correct',
+    'profile_manage',
+    'record_status',
+    'remember',
     'reminder_create',
-    'list_add',
+    'reminder_list',
+    'session_read',
+    'tool_search',
     'web_search',
-    'session_search',
-    'bash',
+    'whats_left',
+  ];
+  assert.deepEqual([...first].sort(), core);
+  for (const name of core) {
+    const tool = schemas.get(name);
+    assert.ok(tool, name);
+    if (!['tool_search'].includes(name))
+      assert.match(tool.description.slice(0, 160), /e\.g\.|add milk/, name);
+  }
+  for (const name of queue) assert.ok(schemas.has(name), name);
+  const props = (name) => schemas.get(name).parameters.properties;
+  assert.deepEqual(props('memory_save').priority.enum, ['p1', 'p2', 'p3']);
+  assert.deepEqual(props('memory_correct').priority.enum, ['p1', 'p2', 'p3']);
+  assert.equal(props('record_status').value, undefined);
+  assert.deepEqual(props('record_status').status.enum, [
+    'open',
+    'in_progress',
+    'done',
+    'deferred',
+    'cancelled',
+    'active',
+    'achieved',
+    'abandoned',
+    'superseded',
   ]);
-  assert.deepEqual(b, a.slice(0, -1));
-  assert.deepEqual([...coreTools('C')], b);
+  for (const [name, field, pattern] of [
+    ['memory_inspect', 'id', /UUID.*e\.g\./i],
+    ['record_status', 'id', /UUID.*e\.g\./i],
+    ['memory_save', 'due', /e\.g\./],
+    ['memory_correct', 'due', /e\.g\./],
+    ['reminder_create', 'at', /ISO 8601.*e\.g\./i],
+    ['reminder_create', 'seconds', /e\.g\./],
+    ['reminder_create', 'event_at', /ISO 8601.*e\.g\./i],
+    ['reminder_reschedule', 'at', /ISO 8601.*e\.g\./i],
+    ['reminder_reschedule', 'seconds', /e\.g\./],
+    ['person_profile', 'id', /UUID.*e\.g\./i],
+    ['person_profile', 'at', /ISO 8601.*e\.g\./i],
+    ['person_profile', 'seconds', /e\.g\./],
+  ])
+    assert.match(
+      props(name)[field]?.description ?? '',
+      pattern,
+      `${name}.${field}`,
+    );
+  for (const [name, tool] of schemas)
+    for (const legacy of ['sensitivity', 'consent', 'evidence', 'request'])
+      assert.equal(
+        tool.parameters.properties?.[legacy],
+        undefined,
+        `${name}.${legacy}`,
+      );
+  for (const [name, pattern] of [
+    ['remember', /use memory_save/],
+    ['remember', /use profile_manage/],
+    ['memory_correct', /titlePolicy/],
+    ['memory_correct', /session_read/],
+    ['memory_recall', /check both title and body/],
+    ['session_search', /never before saving a new fact/],
+    ['reminder_create', /placeholder/],
+    ['reminder_list', /include completed reminders/],
+    ['reminder_list', /count each unique reminder once/],
+    ['profile_manage', /first inspect target for the item ID and revision/],
+    ['record_status', /memory_recall or whats_left/],
+    ['web_search', /never for reminders, dates, contacts or stored facts/],
+    ['web_search', /omit sensitive or uncertain details/],
+  ])
+    assert.match(schemas.get(name).description, pattern, name);
+  const prompt = instructions(
+    store.ws,
+    () => Date.parse('2026-03-08T07:01:00Z'),
+    undefined,
+    store,
+  );
+  assert.ok(Buffer.byteLength(prompt.fixed) < 8000);
+  assert.doesNotMatch(
+    prompt.fixed,
+    /Use remember for other durable context|Use memory_save for explicit|Next call profile_manage|to complete, cancel or reopen a task|For a broad what-do-you-remember|call reminder_list including completed|Use web_search only for explicit|pickup duty|supervision|travel time|To correct a contextual preference/,
+  );
+  assert.match(prompt.fixed, /use tool_search by name for a missing tool/);
+});
+
+test('the first request exposes only everyday tools', () => {
+  assert.deepEqual(
+    [...coreTools()],
+    [
+      'remember',
+      'memory_recall',
+      'memory_save',
+      'memory_correct',
+      'reminder_create',
+      'reminder_list',
+      'whats_left',
+      'list_add',
+      'list_items',
+      'list_check',
+      'list_uncheck',
+      'session_read',
+      'web_search',
+      'memory_inspect',
+    ],
+  );
 });
 
 test('a fresh profile adds milk to a new shopping list with a core tool', async (t) => {
@@ -947,7 +1205,9 @@ test('a fresh profile adds milk to a new shopping list with a core tool', async 
             type: 'function',
             function: {
               name: pending.name,
-              arguments: JSON.stringify(pending.args),
+              arguments: JSON.stringify(
+                fixtureArgs(pending.name, pending.args),
+              ),
             },
           },
         ],
@@ -1092,7 +1352,9 @@ test('Pi discovery loads scoped people and scratchpad tools across restarts', as
             function: {
               name: loaded ? target : 'tool_search',
               arguments: JSON.stringify(
-                loaded ? args : { query: target, limit: 1 },
+                loaded
+                  ? fixtureArgs(target, args)
+                  : { query: target, limit: 1 },
               ),
             },
           },
@@ -1207,6 +1469,7 @@ test('Pi discovery loads scoped people and scratchpad tools across restarts', as
         id: person.id,
         revision: 'stale',
         notes: 'Should not publish.',
+        reason: 'Stale update check.',
       },
       'Should not publish.',
     ),
@@ -1239,6 +1502,7 @@ test('Pi discovery loads scoped people and scratchpad tools across restarts', as
     id: person.id,
     revision: interaction.revision,
     status: 'inactive',
+    reason: 'The contact is no longer active.',
   });
   assert.deepEqual(
     JSON.parse(await ask(alpha, 'person_profile', { action: 'list' })),
@@ -1835,10 +2099,7 @@ test('first contact greets warmly, a name is the user’s to give, and the greet
   assert.match(first, /immediate task/);
   assert.doesNotMatch(first, /Unfilled profile fields/);
   assert.match(first, /Never argue about identity/);
-  assert.match(
-    first,
-    /A statement establishing what they call you is a standing fact/,
-  );
+  assert.match(first, /Naming and explicit profile edits are user-initiated/);
   assert.match(first, /Respect a skip/);
   assert.match(first, /just hatched/);
   assert.match(first, /Help first\. Be warm, direct, and curious/);
@@ -2107,7 +2368,7 @@ test('a prior recall result is revalidated before the next provider request', as
   assert.match(JSON.stringify(requests.at(-1)), new RegExp(secret));
 });
 
-test('L2e structural summary detection keeps benign prefix text and hides forgotten details', async (t) => {
+test('structural summary detection keeps benign prefix text and hides forgotten details', async (t) => {
   const root = fixture(t);
   const store = new MemoryStore(new Workspace(root, 'alpha'));
   const model = { provider: 'ollama', modelId: 'lfm3:1.7b' };

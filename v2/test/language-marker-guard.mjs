@@ -1,4 +1,4 @@
-// L2a source guard for natural-language markers in the host.
+// Source guard for natural-language markers in the host.
 // It uses the installed Prettier TypeScript parser (the pinned TypeScript 7
 // package does not expose the classic compiler API) and fingerprints every
 // reviewed protocol site or temporary violation by file, symbol and exact
@@ -841,7 +841,7 @@ export function evaluatePolicy(candidates, policy) {
   for (const [key, entry] of violations)
     if (!entry.matched)
       errors.push(
-        `violation entry changed, moved, or fixed; update the ledger: ${entry.file}:${entry.symbol} ${entry.kind}:${entry.operation} ${key}`,
+        `violation entry changed, moved, or fixed; update the policy inventory: ${entry.file}:${entry.symbol} ${entry.kind}:${entry.operation} ${key}`,
       );
   for (const candidate of unexpected)
     errors.push(

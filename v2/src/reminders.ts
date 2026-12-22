@@ -70,6 +70,47 @@ function timezone(value: unknown) {
     refuse('invalid identity timezone');
   }
 }
+// Numeric date expressions are validated structurally, without language or
+// locale assumptions. Two components that can both be a month and a day with
+// different values have more than one plausible reading.
+function decimalDigits(value: string) {
+  return [...value.normalize('NFKC')]
+    .map((character) => {
+      if (!/^\p{Nd}$/u.test(character)) return character;
+      let start = character.codePointAt(0)!;
+      while (/^\p{Nd}$/u.test(String.fromCodePoint(start - 1))) start -= 1;
+      return String(character.codePointAt(0)! - start);
+    })
+    .join('');
+}
+export function ambiguousNumericDates(text: string) {
+  const rows: { first: number; second: number }[] = [];
+  const normalized = decimalDigits(text);
+  for (const match of normalized.matchAll(
+    /(?<![\p{Nd}])(\d{1,4})([\/.-])(\d{1,2})(?:\2(\d{1,4}))?(?![\p{Nd}])/gu,
+  )) {
+    const first = Number(match[1]);
+    const second = Number(match[3]);
+    if (match[1].length >= 3) continue;
+    if (first < 1 || first > 12 || second < 1 || second > 12) continue;
+    if (first === second) continue;
+    rows.push({ first, second });
+  }
+  return rows;
+}
+export function hasAmbiguousNumericDate(
+  text: string,
+  dates: readonly { month: number; day: number }[],
+) {
+  const rows = ambiguousNumericDates(text);
+  return dates.some(({ month, day }) =>
+    rows.some(
+      ({ first, second }) =>
+        (first === month && second === day) ||
+        (first === day && second === month),
+    ),
+  );
+}
 const clocks = new Map<string, (at: number) => number>();
 function localClock(tz: string) {
   const cached = clocks.get(tz);

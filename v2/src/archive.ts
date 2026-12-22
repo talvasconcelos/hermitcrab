@@ -129,6 +129,7 @@ function readMemory(root: string, state: string) {
     }
   }
   for (const id of names(memoryPath(root, state, 'versions/'))) {
+    if (id.endsWith('.json')) continue;
     if (!uuid.test(id)) refuse('invalid version directory');
     for (const name of names(memoryPath(root, state, `versions/${id}`)))
       if (!name.startsWith('.') && name.endsWith('.md'))
@@ -173,8 +174,10 @@ function readStores(root: string, state: string) {
     const versions = join(state, 'store-versions', name);
     if (!stat(versions)) continue;
     for (const id of readdirSync(folder(versions)).sort()) {
+      if (!stat(join(versions, id))?.isDirectory()) continue;
       if (!uuid.test(id)) refuse('invalid store version directory');
       for (const file of readdirSync(folder(join(versions, id))).sort()) {
+        if (!file.endsWith('.md')) continue;
         const path = `${name}/versions/${id}/${file}`;
         if (!storeVersionPath.test(path)) refuse('unsupported store record');
         const raw = boundedBytes(join(versions, id, file), fileLimit);
