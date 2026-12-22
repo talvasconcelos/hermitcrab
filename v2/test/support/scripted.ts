@@ -1,3 +1,4 @@
+import { fixtureArgs } from './fixture-args.js';
 import {
   getCurrentTools,
   type ProviderStreams,
@@ -100,6 +101,7 @@ export function scriptedProvider() {
       id?: string;
       body?: string;
       replace?: string;
+      reason?: string;
       cutoff?: 'text' | 'thinking';
       rounds?: number;
       write?: { path: string; content: string };
@@ -124,7 +126,9 @@ export function scriptedProvider() {
     )
       result = results.findLast((m) => m.toolName !== 'tool_search');
     const call = (name: string, args: ToolCall['arguments'], step: string) =>
-      fauxToolCall(name, args, { id: `fixture_${step}_${stepBase}` });
+      fauxToolCall(name, fixtureArgs(name, args), {
+        id: `fixture_${step}_${stepBase}`,
+      });
     let content: FauxContentBlock[] = [
       { type: 'text', text: 'No fixture action requested.' },
     ];
@@ -205,6 +209,9 @@ export function scriptedProvider() {
                   body: command.body,
                   ...(typeof command.replace === 'string'
                     ? { replace: command.replace }
+                    : {}),
+                  ...(typeof command.reason === 'string'
+                    ? { reason: command.reason }
                     : {}),
                 },
                 'correct',

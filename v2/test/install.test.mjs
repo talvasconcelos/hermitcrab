@@ -5,6 +5,7 @@ import {
   copyFileSync,
   existsSync,
   lstatSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -314,6 +315,8 @@ test('standalone Linux package installs offline, completes setup and starts/stop
     existsSync(join(installed, 'node_modules', 'typescript')),
     false,
   );
+  assert.equal(existsSync(join(installed, 'dist', 'pi', 'scripted.js')), false);
+  assert.equal(existsSync(join(installed, 'dist-test')), false);
   for (const name of [
     'docs/README.md',
     'LICENSE',
@@ -342,6 +345,41 @@ test('standalone Linux package installs offline, completes setup and starts/stop
     ).version,
     manifest.dependencies['@earendil-works/pi-durable'],
   );
+  const scriptedWorkspace = join(home, 'scripted-workspace');
+  mkdirSync(scriptedWorkspace);
+  ok(
+    run(
+      'scripted workspace init',
+      hc,
+      [
+        '--workspace',
+        scriptedWorkspace,
+        '--identity',
+        'alpha',
+        'init',
+        '--empty',
+      ],
+      { env: { ...env, NODE_OPTIONS: '' } },
+    ),
+  );
+  const scripted = run(
+    'scripted provider refusal',
+    hc,
+    [
+      '--workspace',
+      scriptedWorkspace,
+      '--identity',
+      'alpha',
+      'turn',
+      'scripted',
+      'fixture',
+      'probe',
+      'hello',
+    ],
+    { env: { ...env, NODE_OPTIONS: '' } },
+  );
+  assert.equal(scripted.status, 1);
+  assert.match(scripted.stderr, /unsupported provider scripted/u);
   const guard = join(home, 'network-guard.mjs');
   writeFileSync(
     guard,

@@ -106,7 +106,10 @@ import {
   registerAll,
   supportsGuardedTransport,
 } from '../providers.js';
-import { scriptedProvider, scriptedRef } from './scripted.js';
+import {
+  isOptionalTestProvider,
+  optionalTestProvider,
+} from './optional-provider.js';
 import { workspaceFileTools } from './files.js';
 import { workspaceMcpTools } from './mcp.js';
 import {
@@ -541,7 +544,7 @@ export async function openRuntime(
       refuse(
         'File content is restricted to its originating chat and bound model.',
       );
-    if (!selected || selected.provider === scriptedRef.provider) return;
+    if (!selected || isOptionalTestProvider(selected.provider)) return;
     if (local) return;
     const label =
       models.getProvider(selected.provider)?.name ?? selected.provider;
@@ -607,7 +610,7 @@ export async function openRuntime(
               // Pi replays pinned sections. Recheck sourced profile lines
               // and review evidence before they can leave the workspace.
               const clockInSystem =
-                local || selected.provider === scriptedRef.provider;
+                local || isOptionalTestProvider(selected.provider);
               const filter = store.backgroundFilter({ allowPendingName: true });
               let memory: ReturnType<MemoryStore['readSnapshot']> | undefined;
               const snapshot = () => (memory ??= store.readSnapshot());
@@ -718,11 +721,11 @@ export async function openRuntime(
       }),
     );
     if (
-      selected.provider === scriptedRef.provider &&
-      selected.modelId === scriptedRef.modelId
+      optionalTestProvider &&
+      isOptionalTestProvider(selected.provider, selected.modelId)
     ) {
       authorizeModel();
-      models.setProvider(scriptedProvider());
+      models.setProvider(optionalTestProvider.create());
     } else {
       // Pi constructs and decodes every request; consent is rechecked at transport.
       const guardedFetch: typeof fetch = async (input, init) => {
@@ -4101,8 +4104,7 @@ export async function openRuntime(
             'request' in input && !quotedInput ? input.prompt : undefined,
             previousQuery,
             {
-              clockInSystem:
-                local || selected.provider === scriptedRef.provider,
+              clockInSystem: local || isOptionalTestProvider(selected.provider),
               file: Boolean(fileScope),
               quoted: quotedInput,
             },

@@ -1,3 +1,4 @@
+import { fixtureArgs } from '../dist-test/fixture-args.js';
 import { spawnSync } from 'node:child_process';
 
 // Shared fixtures for the scripted OpenAI-compatible provider. Keep the SSE
@@ -33,7 +34,7 @@ export const sse = (
                         type: 'function',
                         function: {
                           name: tool,
-                          arguments: JSON.stringify(args),
+                          arguments: JSON.stringify(fixtureArgs(tool, args)),
                         },
                       })),
                   }),
