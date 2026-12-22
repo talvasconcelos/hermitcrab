@@ -1,6 +1,6 @@
 {
   "name": "hermitcrab",
-  "version": "0.1.0",
+  "version": "0.2.0-beta.4",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -14,6 +14,7 @@
     "docs/",
     "install.sh",
     "LICENSE",
+    "CHANGELOG.md",
     "QUICKSTART.md",
     "README.md",
     "scripts/demo-reliability.mjs"
@@ -23,8 +24,8 @@
     "node": ">=22.19.0"
   },
   "scripts": {
-    "format": "prettier --single-quote --write \"src/**/*.ts\" \"test/*.mjs\" README.md package.json package-lock.json tsconfig.json",
-    "format:check": "prettier --single-quote --check \"src/**/*.ts\" \"test/*.mjs\" README.md package.json package-lock.json tsconfig.json",
+    "format": "prettier --single-quote --write \"src/**/*.ts\" \"test/**/*.ts\" \"test/*.mjs\" README.md CHANGELOG.md package.json package-lock.json tsconfig.json tsconfig.test.json",
+    "format:check": "prettier --single-quote --check \"src/**/*.ts\" \"test/**/*.ts\" \"test/*.mjs\" README.md CHANGELOG.md package.json package-lock.json tsconfig.json tsconfig.test.json",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
     "build": "node scripts/clean-build.mjs && tsc && tsc -p tsconfig.test.json && node scripts/stamp-build.mjs",
     "test": "npm run build && NODE_COMPILE_CACHE=$PWD/node_modules/.cache/node-test node --disable-warning=ExperimentalWarning --test --test-concurrency=${HC_TEST_JOBS:-4} test/*.test.mjs",

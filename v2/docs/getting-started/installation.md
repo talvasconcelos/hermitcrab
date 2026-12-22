@@ -9,23 +9,22 @@ HermitCrab is one program, `hc`, that you run as your normal user. It needs no r
 | Requirement | Why it matters | How to check |
 | --- | --- | --- |
 | Linux | HermitCrab's file locking, local socket and private-file handling are written for Linux. macOS and Windows are not supported. | `uname -s` |
-| Node.js 22.19 or newer | The program is TypeScript compiled to JavaScript and runs on Node.js. | `node --version` |
-| npm | The installer runs npm to place `hc` under your install prefix. | `npm --version` |
-| util-linux `flock` | One writer at a time is enforced with `flock` so two gateways cannot change the same workspace. | `command -v flock` |
 | A terminal | Setup asks questions, hides your bot token or API key, and the first chat is a full-screen terminal interface. | Run the commands in a terminal, not from a desktop launcher. |
-| Disk space | The program and its bundled dependencies need room, and conversation history and knowledge grow over time. Plan for roughly 1 GB free as orientation, not a hard limit. | `df -h ~` |
+| util-linux `flock` | One writer at a time is enforced with `flock` so two gateways cannot change the same workspace. | `command -v flock` |
+| Node.js 22.19 or newer and npm | The program runs on Node.js. If a suitable Node.js is already installed, the installer uses it. Otherwise the installer downloads a verified private copy into the install prefix, so you do not need to install Node.js yourself. | `node --version` (optional) |
+| Disk space | The program, its bundled dependencies and an optional private Node.js runtime need room; conversation history and knowledge grow over time. Plan for roughly 1 GB free as orientation, not a hard limit. | `df -h ~` |
 
-Check the three runtime tools before you install:
+The easy installer needs no manual prerequisite setup beyond Linux, `flock`, and
+either an internet connection or an existing Node.js 22.19+ with `npm`. It also
+uses `tar`, `gzip`, `sha512sum` and either `curl` or `wget` when it verifies the
+archive or downloads Node.js; these are standard on normal Linux systems. If a
+required tool is missing, the installer stops with a message naming it.
 
-```sh
-node --version
-npm --version
-command -v flock
-```
-
-Expected output is Node.js `v22.19.0` or newer, an npm version bundled with that Node.js (for example `10.9.2`), and the path to `flock`. The installer checks that npm exists, not a minimum npm version.
-
-Distribution packages can be too old. Recent Ubuntu and Debian releases have shipped Node.js 18, which the installer refuses. If `node --version` is below `v22.19.0`, install a current Node.js from the official Node.js download site or a version manager, then run `node --version` and `npm --version` again. Do not continue until both commands print a version.
+If you prefer to manage Node.js yourself, install a current release from
+[nodejs.org](https://nodejs.org/en/download) or a version manager and confirm
+`node --version` shows `v22.19.0` or newer. Distribution packages can be older
+than 22.19; that is why the installer can supply a private copy automatically.
+The same tools are required in the source checkout described below.
 
 > **Orientation:** the disk figure is a planning guide. The installed program is much smaller than that, but workspace history, attachments and backups add up. Keep free space for backups too.
 
@@ -37,25 +36,28 @@ What can cost money is the model provider you choose. Hosted model requests are 
 
 ## Get your beta kit first
 
-Installation cannot start without the private-beta kit. Before you run anything, ask the person who invited you to the beta for these four items and check them.
+Installation cannot start without the private-beta kit. Before you run anything, ask the person who invited you to the beta for these items and check them.
 
 | Item | What it must be | How to check |
 | --- | --- | --- |
 | `install.sh` | The installer script from the same beta | `ls -l install.sh` shows a readable file next to the archive. |
-| Package archive | A `.tgz` named like `hermitcrab-0.1.0.tgz`. The exact version must be the one your inviter names. | `ls -l hermitcrab-*.tgz` shows the file. |
-| SHA-512 digest | Exactly 128 hexadecimal characters. Required for the HTTPS URL form; the local-archive form takes no digest. | Count the characters. A shorter or longer value is refused with `Expected a 128-character SHA-512 digest.` If the inviter supplies a digest for a local archive, compare it manually with `sha512sum hermitcrab-0.1.0.tgz`. |
-| Model access | Either an OpenRouter account and API key included with the beta kit, or a clear instruction that you create your own. | Ask explicitly: "Is a model account or key included, or do I create one?" See [Choosing a model](choosing-a-model.md). Never post a key in chat. |
+| Package archive | A `.tgz` named like `hermitcrab-0.2.0-beta.4.tgz`. The exact version must be the one your inviter names. | `ls -l hermitcrab-*.tgz` shows the file. |
+| `SHA512SUMS` | The checksum file supplied with the kit. The installer verifies the archive against it automatically. | `ls -l SHA512SUMS` shows a file with one line for the archive. |
+| SHA-512 digest | For an HTTPS URL only: exactly 128 hexadecimal characters, supplied with the URL. | A shorter or longer value is refused with `Expected a 128-character SHA-512 digest.` |
+| Model access | Your own OpenRouter account and API key. Keep it private. | Choose a model from Pi’s catalog in setup. |
 
-Stop here if any item is missing or unclear. Do not guess a download URL, a digest or an API key: ask your inviter. A local archive does not need a digest, but an HTTPS URL is refused without one.
+Stop here if any item is missing or unclear. Do not guess a download URL, a digest or an API key: ask your inviter.
 
-The package archive also contains `README.md`, `QUICKSTART.md`, the `docs/` folder and the `LICENSE` file, so a tester with only the archive can read the guides offline. After installation they are under the program directory (`docs/`, `README.md`, `QUICKSTART.md`, `LICENSE`).
+The package archive also contains `README.md`, `QUICKSTART.md`, `CHANGELOG.md`, the `docs/` folder and the `LICENSE` file, so a tester with only the archive can read the guides offline. After installation they are under the program directory (`docs/`, `README.md`, `QUICKSTART.md`, `CHANGELOG.md`, `LICENSE`).
 
 ## What installation will place on your computer
 
 | Thing | Default location | Notes |
 | --- | --- | --- |
-| The `hc` command | `~/.local/bin/hc` | Installed under an npm prefix. Set `HERMITCRAB_INSTALL_PREFIX` to choose another absolute prefix. |
+| The `hc` and `hc-demo` commands | `~/.local/bin/hc`, `~/.local/bin/hc-demo` | Installed under an npm prefix. Set `HERMITCRAB_INSTALL_PREFIX` to choose another absolute prefix. |
 | The program files | `~/.local/lib/node_modules/hermitcrab` | Reinstalling replaces the program only. |
+| Optional private Node.js runtime | `~/.local/lib/hermitcrab/node` | Only created when Node.js 22.19+ with `npm` was not available. Reinstalling reuses it. |
+| Shell profile lines | `~/.profile` and existing shell rc files | Added only when `~/.local/bin` is not already on `PATH`. Set `HERMITCRAB_NO_PATH_SETUP=1` to skip. |
 | Your workspace | `~/.hermitcrab` | Editable Markdown, configuration and private runtime state. |
 | Default identity | `owner` | The single owner of the workspace. |
 | Private assistant Nostr key | Created later, outside the workspace | Only if you connect Nostr. Covered in [Nostr](nostr.md). |
@@ -64,40 +66,95 @@ The default workspace is `~/.hermitcrab` and the default identity is `owner`. On
 
 The workspace is plain Markdown and JSON on your disk. It is not encrypted by the application, so protect your operating-system account, disk encryption and backups. Private bookkeeping lives under `system/hermitcrab/` inside the workspace; the reference page lists every path: [Workspace layout](../reference/workspace-layout.md).
 
-## Install from the private-beta archive
+## Install HermitCrab
 
-> **Gate:** do not continue until [Get your beta kit first](#get-your-beta-kit-first) is complete: `install.sh`, the archive, the digest if you use an HTTPS URL, and a model plan.
+There are two supported ways to install. The beta kit is the easy path for normal
+users. The source checkout is for advanced users and contributors who already
+have Git, Node.js 22.19+ and npm.
 
-Use one of the two forms below.
+### Easy install from the beta kit
 
-### From a local archive
+> **Gate:** do not continue until [Get your beta kit first](#get-your-beta-kit-first) is complete: `install.sh`, `SHA512SUMS`, the archive, and a model plan.
 
-```sh
-cd /path/to/installer
-sh install.sh /absolute/path/hermitcrab-<version>.tgz
+Open a terminal in the folder that contains `install.sh`, `SHA512SUMS` and the
+`hermitcrab-*.tgz` archive, then copy-paste this single command:
+
+```bash
+bash install.sh
 ```
 
-Run this from the directory that contains `install.sh`, and give the archive as an absolute path or a path relative to that directory. A relative archive path is resolved before the installer changes directories.
+With no arguments, the installer finds the only `hermitcrab-*.tgz` archive next
+to `install.sh`, verifies it against `SHA512SUMS`, installs HermitCrab, adds the
+prefix to your shell profile when needed, and starts the setup wizard. You do not
+need to type a version number, digest or archive path.
+
+If you are not in that folder, pass the installer path:
+
+```bash
+bash /full/path/to/hermitcrab-kit/install.sh
+```
+
+You can also pass a local archive path explicitly:
+
+```bash
+bash install.sh /absolute/path/hermitcrab-<version>.tgz
+```
+
+If a `SHA512SUMS` file sits next to that archive, the installer still checks its
+entry automatically. A relative archive path is resolved before the installer
+changes directories.
 
 ### From an HTTPS URL and its digest
 
-```sh
-sh install.sh HTTPS_URL EXPECTED_SHA512
+```bash
+bash install.sh HTTPS_URL EXPECTED_SHA512
 ```
 
-`EXPECTED_SHA512` is the 128-character SHA-512 digest published or sent beside the archive; it is not a password. Obtain the URL and the digest from the same trusted source. The installer downloads over HTTPS only, writes the archive to a temporary directory, checks the digest with `sha512sum`, and only then runs npm. If the digest does not match, nothing is installed.
+`EXPECTED_SHA512` is the 128-character SHA-512 digest published or sent beside
+the archive; it is not a password. Obtain the URL and the digest from the same
+trusted source. The installer downloads over HTTPS only, writes the archive to a
+temporary directory, checks the digest with `sha512sum`, and only then runs npm.
+If the digest does not match, nothing is installed.
 
-The installer deliberately rejects `http://`, `ftp://` and `file://` URLs. For a downloaded file, save the archive and use the local-archive form instead.
+The installer deliberately rejects `http://`, `ftp://` and `file://` URLs. For a
+downloaded file, save the archive and use the local-archive form instead.
+
+### From source (advanced users and contributors)
+
+If you already have Git, Node.js 22.19+ and `npm`, clone the repository and link
+the built package:
+
+```bash
+git clone https://github.com/talvasconcelos/hermitcrab.git
+cd hermitcrab/v2
+npm ci && npm run build
+npm_config_prefix="$HOME/.local" npm link
+export PATH="$HOME/.local/bin:$PATH"
+hc
+```
+
+`npm ci` installs the exact locked dependencies, `npm run build` compiles the
+program and `npm link` links `hc` and `hc-demo` into `~/.local/bin`. In this beta
+tree the package lives in the repository's `v2/` directory. The
+[development guide](../developer-guide/development.md) covers the contributor
+workflow, disposable workspaces and tests.
 
 ### What the installer checks
 
 1. The operating system is Linux.
-2. `node`, `npm` and `flock` are on `PATH`.
-3. Node.js is 22.19 or newer.
-4. For a URL install, `curl`, `sha512sum` and a valid 128-character hexadecimal digest are present.
-5. For a local file, the archive exists and `realpath` is available.
-6. `HERMITCRAB_INSTALL_PREFIX`, if set, is an absolute path.
-7. After npm installs the package, `dist/cli.js` and the `hc` launcher exist under the prefix. If either is missing, the installer stops with a clear message instead of leaving a broken command.
+2. `HERMITCRAB_INSTALL_PREFIX`, if set, is an absolute path.
+3. The archive exists, or the HTTPS URL and valid 128-character hexadecimal
+   digest are present. For a local archive with a sibling `SHA512SUMS`, the
+   matching entry is checked. Only `https://` downloads are accepted.
+4. `flock` from util-linux is available.
+5. Node.js 22.19 or newer with `npm` is on `PATH`, or a verified private runtime
+   is reused from `<prefix>/lib/hermitcrab/node`. If neither exists, the
+   installer downloads the official Node.js 24.16.0 build for x86_64 or arm64,
+   checks its SHA-256 digest and unpacks it into that runtime directory. This
+   needs `curl` or `wget`, `tar`, `gzip` and `sha256sum`.
+6. After npm installs the package, `dist/cli.js` and the `hc` launcher exist under
+   the prefix. If either is missing, the installer stops with a clear message
+   instead of leaving a broken command.
 
 You can see the exact refusal messages in [Troubleshooting](../troubleshooting.md) if an install fails.
 
@@ -121,22 +178,36 @@ Installed HermitCrab. Run:
 
 The installer prints the absolute path for your account; it is shown here with `~` for readability.
 
-If `~/.local/bin` is not already on `PATH`, it adds:
+When `~/.local/bin` is not already on `PATH`, the installer adds it to `~/.profile`
+and any existing `~/.bashrc`, `~/.zshrc`, `~/.bash_profile`, `~/.bash_login` or
+`~/.zprofile`, and prints:
+
+```text
+Added /home/<user>/.local/bin to PATH in /home/<user>/.profile.
+Open a new terminal to run hc from any directory.
+```
+
+If it cannot edit a profile (for example when `HOME` is not writable or
+`HERMITCRAB_NO_PATH_SETUP=1` is set), it prints instead:
 
 ```text
 Add ~/.local/bin to PATH to run hc from any directory.
 ```
 
-Add that directory to your shell's `PATH` to run `hc` from any directory. Until then, call the full path printed by the installer. You do not need an install prefix or the no-wizard options for a first install; the defaults above are the beginner path.
+Open a new terminal after installation to pick up the profile change. Until then,
+call the full path printed by the installer. You do not need an install prefix or
+the no-wizard options for a first install; the defaults above are the beginner
+path.
 
-The installer does not install a service, does not start a background daemon and does not add itself to your shell configuration. The optional service unit is described in [Deployment](../operations/deployment.md).
+The installer does not install a service or start a background daemon. The
+optional service unit is described in [Deployment](../operations/deployment.md).
 
 ### Choose another install prefix
 
 The default prefix is `~/.local`, which normally needs no elevated permissions. To install elsewhere:
 
 ```sh
-HERMITCRAB_INSTALL_PREFIX=/opt/hermitcrab sh install.sh /absolute/path/hermitcrab-<version>.tgz
+HERMITCRAB_INSTALL_PREFIX=/opt/hermitcrab bash install.sh /absolute/path/hermitcrab-<version>.tgz
 ```
 
 The prefix must be an absolute path and you must be allowed to write to it. Avoid running the whole installer with `sudo`; if the prefix needs elevated permissions, create and own the prefix first.
@@ -234,7 +305,7 @@ Everything under `identities/owner/` is yours to read and edit; everything under
 
 ## Private beta only
 
-> **Beta only:** public download hosting is not configured. There is no public one-line download link for a normal user yet. A private-beta installation needs the archive from the maintainer, either as a local file or from an HTTPS URL whose SHA-512 digest you received from the same trusted source. The installer is built for Linux only; macOS and Windows installers do not exist, and Docker is not a supported installation. Do not distribute the archive or the installer as if they were a public release.
+> **Beta only:** public download hosting is not configured, so there is no public one-line download link for a normal user yet. A private-beta installation uses the kit (`install.sh`, `SHA512SUMS` and the archive) from the maintainer, or an HTTPS URL whose SHA-512 digest you received from the same trusted source. The installer is built for Linux only; macOS and Windows installers do not exist, and Docker is not a supported installation. Do not distribute the archive or the installer as if they were a public release.
 
 For now, use only the archive or URL the maintainer gives you, and treat it as private-beta material rather than a public release.
 

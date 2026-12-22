@@ -1,5 +1,6 @@
 # Optional systemd --user unit for the default owner workspace and ~/.local npm prefix.
-# Node 22.19+ must be on the service manager's PATH. Keep gateway.env mode 0600.
+# The installer's hc launcher uses its private Node 22.19+ runtime when present;
+# otherwise Node 22.19+ must be on the service manager's PATH. Keep gateway.env mode 0600.
 [Unit]
 Description=HermitCrab owner gateway
 Wants=network-online.target

@@ -44,31 +44,31 @@ Upgrading means installing a newer package over the old one under the same prefi
 
 4. Keep the old program archive. The previous `.tgz` is the only reliable way back to the previous executable on a private-beta install. Copy it somewhere durable, with its SHA-512 digest.
 
-5. Check the free space and the Node.js version. The installer writes the new program over the old one under the prefix, and the build needs Node.js 22.19 or newer.
+5. Check the free space and the Node.js situation. The installer writes the new program over the old one under the prefix. It uses Node.js 22.19 or newer when present, or a verified private runtime under `<prefix>/lib/hermitcrab/node`, downloading one only when neither is available.
 
 ## Perform the upgrade
 
 Install the newer archive with the same installer and the same prefix:
 
 ```sh
-HERMITCRAB_NO_WIZARD=1 sh install.sh /absolute/path/hermitcrab-<new-version>.tgz
+HERMITCRAB_NO_WIZARD=1 bash install.sh /absolute/path/hermitcrab-<new-version>.tgz
 ```
 
-Or use the HTTPS form with the digest supplied beside the archive. The installer verifies what it installs and replaces the program under the prefix. `HERMITCRAB_NO_WIZARD=1` keeps it from starting `hc` automatically so you can verify first; omit it if you prefer the wizard to open.
+If `SHA512SUMS` sits beside the archive, its entry is verified automatically. Or use the HTTPS form with the digest supplied beside the archive. The installer verifies what it installs and replaces the program under the prefix. `HERMITCRAB_NO_WIZARD=1` keeps it from starting `hc` automatically so you can verify first; omit it if you prefer the wizard to open.
 
 If you installed to a non-default prefix, pass it explicitly:
 
 ```sh
 HERMITCRAB_INSTALL_PREFIX=/absolute/prefix \
-  HERMITCRAB_NO_WIZARD=1 sh install.sh /absolute/path/hermitcrab-<new-version>.tgz
+  HERMITCRAB_NO_WIZARD=1 bash install.sh /absolute/path/hermitcrab-<new-version>.tgz
 ```
 
 The workspace is not touched. Do not re-run setup as an upgrade step: setup configures a workspace and channels, it does not replace the program.
 
 ## Node.js and dependency compatibility
 
-- HermitCrab requires Node.js 22.19 or newer. The installer refuses an older version, so check `node --version` before installing.
-- If you use a version manager, remember that the systemd unit resolves `node` through the service manager's `PATH`, not your shell's `PATH`. An upgrade that also changes your Node.js installation can leave the service unable to start until the unit's environment is corrected; see [Deployment](deployment.md#run-it-as-a-systemd-user-service).
+- HermitCrab requires Node.js 22.19 or newer. If your system Node.js is older, the installer downloads a verified private Node.js 24.16.0 runtime into the prefix instead of refusing; `hc` then uses it automatically.
+- If you use a version manager, remember that the systemd unit resolves `node` through the service manager's `PATH`, not your shell's `PATH`, unless the installer wrote a launcher for a private runtime under the prefix. An upgrade that changes your system Node.js installation can leave a system-node service unable to start until the unit's environment is corrected; see [Deployment](deployment.md#run-it-as-a-systemd-user-service).
 - Dependencies are bundled in the archive. There is no separate dependency upgrade step, no package manager state to rebuild and no external service to migrate.
 - Model provider catalogs and their adapters ship with the program. A newer build may add, remove or rename catalog entries. Named models in your workspace keep their provider and model ID; if a model ID is retired by its provider, select another with `hc model add` and `/new NAME`.
 - Keep provider sign-in and hosted consent as they are. An upgrade does not change which models you allowed to receive conversation data.
@@ -176,10 +176,11 @@ systemctl --user disable --now hermitcrab.service
 rm ~/.config/systemd/user/hermitcrab.service
 systemctl --user daemon-reload
 npm uninstall --global --prefix ~/.local hermitcrab
+rm -rf ~/.local/lib/hermitcrab
 rm ~/.config/hermitcrab/gateway.env
 ```
 
-The last line removes a stale token or debug setting from the service environment; keep the file instead if you plan to reinstall. The commands remove `~/.local/bin/hc` and `~/.local/lib/node_modules/hermitcrab`. The workspace, the assistant Nostr key and backups remain, so you can install another version later or restore a backup. Delete the old archives only after you no longer need the rollback path. Deleting the workspace is irreversible and outside an ordinary uninstall; see [Deployment](deployment.md#upgrade-and-uninstall).
+The last line removes a stale token or debug setting from the service environment; keep the file instead if you plan to reinstall. The other commands remove `~/.local/bin/hc`, `~/.local/bin/hc-demo`, `~/.local/lib/node_modules/hermitcrab` and the optional private Node.js runtime under `~/.local/lib/hermitcrab` (omit that line if you installed with your own Node.js or want to reuse the runtime on reinstall). The workspace, the assistant Nostr key and backups remain, so you can install another version later or restore a backup. Delete the old archives only after you no longer need the rollback path. Deleting the workspace is irreversible and outside an ordinary uninstall; see [Deployment](deployment.md#upgrade-and-uninstall).
 
 ## Supported and untested upgrade paths
 
