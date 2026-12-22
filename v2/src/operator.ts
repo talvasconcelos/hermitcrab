@@ -389,6 +389,22 @@ export function human(
       lines.push(
         `    sources: ${sources.length ? sources.join(', ') : 'none'}`,
       );
+      const reason = field(row, 'reason');
+      if (reason) lines.push(`    reason: ${reason}`);
+      const source = field(row, 'source');
+      if (source) lines.push(`    source: ${source}`);
+      const actor =
+        object(row) &&
+        object((row as Record<string, unknown>).model) &&
+        typeof (row as { model: { provider?: unknown; modelId?: unknown } })
+          .model.provider === 'string' &&
+        typeof (row as { model: { provider?: unknown; modelId?: unknown } })
+          .model.modelId === 'string'
+          ? `${(row as { model: { provider: string; modelId: string } }).model.provider}/${(row as { model: { provider: string; modelId: string } }).model.modelId}`
+          : undefined;
+      if (actor) lines.push(`    model: ${actor}`);
+      const action = field(row, 'action');
+      if (action) lines.push(`    action: ${action}`);
       const body = field(row, 'body');
       if (body)
         for (const line of body.trimEnd().split('\n'))

@@ -24,7 +24,7 @@ export function directUserText(message: string) {
   return kept.join('\n');
 }
 
-function oneQuotedSpan(text: string) {
+export function oneQuotedSpan(text: string) {
   const trimmed = text.replace(/[.,!?;:]+$/u, '').trim();
   if (trimmed.length < 2) return false;
   const pairs: [string, string][] = [
@@ -32,6 +32,7 @@ function oneQuotedSpan(text: string) {
     ["'", "'"],
     ['`', '`'],
     ['“', '”'],
+    ['„', '“'],
     ['‘', '’'],
     ['«', '»'],
     ['「', '」'],
@@ -50,49 +51,6 @@ export function userRequest(message: string, request: unknown) {
   return direct && !oneQuotedSpan(direct) && request === direct
     ? direct
     : undefined;
-}
-
-const searchWords = new Intl.Segmenter('und', { granularity: 'word' });
-export function searchTerms(text: string) {
-  return [...searchWords.segment(text.normalize('NFKC').toLowerCase())]
-    .filter(({ isWordLike }) => isWordLike)
-    .map(({ segment }) => segment);
-}
-
-export function sourceSentences(source: string) {
-  const direct = directUserText(source).trim();
-  if (!userRequest(source, direct)) return [];
-  return sentenceUnits(direct).map(({ text }) => text);
-}
-
-// Resolve a model's near-copy to the one complete sentence it identifies, so a
-// transcription slip cannot change what is stored. The host stores the original.
-export function resolvedSentence(source: string, claim: string) {
-  const direct = directUserText(source).trim();
-  if (!userRequest(source, direct)) return undefined;
-  const normalize = (value: string) =>
-    value.normalize('NFKC').replace(/\s+/gu, ' ').trim().toLowerCase();
-  const wanted = normalize(claim);
-  if (!wanted) return undefined;
-  const matches = [
-    ...new Set(
-      sentenceUnits(direct)
-        .map(({ text }) => text)
-        .filter((text) => {
-          const normalized = normalize(text);
-          const words = [...searchWords.segment(wanted)].filter(
-            ({ isWordLike }) => isWordLike,
-          );
-          return (
-            normalized === wanted ||
-            (normalized.includes(wanted) &&
-              words.length >= 2 &&
-              wanted.length >= normalized.length / 2)
-          );
-        }),
-    ),
-  ];
-  return matches.length === 1 ? matches[0] : undefined;
 }
 
 // Match complete original sentences, including scripts without spaces after punctuation.

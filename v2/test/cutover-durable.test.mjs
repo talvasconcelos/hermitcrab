@@ -147,6 +147,7 @@ test('unanswered replay pages its own correction and excludes a later request co
           revision: store.show(fact).revision,
           body,
           replace,
+          reason: 'Update the saved fact.',
         },
       },
     });

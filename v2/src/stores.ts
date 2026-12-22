@@ -28,6 +28,13 @@ import {
 } from './records.js';
 import { allow } from './policy.js';
 import {
+  normalizeRevisionDetail,
+  readRevisionDetail,
+  revisionMetaPath,
+  writeRevisionDetail,
+  type RevisionDetail,
+} from './revisions.js';
+import {
   boundedBytes,
   bytes,
   folder,
@@ -660,6 +667,7 @@ export class RecordStore {
     contact?: ContactFields,
     source?: string,
     edit?: { replace?: string },
+    detail?: RevisionDetail,
   ) {
     if (
       (this.name !== 'lists' && this.name !== 'scratchpads' && !body.trim()) ||
@@ -722,6 +730,20 @@ export class RecordStore {
     if (source !== undefined) raw = withSourceOnce(raw, source);
     if (raw.equals(item.raw)) return { status: 'unchanged', id, revision };
     const version = this.snapshot(item);
+    const meta =
+      detail === undefined && source === undefined
+        ? undefined
+        : normalizeRevisionDetail({
+            ...(detail ?? {}),
+            ...(source ? { source } : {}),
+            at: detail?.at ?? new Date(this.now()).toISOString(),
+          });
+    if (meta)
+      writeRevisionDetail(
+        join(this.ws.state, 'store-versions', this.name, id),
+        version,
+        meta,
+      );
     publish(item.path, raw);
     return {
       status: 'updated',
@@ -736,28 +758,29 @@ export class RecordStore {
   revisions(id: string) {
     const facts = this.requireReadable();
     const item = this.item(id, facts);
+    const dir = join(this.ws.state, 'store-versions', this.name, id);
     return {
       id,
       store: this.name,
       revision: item.revision,
       revisions: this.orders(id).map((order) => {
-        const path = join(
-          this.ws.state,
-          'store-versions',
-          this.name,
-          id,
-          `${String(order).padStart(12, '0')}.md`,
-        );
+        const path = join(dir, `${String(order).padStart(12, '0')}.md`);
         const raw = bytes(path);
         if (!raw || record(raw).id !== id) refuse('invalid snapshot binding');
         const previous = record(raw);
         const info = stat(path);
+        const detail = readRevisionDetail(dir, order);
         return {
           version: order,
           revision: previous.revision,
           sources: sources(raw),
           createdAt: (info?.mtime ?? new Date(0)).toISOString(),
           body: previous.body,
+          ...(detail?.reason ? { reason: detail.reason } : {}),
+          ...(detail?.source ? { source: detail.source } : {}),
+          ...(detail?.model ? { model: detail.model } : {}),
+          ...(detail?.action ? { action: detail.action } : {}),
+          ...(detail?.at ? { at: detail.at } : {}),
         };
       }),
     };
@@ -780,6 +803,16 @@ export class RecordStore {
     );
     if (!previous || record(previous).id !== id) refuse('snapshot not found');
     const snapshotVersion = this.snapshot(item);
+    const meta = normalizeRevisionDetail({
+      action: 'undo',
+      at: new Date(this.now()).toISOString(),
+    });
+    if (meta)
+      writeRevisionDetail(
+        join(this.ws.state, 'store-versions', this.name, id),
+        snapshotVersion,
+        meta,
+      );
     publish(item.path, previous);
     return {
       status: 'updated',
@@ -819,6 +852,8 @@ export class RecordStore {
     const root = join(this.ws.state, 'store-versions', this.name);
     if (stat(root)) {
       const dir = join(folder(root), id);
+      const meta = revisionMetaPath(dir);
+      if (stat(meta)) unlinkSync(meta);
       if (stat(dir)) rmSync(folder(dir), { recursive: true });
     }
     for (const name of trashed) {

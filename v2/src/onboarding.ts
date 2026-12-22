@@ -181,15 +181,10 @@ function recordableProfileLine(line: string) {
 export function personalProfileTitle(
   field: PersonalProfileField,
   value: unknown,
-  evidence: string,
+  _evidence?: string,
 ) {
   const text = label(value, 180);
-  if (
-    text &&
-    evidence.toLowerCase().includes(text.toLowerCase()) &&
-    !text.includes('<!--')
-  )
-    return `${field}: ${text}`;
+  if (text && !text.includes('<!--')) return `${field}: ${text}`;
 }
 
 const personalFieldOf = (title: string) =>
@@ -675,6 +670,17 @@ export class Onboarding {
       typeof intent.source.before !== 'string' ||
       typeof intent.source.after !== 'string' ||
       typeof intent.source.body !== 'string' ||
+      (intent.source.reason !== undefined &&
+        (typeof intent.source.reason !== 'string' ||
+          !intent.source.reason.trim() ||
+          intent.source.reason.length > 500 ||
+          /[\p{Cc}]/u.test(intent.source.reason))) ||
+      (intent.source.model !== undefined &&
+        (!object(intent.source.model) ||
+          typeof intent.source.model.provider !== 'string' ||
+          !intent.source.model.provider.trim() ||
+          typeof intent.source.model.modelId !== 'string' ||
+          !intent.source.model.modelId.trim())) ||
       !['correct', 'forget', 'reject', 'restore'].includes(
         String(intent.source.action),
       )
@@ -706,6 +712,21 @@ export class Onboarding {
         source.body as string,
         'profile:' + sha(raw),
         typeof source.reference === 'string' ? source.reference : undefined,
+        undefined,
+        undefined,
+        {
+          ...(typeof source.reason === 'string'
+            ? { reason: source.reason }
+            : {}),
+          ...(object(source.model)
+            ? {
+                model: {
+                  provider: String(source.model.provider),
+                  modelId: String(source.model.modelId),
+                },
+              }
+            : {}),
+        },
       );
       if (result.status === 'unresolved')
         refuse('unresolved profile source correction');
@@ -916,6 +937,8 @@ export class Onboarding {
     id?: string;
     revision?: string;
     bullet?: string;
+    reason?: string;
+    model?: { provider: string; modelId: string };
     source?: string;
     readOnly?: true;
   }) {
@@ -984,6 +1007,8 @@ export class Onboarding {
           after: string;
           body: string;
           reference?: string;
+          reason?: string;
+          model?: { provider: string; modelId: string };
         }
       | undefined;
     if (args.action === 'restore') {
@@ -1048,6 +1073,8 @@ export class Onboarding {
             after: sha(correctedRecord(record(state.raw), body, args.source)),
             body,
             ...(args.source ? { reference: args.source } : {}),
+            ...(args.reason ? { reason: args.reason } : {}),
+            ...(args.model ? { model: args.model } : {}),
           };
           next = next.map((line) =>
             line === replacement ? `${line} <!-- memory:${source} -->` : line,

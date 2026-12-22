@@ -128,7 +128,7 @@ const commandHelp = new Map(
     'model add':
       'model add NAME PROVIDER MODEL [--default]\n  Register a short name for an exact model ID from provider models PROVIDER. --default selects it for new sessions. Hosted models also need provider login (or an environment credential) and config set hosted PROVIDER/MODEL.',
     'model tune':
-      'model tune NAME reasoning-effort|output-tokens VALUE|--clear\n  Set a supported reasoning level or the total reply token ceiling. Applies to interactive turns using that provider and model ID. Use --clear to restore the default.',
+      'model tune NAME reasoning-effort|output-tokens VALUE|--clear\n  Set a supported reasoning level or the total reply token ceiling. Applies to interactive turns using that provider and model ID. When unset, interactive turns use low reasoning when the model supports it, otherwise off. Use --clear to restore that default.',
     'model set-default':
       'model set-default NAME|--clear\n  Set or clear the workspace default. An identity override wins, and existing sessions keep their model.',
     'model test':
@@ -189,7 +189,7 @@ const commandHelp = new Map(
     onboarding: 'onboarding status | pause | resume | complete | reset',
     tick: 'tick\n  Process due reminders and one Sleep pass when idle and within its daily budget.',
     approve:
-      'approve ACTION ARGS\n  Issue a local owner approval for the exact effect. Actions: purge, import, shell-effect.',
+      'approve ACTION ARGS\n  Issue a local owner approval for the exact effect. Actions: purge, import.',
     purge: 'purge CATEGORY_OR_STORE ID APPROVAL',
   }),
 );
@@ -433,36 +433,6 @@ export async function main(
     }
     if (workspaceArg === undefined && !stat(path))
       refuse('no default workspace at ~/.hermitcrab; run setup');
-    if (command === 'approve' && args[0] === 'shell-effect') {
-      const resolved = resolve(path);
-      if (!stat(resolved))
-        refuse(
-          'workspace path does not exist; check the path or run hc setup for a new workspace',
-        );
-      if (!stat(resolved)?.isDirectory() || realpathSync(resolved) !== resolved)
-        refuse('invalid workspace path');
-      const ws = new Workspace(resolved, slug);
-      ws.authorize();
-      allow(ws, 'admin');
-      const { connectGateway } = await import('./local-client.js');
-      const connection = await connectGateway(ws);
-      if (connection) {
-        try {
-          const approval = await connection.command(
-            'approve-shell',
-            args.slice(1),
-          );
-          console.log(JSON.stringify(approval.value));
-          return 0;
-        } catch (error) {
-          refuse(
-            error instanceof Error ? error.message : 'shell approval failed',
-          );
-        } finally {
-          connection.close();
-        }
-      }
-    }
     // Model/config edits take their short settings lease in mutateWorkspace,
     // independently of the gateway's long-lived runtime lease.
     const settingsOnly =

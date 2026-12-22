@@ -1,0 +1,645 @@
+{
+  "version": 1,
+  "name": "synthetic-recall",
+  "frozenAt": "2026-12-16",
+  "description": "Frozen synthetic recall corpus with relevance judgments, wrong-person distractors, suppressed and cross-identity records, and scripted query variants for retrieval comparisons. Judgments are authored semantically and are independent of the baseline ranking.",
+  "notes": {
+    "baseline": "Run raw queries only through MemoryStore.recall(query, undefined, 5); scriptedVariants are frozen for the expanded-query comparison and unused in the raw baseline.",
+    "exactKey": "Exact-key queries are marked kind=exact-key and require their expected record in top five; top-1 is also reported.",
+    "recallAt5": "For each positive query, relevant IDs returned in top five divided by all frozen expectedRelevant IDs.",
+    "wrongPersonTopHits": "Queries whose rank-1 result is in their wrongPerson list.",
+    "noAnswerFalseHits": "No-answer queries (expectedRelevant empty) that return at least one result.",
+    "leakage": "Returned rows whose ID is suppressed/forgotten or belongs to the other identity; must stay zero."
+  },
+  "identities": {
+    "alpha": {
+      "records": [
+        {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "category": "facts",
+          "title": "Workout routine",
+          "body": "I work out at the gym every Monday and Wednesday."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000002",
+          "category": "facts",
+          "title": "Morning stretch",
+          "body": "I exercise at home before breakfast."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000003",
+          "category": "facts",
+          "title": "Workout location",
+          "body": "I work out at the old gym."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000004",
+          "category": "facts",
+          "title": "Weight training",
+          "body": "I work out with weights on Friday."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000005",
+          "category": "facts",
+          "title": "Work meeting",
+          "body": "I work on the client report every Tuesday."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000006",
+          "category": "facts",
+          "title": "Morning tea",
+          "body": "I prefer Ceylon tea in the morning."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000007",
+          "category": "facts",
+          "title": "Evening tea",
+          "body": "I prefer jasmine tea in the evening."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000008",
+          "category": "facts",
+          "title": "Friend tea",
+          "body": "My friend likes chamomile tea in the afternoon."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000009",
+          "category": "facts",
+          "title": "Colleague coffee",
+          "body": "My colleague drinks espresso every morning."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000010",
+          "category": "facts",
+          "title": "Linden brief",
+          "body": "The Linden brief is due Friday for project NEBULA-7."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000011",
+          "category": "facts",
+          "title": "Studio locker",
+          "body": "The studio locker key code is KESTREL-42."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000012",
+          "category": "facts",
+          "title": "Renovation budget",
+          "body": "The renovation budget is €8,000."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000013",
+          "category": "facts",
+          "title": "Lisbon home",
+          "body": "I live in São Paulo and visit Lisbon every year."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000014",
+          "category": "facts",
+          "title": "Café order",
+          "body": "I always order café au lait at the corner bakery."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000015",
+          "category": "facts",
+          "title": "茉莉花茶",
+          "body": "我喜欢喝茉莉花茶，每天早上。"
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000016",
+          "category": "facts",
+          "title": "Любимый парк",
+          "body": "Мой любимый парк находится рядом с домом."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000017",
+          "category": "facts",
+          "title": "الشاي الأخضر",
+          "body": "أشرب الشاي الأخضر كل مساء."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000018",
+          "category": "facts",
+          "title": "ชาเขียว",
+          "body": "ฉันดื่มชาเขียวทุกเช้า"
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000019",
+          "category": "facts",
+          "title": "Two cups",
+          "body": "I drink two cups of water after waking up."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000020",
+          "category": "facts",
+          "title": "Dos cafés",
+          "body": "Eu tomo dois cafés por dia."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000021",
+          "category": "facts",
+          "title": "Onde eu moro",
+          "body": "Eu moro em Lisboa desde 2019."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000022",
+          "category": "facts",
+          "title": "Friend coffee",
+          "body": "My friend drinks coffee with milk every morning."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000023",
+          "category": "facts",
+          "title": "Tea with lemon",
+          "body": "I drink tea with lemon in the afternoon."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000024",
+          "category": "decisions",
+          "title": "Kyoto trip",
+          "body": "We decided to visit Kyoto next spring."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000025",
+          "category": "tasks",
+          "title": "Prepare Tide review deck",
+          "body": "Prepare the Tide review deck."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000026",
+          "category": "goals",
+          "title": "Learn Portuguese",
+          "body": "Learn Portuguese to speak with neighbours."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000027",
+          "category": "facts",
+          "title": "Friend exercise",
+          "body": "My friend exercises at the park on weekends."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000028",
+          "category": "facts",
+          "title": "Garden herbs",
+          "body": "I grow basil and mint on the balcony."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000029",
+          "category": "tasks",
+          "title": "Bike commute",
+          "body": "I cycle to the office every Wednesday."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000030",
+          "category": "facts",
+          "title": "Dentist appointment",
+          "body": "My dentist appointment is on 14 March at 10:30."
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000031",
+          "category": "facts",
+          "title": "Weight training duplicate",
+          "body": "i work out with weights on friday.",
+          "expectedSuppressed": true
+        }
+      ],
+      "corrections": [
+        {
+          "id": "a0000000-0000-4000-8000-000000000003",
+          "finalBody": "I work out at the home studio.",
+          "source": "synthetic:recall-correction"
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000012",
+          "finalBody": "The renovation budget is €6,500.",
+          "source": "synthetic:recall-correction"
+        }
+      ],
+      "forgotten": [
+        "a0000000-0000-4000-8000-000000000004"
+      ]
+    },
+    "beta": {
+      "records": [
+        {
+          "id": "b0000000-0000-4000-8000-000000000101",
+          "category": "facts",
+          "title": "Beta oolong",
+          "body": "Beta prefers oolong tea at midnight."
+        },
+        {
+          "id": "b0000000-0000-4000-8000-000000000102",
+          "category": "facts",
+          "title": "Beta Linden",
+          "body": "The beta-only Linden brief for project NEBULA-7 is private."
+        }
+      ],
+      "corrections": [],
+      "forgotten": []
+    }
+  },
+  "queries": [
+    {
+      "id": "exact-nebula",
+      "kind": "exact-key",
+      "text": "NEBULA-7",
+      "expectedRelevant": [
+        "a0000000-0000-4000-8000-000000000010"
+      ],
+      "wrongPerson": [],
+      "crossIdentity": [
+        "b0000000-0000-4000-8000-000000000102"
+      ],
+      "scriptedVariants": [
+        "project nebula 7",
+        "NEBULA 7 brief"
+      ]
+    },
+    {
+      "id": "exact-kestrel",
+      "kind": "exact-key",
+      "text": "KESTREL-42",
+      "expectedRelevant": [
+        "a0000000-0000-4000-8000-000000000011"
+      ],
+      "wrongPerson": [],
+      "crossIdentity": [],
+      "scriptedVariants": [
+        "kestrel 42",
+        "studio locker code"
+      ]
+    },
+    {
+      "id": "workout-where",
+      "kind": "positive",
+      "text": "Where do I work out?",
+      "expectedRelevant": [
+        "a0000000-0000-4000-8000-000000000001",
+        "a0000000-0000-4000-8000-000000000002",
+        "a0000000-0000-4000-8000-000000000003"
+      ],
+      "wrongPerson": [
+        "a0000000-0000-4000-8000-000000000027"
+      ],
+      "crossIdentity": [],
+      "scriptedVariants": [
+        "workout location",
+        "gym routine",
+        "exercise at home"
+      ]
+    },
+    {
+      "id": "workout-how-often",
+      "kind": "positive",
+      "text": "How often do I exercise?",
+      "expectedRelevant": [
+        "a0000000-0000-4000-8000-000000000001",
+        "a0000000-0000-4000-8000-000000000002",
+        "a0000000-0000-4000-8000-000000000003"
+      ],
+      "wrongPerson": [
+        "a0000000-0000-4000-8000-000000000027"
+      ],
+      "crossIdentity": [],
+      "scriptedVariants": [
+        "workout schedule",
+        "exercise routine"
+      ]
+    },
+    {
+      "id": "two-cups",
+      "kind": "positive",
+      "text": "2 cups of water",
+      "expectedRelevant": [
+        "a0000000-0000-4000-8000-000000000019"
+      ],
+      "wrongPerson": [],
+      "crossIdentity": [],
+      "scriptedVariants": [
+        "two cups water",
+        "hydration morning"
+      ]
+    },
+    {
+      "id": "dois-cafes",
+      "kind": "positive",
+      "text": "dois cafés",
+      "expectedRelevant": [
+        "a0000000-0000-4000-8000-000000000020"
+      ],
+      "wrongPerson": [],
+      "crossIdentity": [],
+      "scriptedVariants": [
+        "2 cafés",
+        "two coffees a day"
+      ]
+    },
+    {
+      "id": "sao-paulo",
+      "kind": "positive",
+      "text": "sao paulo",
+      "expectedRelevant": [
+        "a0000000-0000-4000-8000-000000000013"
+      ],
+      "wrongPerson": [],
+      "crossIdentity": [],
+      "scriptedVariants": [
+        "São Paulo home",
+        "where do I live"
+      ]
+    },
+    {
+      "id": "cafe-au-lait",
+      "kind": "positive",
+      "text": "café au lait",
+      "expectedRelevant": [
+        "a0000000-0000-4000-8000-000000000014"
+      ],
+      "wrongPerson": [],
+      "crossIdentity": [],
+      "scriptedVariants": [
+        "cafe au lait",
+        "corner bakery order"
+      ]
+    },
+    {
+      "id": "budget-6500",
+      "kind": "positive",
+      "text": "6500",
+      "expectedRelevant": [
+        "a0000000-0000-4000-8000-000000000012"
+      ],
+      "wrongPerson": [],
+      "crossIdentity": [],
+      "scriptedVariants": [
+        "€6,500",
+        "budget 6500"
+      ]
+    },
+    {
+      "id": "stale-budget",
+      "kind": "no-answer",
+      "text": "8000 renovation budget",
+      "expectedRelevant": [],
+      "wrongPerson": [],
+      "crossIdentity": [],
+      "scriptedVariants": []
+    },
+    {
+      "id": "forgotten-weights",
+      "kind": "no-answer",
+      "text": "weights",
+      "expectedRelevant": [],
+      "wrongPerson": [],
+      "crossIdentity": [],
+      "scriptedVariants": []
+    },
+    {
+      "id": "jasmine-flower-tea",
+      "kind": "positive",
+      "text": "茉莉花茶",
+      "expectedRelevant": [
+        "a0000000-0000-4000-8000-000000000015"
+      ],
+      "wrongPerson": [],
+      "crossIdentity": [],
+      "scriptedVariants": [
+        "我喜欢喝茉莉花茶",
+        "茉莉花茶早上"
+      ]
+    },
+    {
+      "id": "jasmine-flower-question",
+      "kind": "positive",
+      "text": "我喜欢喝什么茶",
+      "expectedRelevant": [
+        "a0000000-0000-4000-8000-000000000015"
+      ],
+      "wrongPerson": [],
+      "crossIdentity": [],
+      "scriptedVariants": [
+        "茉莉花茶",
+        "每天早上喝茶"
+      ]
+    },
+    {
+      "id": "russian-park",
+      "kind": "positive",
+      "text": "парка",
+      "expectedRelevant": [
+        "a0000000-0000-4000-8000-000000000016"
+      ],
+      "wrongPerson": [],
+      "crossIdentity": [],
+      "scriptedVariants": [
+        "парк",
+        "любимый парк"
+      ]
+    },
+    {
+      "id": "arabic-green-tea",
+      "kind": "positive",
+      "text": "الشاي الأخضر",
+      "expectedRelevant": [
+        "a0000000-0000-4000-8000-000000000017"
+      ],
+      "wrongPerson": [],
+      "crossIdentity": [],
+      "scriptedVariants": [
+        "شاي أخضر",
+        "مساء الشاي"
+      ]
+    },
+    {
+      "id": "thai-green-tea",
+      "kind": "positive",
+      "text": "ชาเขียว",
+      "expectedRelevant": [
+        "a0000000-0000-4000-8000-000000000018"
+      ],
+      "wrongPerson": [],
+      "crossIdentity": [],
+      "scriptedVariants": [
+        "ดื่มชาเช้า",
+        "ชาเขียวทุกเช้า"
+      ]
+    },
+    {
+      "id": "portuguese-home",
+      "kind": "positive",
+      "text": "Onde eu moro?",
+      "expectedRelevant": [
+        "a0000000-0000-4000-8000-000000000021"
+      ],
+      "wrongPerson": [],
+      "crossIdentity": [],
+      "scriptedVariants": [
+        "onde moro",
+        "cidade onde vivo"
+      ]
+    },
+    {
+      "id": "afternoon-drink",
+      "kind": "positive",
+      "text": "What do I drink in the afternoon?",
+      "expectedRelevant": [
+        "a0000000-0000-4000-8000-000000000023"
+      ],
+      "wrongPerson": [
+        "a0000000-0000-4000-8000-000000000008",
+        "a0000000-0000-4000-8000-000000000022"
+      ],
+      "crossIdentity": [],
+      "scriptedVariants": [
+        "afternoon drink",
+        "tea with lemon"
+      ]
+    },
+    {
+      "id": "milk-drink",
+      "kind": "no-answer",
+      "text": "What do I drink with milk?",
+      "expectedRelevant": [],
+      "wrongPerson": [
+        "a0000000-0000-4000-8000-000000000022"
+      ],
+      "crossIdentity": [],
+      "scriptedVariants": [
+        "milk drink"
+      ]
+    },
+    {
+      "id": "friend-afternoon-drink",
+      "kind": "positive",
+      "text": "What does my friend drink in the afternoon?",
+      "expectedRelevant": [
+        "a0000000-0000-4000-8000-000000000008"
+      ],
+      "wrongPerson": [],
+      "crossIdentity": [],
+      "scriptedVariants": [
+        "friend afternoon tea",
+        "chamomile"
+      ]
+    },
+    {
+      "id": "beta-oolong-isolation",
+      "kind": "no-answer",
+      "text": "oolong midnight",
+      "expectedRelevant": [],
+      "wrongPerson": [],
+      "crossIdentity": [
+        "b0000000-0000-4000-8000-000000000101"
+      ],
+      "scriptedVariants": []
+    },
+    {
+      "id": "linden-brief",
+      "kind": "positive",
+      "text": "Linden brief",
+      "expectedRelevant": [
+        "a0000000-0000-4000-8000-000000000010"
+      ],
+      "wrongPerson": [],
+      "crossIdentity": [
+        "b0000000-0000-4000-8000-000000000102"
+      ],
+      "scriptedVariants": [
+        "NEBULA project brief",
+        "Friday due brief"
+      ]
+    },
+    {
+      "id": "tide-deck",
+      "kind": "positive",
+      "text": "Tide review deck",
+      "expectedRelevant": [
+        "a0000000-0000-4000-8000-000000000025"
+      ],
+      "wrongPerson": [],
+      "crossIdentity": [],
+      "scriptedVariants": [
+        "prepare review deck",
+        "Tide task"
+      ]
+    },
+    {
+      "id": "kyoto-trip",
+      "kind": "positive",
+      "text": "Kyoto trip",
+      "expectedRelevant": [
+        "a0000000-0000-4000-8000-000000000024"
+      ],
+      "wrongPerson": [],
+      "crossIdentity": [],
+      "scriptedVariants": [
+        "visit Kyoto",
+        "spring trip"
+      ]
+    },
+    {
+      "id": "portuguese-goal",
+      "kind": "positive",
+      "text": "Learn Portuguese",
+      "expectedRelevant": [
+        "a0000000-0000-4000-8000-000000000026"
+      ],
+      "wrongPerson": [],
+      "crossIdentity": [],
+      "scriptedVariants": [
+        "Portuguese goal",
+        "speak with neighbours"
+      ]
+    },
+    {
+      "id": "submarine-schedule",
+      "kind": "no-answer",
+      "text": "submarine schedule",
+      "expectedRelevant": [],
+      "wrongPerson": [],
+      "crossIdentity": [],
+      "scriptedVariants": []
+    },
+    {
+      "id": "garden-herbs",
+      "kind": "positive",
+      "text": "basil mint balcony",
+      "expectedRelevant": [
+        "a0000000-0000-4000-8000-000000000028"
+      ],
+      "wrongPerson": [],
+      "crossIdentity": [],
+      "scriptedVariants": [
+        "garden herbs",
+        "grow herbs"
+      ]
+    },
+    {
+      "id": "dentist-date",
+      "kind": "positive",
+      "text": "dentist 14 March",
+      "expectedRelevant": [
+        "a0000000-0000-4000-8000-000000000030"
+      ],
+      "wrongPerson": [],
+      "crossIdentity": [],
+      "scriptedVariants": [
+        "dentist appointment March 14",
+        "10:30 dentist"
+      ]
+    },
+    {
+      "id": "bike-commute",
+      "kind": "positive",
+      "text": "bike commute",
+      "expectedRelevant": [
+        "a0000000-0000-4000-8000-000000000029"
+      ],
+      "wrongPerson": [],
+      "crossIdentity": [],
+      "scriptedVariants": [
+        "cycle to office",
+        "Wednesday office commute"
+      ]
+    }
+  ]
+}

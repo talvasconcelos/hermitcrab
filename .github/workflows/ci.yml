@@ -55,8 +55,7 @@ jobs:
           cache-dependency-path: v2/package-lock.json
       - run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap util-linux
-          /usr/bin/prlimit --version
+          sudo apt-get install -y bubblewrap
           /usr/bin/bwrap --unshare-net --ro-bind / / /bin/true
       - run: npm ci
       - run: npm run typecheck

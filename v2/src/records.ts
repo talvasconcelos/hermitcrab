@@ -552,10 +552,12 @@ export function correctedRecord(
   item: Item,
   body: string,
   source?: string,
-  schedule?: { due?: string | null; priority?: string | null },
+  schedule?: { due?: string | null; priority?: string | null; title?: string },
 ) {
   let updated: Buffer = Buffer.from(item.header + body);
-  if (titleFollowsBody(item)) {
+  if (schedule?.title !== undefined)
+    updated = withTitle(record(updated), schedule.title);
+  else if (titleFollowsBody(item)) {
     const title = derivedTitle(body);
     updated = withTitle(record(updated), title || item.title);
   }

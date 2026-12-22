@@ -537,7 +537,7 @@ export function promptContext(
       'Inspect this supplied context separately from your answer: label each subject, type and date role, and keep a task deadline distinct from a project review date or a superseded value. When planning, count each fixed commitment once at its stated time and respect reserved blocks such as protected afternoons.',
     );
   sections.push(
-    'Use memory_recall or memory_inspect for detail. Commitments belong in tasks with due/priority when known; named checklists belong to the lists store. Use profile_manage for requested preference corrections, forgetting and restoration; resolve IDs and revisions yourself. Other record forgetting and restoration remain owner CLI controls.',
+    'Use the tools for exact reads and requested changes; resolve IDs and revisions yourself. Other record forgetting and restoration remain owner CLI controls.',
   );
   return sections.join('\n\n');
 }

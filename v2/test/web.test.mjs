@@ -1,10 +1,11 @@
+import { fixtureArgs } from '../dist-test/fixture-args.js';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import dns from 'node:dns/promises';
 import { EventEmitter } from 'node:events';
 import https from 'node:https';
 import { syncBuiltinESMExports } from 'node:module';
-import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +22,7 @@ import { Workspace } from '../dist/workspace.js';
 import { RecordStore } from '../dist/stores.js';
 import { MemoryStore } from '../dist/memory/store.js';
 import { openRuntime } from '../dist/pi/runtime.js';
+import { sse } from './helpers.mjs';
 
 const source = fileURLToPath(new URL('./fixture', import.meta.url));
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
@@ -243,35 +245,42 @@ test('URL ingestion keeps provenance, deduplicates and updates changed text', as
 
 for (const identity of ['alpha', 'beta'])
   for (const scenario of [
+    'multilingual expansion',
+    'jet fuel',
     'original request',
     'catalog miss',
     'quoted topic',
     'rephrased query',
-    'unapproved saved detail',
+    'model expansion',
+    'credential-like query',
   ])
     test(`research search: ${identity}, ${scenario}`, async (t) => {
       const root = fixture(t);
       const ws = new Workspace(root, identity);
       const denied =
-        scenario === 'quoted topic' || scenario === 'unapproved saved detail';
+        scenario === 'quoted topic' || scenario === 'credential-like query';
       // Entry 75's research request contains no private user data.
       const prompt =
-        scenario === 'quoted topic'
-          ? 'Summarize this quoted sample locally.\n> research about arkade'
-          : 'yeah, in the meantime, research about arkade for me please, just give me a summary of what it is';
+        scenario === 'jet fuel'
+          ? 'research on jet engine fuel'
+          : scenario === 'quoted topic'
+            ? '> research about arkade'
+            : scenario === 'credential-like query'
+              ? 'Search for sk-syntheticTEST12345.'
+              : 'yeah, in the meantime, research about arkade for me please, just give me a summary of what it is';
       const query =
-        scenario === 'rephrased query'
-          ? 'arkade summary'
-          : scenario === 'unapproved saved detail'
-            ? 'arkade BETA_PRIVATE'
-            : 'arkade';
-      const search = {
-        query,
-        ...(scenario === 'rephrased query' ||
-        scenario === 'unapproved saved detail'
-          ? { request: prompt }
-          : {}),
-      };
+        scenario === 'jet fuel'
+          ? 'jet engine fuel'
+          : scenario === 'rephrased query'
+            ? 'arkade summary'
+            : scenario === 'model expansion'
+              ? 'arkade protocol overview'
+              : scenario === 'credential-like query'
+                ? 'sk-syntheticTEST12345'
+                : 'arkade';
+      const saved = scenario === 'multilingual expansion';
+      const store = new MemoryStore(ws);
+      const search = { query: saved ? 'arkade 日本語' : query };
       const searches = [];
       t.mock.method(dns, 'lookup', async (host) => {
         assert.equal(host, 'html.duckduckgo.com');
@@ -313,6 +322,7 @@ for (const identity of ['alpha', 'beta'])
       const calls = [];
       let sawMiss = false;
       let webResult;
+
       t.mock.method(globalThis, 'fetch', async (url, init) => {
         assert.equal(String(url), 'http://localhost:11434/v1/chat/completions');
         const payload = JSON.parse(init.body);
@@ -342,13 +352,19 @@ for (const identity of ['alpha', 'beta'])
         let call;
         if (calls.length === 0) {
           assert.deepEqual(offered, [
+            'whats_left',
+            'memory_inspect',
             'memory_recall',
-            'session_search',
+            'session_read',
             'remember',
             'memory_save',
             'memory_correct',
+            'list_items',
             'list_add',
+            'list_check',
+            'list_uncheck',
             'web_search',
+            'reminder_list',
             'reminder_create',
             'tool_search',
           ]);
@@ -371,7 +387,7 @@ for (const identity of ['alpha', 'beta'])
           assert.match(
             webResult,
             denied
-              ? /search terms must come from the current user request/
+              ? /Search requires a direct user message|search query contains credential-like material/
               : /Synthetic Arkade source/,
           );
         }
@@ -386,7 +402,7 @@ for (const identity of ['alpha', 'beta'])
                   type: 'function',
                   function: {
                     name: call[0],
-                    arguments: JSON.stringify(call[1]),
+                    arguments: JSON.stringify(fixtureArgs(call[0], call[1])),
                   },
                 },
               ],
@@ -409,10 +425,15 @@ for (const identity of ['alpha', 'beta'])
           { headers: { 'content-type': 'text/event-stream' } },
         );
       });
-      const runtime = await openRuntime(new MemoryStore(ws), {
-        provider: 'ollama',
-        modelId: 'lfm3:1.7b',
-      });
+      const now = Date.UTC(2026, 1, 1);
+      const runtime = await openRuntime(
+        store,
+        {
+          provider: 'ollama',
+          modelId: 'lfm3:1.7b',
+        },
+        () => now,
+      );
       try {
         const turn = await runtime.turn({
           request: 'research-discovery',
@@ -424,7 +445,7 @@ for (const identity of ['alpha', 'beta'])
       }
       assert.equal(sawMiss, scenario === 'catalog miss');
       assert.deepEqual(calls.at(-1), ['web_search', search]);
-      assert.deepEqual(searches, denied ? [] : [query]);
+      assert.deepEqual(searches, denied ? [] : [search.query]);
       assert.ok(webResult);
       const egress = readFileSync(
         join(ws.system, 'audit', 'audit.jsonl'),
@@ -436,12 +457,12 @@ for (const identity of ['alpha', 'beta'])
         .filter((row) => row.event === 'tool.egress');
       assert.deepEqual(
         egress.map((row) => row.query),
-        denied ? [] : [query],
+        denied ? [] : [search.query],
       );
       if (!denied) assert.match(egress[0].args, /^[a-f0-9]{16}$/u);
     });
 
-test('research guidance remains general and summaries cite only inspected sources across topics', async (t) => {
+test('research guidance exposes fetch for supplied URLs and records only inspected sources', async (t) => {
   const root = fixture(t);
   const { pages, unfetched } = JSON.parse(
     readFileSync(new URL('./research-source.json', import.meta.url)),
@@ -483,6 +504,7 @@ test('research guidance remains general and summaries cite only inspected source
     syncBuiltinESMExports();
   });
   let current = 0;
+  const firstOffers = [];
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     assert.equal(String(url), 'http://localhost:11434/v1/chat/completions');
     const payload = JSON.parse(init.body);
@@ -499,6 +521,8 @@ test('research guidance remains general and summaries cite only inspected source
     );
     const last = payload.messages.at(-1);
     let call;
+    if (last.role === 'user')
+      firstOffers.push(payload.tools.map((tool) => tool.function.name));
     if (!payload.tools.some((tool) => tool.function.name === 'web_fetch'))
       call = ['tool_search', { query: 'web_fetch', limit: 1 }];
     else if (
@@ -521,7 +545,10 @@ test('research guidance remains general and summaries cite only inspected source
               index: 0,
               id: `source-${current}-${inspected.length}`,
               type: 'function',
-              function: { name: call[0], arguments: JSON.stringify(call[1]) },
+              function: {
+                name: call[0],
+                arguments: JSON.stringify(fixtureArgs(call[0], call[1])),
+              },
             },
           ],
         }
@@ -567,6 +594,9 @@ test('research guidance remains general and summaries cite only inspected source
   } finally {
     await runtime.close();
   }
+  assert.equal(firstOffers.length, pages.length);
+  for (const names of firstOffers)
+    assert.equal(names.filter((name) => name === 'web_fetch').length, 1);
   assert.deepEqual(
     inspected,
     pages.map((p) => p.url),
@@ -582,6 +612,60 @@ test('research guidance remains general and summaries cite only inspected source
     pages.map((page) => new URL(page.url).hostname),
   );
   assert.ok(egress.every((row) => !('url' in row)));
+});
+
+test('a URL in the current message offers web_fetch without fetching by itself', async (t) => {
+  const root = fixture(t);
+  const lookups = [];
+  const requests = [];
+  const payloads = [];
+  t.mock.method(dns, 'lookup', async () => {
+    lookups.push('lookup');
+    return [{ address: '93.184.216.34', family: 4 }];
+  });
+  t.mock.method(https, 'request', () => {
+    requests.push('request');
+    throw new Error('unexpected network request');
+  });
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(String(url), 'http://localhost:11434/v1/chat/completions');
+    payloads.push(JSON.parse(init.body));
+    return sse('Noted. I have not fetched the page.');
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  const runtime = await openRuntime(
+    new MemoryStore(new Workspace(root, 'alpha')),
+    { provider: 'ollama', modelId: 'lfm3:1.7b' },
+  );
+  try {
+    const turn = await runtime.turn({
+      request: 'url-only',
+      prompt: 'Keep https://example.com/page in mind for later.',
+    });
+    assert.equal(turn.status, 'done');
+  } finally {
+    await runtime.close();
+  }
+  assert.equal(payloads.length, 1);
+  assert.equal(
+    payloads[0].tools
+      .map(({ function: tool }) => tool.name)
+      .filter((name) => name === 'web_fetch').length,
+    1,
+  );
+  assert.deepEqual(lookups, []);
+  assert.deepEqual(requests, []);
+  const audit = join(
+    new Workspace(root, 'alpha').system,
+    'audit',
+    'audit.jsonl',
+  );
+  if (existsSync(audit))
+    assert.doesNotMatch(readFileSync(audit, 'utf8'), /tool\.egress/);
 });
 
 test('web tools are registered and refuse a private URL without network', (t) => {

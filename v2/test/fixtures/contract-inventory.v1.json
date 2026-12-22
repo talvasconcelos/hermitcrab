@@ -1,0 +1,493 @@
+{
+  "version": 1,
+  "baselineCommit": "31e9b33287c7db08bf7caa1fbe0b87320a1c8c5f",
+  "generatedAt": "2026-12-16",
+  "contracts": [
+    {
+      "slice": "failures",
+      "name": "Provider failure classification",
+      "producers": [
+        "v2/src/providers.ts:classifyProviderFailure",
+        "v2/src/pi/runtime.ts:openRuntime.turn",
+        "v2/src/pi/sessions.ts:sessionView"
+      ],
+      "consumers": [
+        "v2/src/pi/runtime.ts:turn failure report",
+        "v2/src/pi/sessions.ts:failure view",
+        "v2/src/operator.ts:statusReport/doctor",
+        "v2/src/terminal.ts:interactiveChat.run"
+      ],
+      "replay": "Pi durable submission failure record and session failure report survive restart; error causes may include status/code/name/message.",
+      "renderers": [
+        "Pi transcript failure report",
+        "CLI/terminal error text",
+        "gateway error replies"
+      ],
+      "tests": [
+        "provider-errors",
+        "providers",
+        "local",
+        "sleep-failure",
+        "onboarding"
+      ],
+      "notes": "Traverse bounded structured cause chain; never classify or branch on translated error prose. Unknown provider failure stays unknown."
+    },
+    {
+      "slice": "failures",
+      "name": "Sleep refusal outcomes",
+      "producers": [
+        "v2/src/workspace.ts:Refusal",
+        "v2/src/memory/store.ts",
+        "v2/src/records.ts",
+        "v2/src/background.ts:sleepOutcomeForRefusal"
+      ],
+      "consumers": [
+        "v2/src/background.ts:applySleepEnvelope/runSleepAdmission",
+        "v2/src/operator.ts:statusReport/humanStatus",
+        "v2/src/background.ts:sleepDiagnosis"
+      ],
+      "replay": "Sleep admission JSON persists status, outcomes[].status/reason, answer and failures; consumed keys and pending review rows survive restart.",
+      "renderers": [
+        "Operator status/json",
+        "Sleep audit rows",
+        "review queue"
+      ],
+      "tests": [
+        "sleep-failure",
+        "sleep-proposals",
+        "memory-review",
+        "onboarding",
+        "background-learning"
+      ],
+      "notes": "Reuse typed Refusal.code on relevant producers, preserving causes and public messages; unknown store error remains unresolved/retryable."
+    },
+    {
+      "slice": "failures",
+      "name": "Not-found and abort message branches",
+      "producers": [
+        "v2/src/workspace.ts:Refusal",
+        "v2/src/memory/store.ts:fact not found producers",
+        "v2/src/channel.ts:unansweredText"
+      ],
+      "consumers": [
+        "v2/src/cli.ts:show/restore/forget branches",
+        "v2/src/reminders.ts:closeTask/tickReminders.deliver",
+        "v2/src/terminal.ts:interactiveChat.run"
+      ],
+      "replay": "CLI outputs and local request errors cross process/socket boundaries; typed code/reason must survive serialization.",
+      "renderers": [
+        "CLI stderr",
+        "local-client error",
+        "terminal status/add lines"
+      ],
+      "tests": [
+        "record-inspection",
+        "correction-history",
+        "local",
+        "operator",
+        "scheduling",
+        "channel-admission"
+      ],
+      "notes": "Direct callers use typed codes/status while preserving privacy-safe public text."
+    },
+    {
+      "slice": "ordering",
+      "name": "Task priority ordering",
+      "producers": [
+        "v2/src/cli.ts:save/correct --priority",
+        "v2/src/pi/runtime.ts:memory_save/memory_correct priority args",
+        "v2/src/records.ts:scheduleFields priority frontmatter"
+      ],
+      "consumers": [
+        "v2/src/overview.ts:urgent sort",
+        "v2/src/operator.ts:human output",
+        "v2/src/pi/guidance.ts:prompt fields"
+      ],
+      "replay": "Priority stored in Markdown frontmatter and Pi tool results; never rewrite Markdown values/unknown fields.",
+      "renderers": [
+        "overview tasks",
+        "operator human/json",
+        "tool result/guidance"
+      ],
+      "tests": [
+        "parity",
+        "onboarding"
+      ],
+      "notes": "Approved p1/p2/p3 optional structured priorities; unset/legacy free text normal ordering; preserve displayed values, due and ID tie-breakers."
+    },
+    {
+      "slice": "ordering",
+      "name": "Reminder duplicate-clock guard",
+      "producers": [
+        "v2/src/pi/runtime.ts:reminder_create args title/body",
+        "v2/src/cli.ts:reminder save",
+        "v2/src/reminders.ts:create"
+      ],
+      "consumers": [
+        "v2/src/reminders.ts:Reminders.create ordinaryMessage check"
+      ],
+      "replay": "Reminder frontmatter title/body/fields replay on restart and reschedule; exact wording preserved.",
+      "renderers": [
+        "reminder CLI/tool result",
+        "delivery message"
+      ],
+      "tests": [
+        "scheduling",
+        "onboarding",
+        "local",
+        "parity"
+      ],
+      "notes": "Remove English a.m./p.m. parsing; retain numeric 24-hour duplicate-clock checks, UTC/workspace comparison, event offsets and exact wording."
+    },
+    {
+      "slice": "receipts",
+      "name": "Save feedback receipts",
+      "producers": [
+        "v2/src/pi/runtime.ts:tool execution committed results/writeSucceeded",
+        "assistant model reply text"
+      ],
+      "consumers": [
+        "v2/src/pi/runtime.ts:turn warning/afterReply",
+        "v2/src/channel.ts:replyText",
+        "v2/src/terminal.ts:reply rendering"
+      ],
+      "replay": "Tool results and replies persist in Pi transcript; replay/resume must not duplicate effects or invent success receipts.",
+      "renderers": [
+        "terminal chat",
+        "Telegram/Nostr replies",
+        "CLI output"
+      ],
+      "tests": [
+        "save-receipts",
+        "onboarding",
+        "providers",
+        "local",
+        "smoke-policy",
+        "parity"
+      ],
+      "notes": "Remove claimsSave/helper chain and prose warning; host receipts derive from actual per-operation outcomes (saved/updated/unchanged/pending review/failed). Model reports confirmed successes only."
+    },
+    {
+      "slice": "privacy",
+      "name": "Sleep privacy and suppression",
+      "producers": [
+        "Pi entries: user/assistant/toolResult/toolCall content",
+        "v2/src/memory/store.ts:backgroundFilter ledger",
+        "forgotten Markdown archive",
+        "Pi compaction summaries"
+      ],
+      "consumers": [
+        "v2/src/background.ts:prepareSleep credentialCue/reviewTurn",
+        "v2/src/background.ts:validateSleepFact/Merge/Lesson/Journal",
+        "v2/src/pi/suppression.ts:verifiedSummaries/forgetFromMessage",
+        "v2/src/memory/store.ts:backgroundFilter"
+      ],
+      "replay": "Sleep admission prompt/evidence and suppression revision persist; forgotten archive+ledger must fail closed if unreadable/changed; compaction summaries verified on reopen.",
+      "renderers": [
+        "Sleep prompt payload",
+        "persisted admission JSON/answer/journal/profile/fact Markdown",
+        "terminal/chat error text"
+      ],
+      "tests": [
+        "privacy-gate",
+        "memory-review",
+        "sleep-proposals",
+        "background-learning",
+        "onboarding",
+        "parity",
+        "record-inspection",
+        "reminder-delivery"
+      ],
+      "notes": "Structural credential/suppression checks only; never send text to model to decide safety; preserve exclusions and independent pre-egress/output validation."
+    },
+    {
+      "slice": "corrections",
+      "name": "Correction body and reason",
+      "producers": [
+        "v2/src/cli.ts:correct body",
+        "v2/src/pi/runtime.ts:memory_correct/store_correct/person_profile notes/body args",
+        "v2/src/records.ts:correctedRecord"
+      ],
+      "consumers": [
+        "v2/src/records.ts:cleanCorrectionBody",
+        "v2/src/memory/store.ts:correct/replace (lines 2125,2307)",
+        "v2/src/pi/runtime.ts:execute callers (2219,2230,2999)"
+      ],
+      "replay": "Correction intents, snapshots, versions, reason metadata and pending resume state persist; source revision targeting, pre-images and CLI literal edits remain stable.",
+      "renderers": [
+        "record Markdown",
+        "revision/undo views",
+        "tool results/CLI output"
+      ],
+      "tests": [
+        "correction-evidence",
+        "task-correction",
+        "correction-history",
+        "providers",
+        "onboarding",
+        "record-inspection",
+        "cutover-durable"
+      ],
+      "notes": "Model composes ordinary corrected prose with a short reason stored in private revision history; host keeps identity, consent, revisions, targeting, provenance and pre-image undo without prose matching."
+    },
+    {
+      "slice": "review",
+      "name": "Memory review chat grammar",
+      "producers": [
+        "v2/src/memory/store.ts",
+        "v2/src/memory/review.ts",
+        "v2/src/channel.ts:direct chat input",
+        "v2/src/terminal.ts:direct chat input"
+      ],
+      "consumers": [
+        "v2/src/background.ts:memoryReviewChat",
+        "v2/src/channel.ts:reviewChat memoryActions/preview routing",
+        "v2/src/terminal.ts:help/command handling"
+      ],
+      "replay": "Review queue persists rows/revisions; previews are expiry-bound per route in memory; pending turns block actions; duplicate/expired/other-chat/replay must not mutate queue.",
+      "renderers": [
+        "terminal chat",
+        "Telegram/Nostr replies",
+        "channel command menus/help",
+        "terminal help"
+      ],
+      "tests": [
+        "local",
+        "channel-admission",
+        "onboarding",
+        "memory-review"
+      ],
+      "notes": "Approved /review and /review N; decisions /review N 1|2|3; /cancel; preserve five-minute expiry, digest/revision and one-use invalidation."
+    },
+    {
+      "slice": "linking",
+      "name": "Task link confirmation",
+      "producers": [
+        "v2/src/pi/runtime.ts:reminder_create task_to_complete/task_to_close args",
+        "direct user message lines",
+        "v2/src/channel.ts:direct chat input"
+      ],
+      "consumers": [
+        "v2/src/pi/runtime.ts:execute task link guard",
+        "v2/src/reminders.ts:create/change/deliver task settlement"
+      ],
+      "replay": "Reminder frontmatter task_on_delivery/task_to_close and delivery receipts persist; replay/reauthorization must not create/complete/cancel twice.",
+      "renderers": [
+        "host preview/confirm reply",
+        "Telegram/Nostr chat",
+        "reminder/task receipts"
+      ],
+      "tests": [
+        "channel-admission",
+        "onboarding",
+        "parity",
+        "local",
+        "scheduling"
+      ],
+      "notes": "Replace exact English sentences with host preview and one-use opaque /confirm token bound to identity, route, task revision, operation, payload digest and five-minute expiry; verify channel pending seam before coding."
+    },
+    {
+      "slice": "capture",
+      "name": "Foreground capture and profile decisions",
+      "producers": [
+        "user messages/user sentences",
+        "v2/src/pi/provenance.ts:predicate helpers",
+        "v2/src/pi/runtime.ts:tool args remember/profile_manage/assistant_name/memory_save",
+        "v2/src/background.ts:Sleep capture checks"
+      ],
+      "consumers": [
+        "v2/src/memory/store.ts:create automaticIneligibility",
+        "v2/src/pi/runtime.ts:admission/remember/profile/reminder/tool guards (callers listed in inventory)",
+        "v2/src/background.ts:prepareSleep/sleepUnsafeCapture"
+      ],
+      "replay": "Profile pending transitions, profile review queue, records and Sleep admissions persist; explicit save, automatic capture, correction, reminder and profile paths stay distinct.",
+      "renderers": [
+        "tool descriptions/guidance",
+        "profile Markdown/review",
+        "channel/terminal replies",
+        "Sleep prompt/evidence"
+      ],
+      "tests": [
+        "memory-capture",
+        "onboarding",
+        "profiles",
+        "profile-create",
+        "privacy-gate",
+        "smoke-policy",
+        "sleep-proposals"
+      ],
+      "notes": "Model proposes eligibility/profile decisions via existing tool choices or minimal approved structured output; host validates verbatim source, labels, permission, provenance and revisions. Schema changes require separate review."
+    },
+    {
+      "slice": "supersession",
+      "name": "Sleep facts and supersession",
+      "producers": [
+        "v2/src/background.ts:prepareSleep evidence turns/notes/pairs",
+        "Sleep model JSON envelope facts/merges/lesson/journal",
+        "v2/test/support/scripted.ts:test provider"
+      ],
+      "consumers": [
+        "v2/src/background.ts:validateSleepEvidence/validateSleepFact/validateSleepMerge/validateSleepLesson/validateSleepJournal/applySleepEnvelope/sleepSuperseded"
+      ],
+      "replay": "Sleep admission JSON pins instructions/input hashes and prompt/evidence; status/outcomes/consumed keys/pending reviews persist across restart; legacy pending batches stay inert/compatible.",
+      "renderers": [
+        "Sleep admission/answer persisted private state",
+        "facts/profile/journal Markdown",
+        "review queue",
+        "audit/status"
+      ],
+      "tests": [
+        "memory-review",
+        "sleep-proposals",
+        "background-learning",
+        "onboarding",
+        "memory-capture",
+        "reminder-delivery",
+        "sleep-failure",
+        "sleep-consent",
+        "sleep-retry"
+      ],
+      "notes": "No-tool Sleep pass preserved; model composes atomic durable fact text cited by structured sentence refs, with optional exact earlier text to supersede or retract one atomic fact from a shared sentence; correction turns are not cleared and sensitive details save like other durable facts. Host checks bounds/order/uniqueness/source/auth/revision/suppression before apply."
+    },
+    {
+      "slice": "merging",
+      "name": "Merge relation decisions",
+      "producers": [
+        "Sleep merges proposals",
+        "v2/src/memory/store.ts:consolidate note pairs/claims",
+        "v2/src/memory/notes.ts:claimRelation/analyzeClaim"
+      ],
+      "consumers": [
+        "v2/src/background.ts:validateSleepMerge",
+        "v2/src/memory/store.ts:consolidate/replace claim merge (lines 1846-1851)",
+        "v2/src/memory/review.ts:queue"
+      ],
+      "replay": "Merge pending/history manifests and version snapshots persist; interrupted merge/archive failure/undo/restore/forget after merge must stay consistent; review queue dedupes once.",
+      "renderers": [
+        "Memory Markdown merged note/claims",
+        "merge history/undo CLI",
+        "review preview/chat"
+      ],
+      "tests": [
+        "memory-capture",
+        "background-learning",
+        "onboarding",
+        "sleep-proposals",
+        "memory-review"
+      ],
+      "notes": "Structured relation evidence validated for admitted note pairs, full claim coverage, unique labels, exact source text; remove store dependency on semantic claimRelation; ambiguity/conflict reviews once."
+    },
+    {
+      "slice": "recall",
+      "name": "Neutral recall and query variants",
+      "producers": [
+        "v2/src/cli.ts:recall query",
+        "v2/src/pi/runtime.ts:memory_recall args.query and bounded variants",
+        "v2/src/overview.ts:promptContext query",
+        "v2/src/background.ts:prepareSleep rankRelated anchors/turns",
+        "record title/body/claims Markdown"
+      ],
+      "consumers": [
+        "v2/src/memory/store.ts:rankRecall/recall",
+        "v2/src/memory/notes.ts:rankRelated/terms/canonicalTerm",
+        "v2/src/overview.ts:matched recall context",
+        "v2/src/background.ts:relevance selection"
+      ],
+      "replay": "Recall reads live vault snapshot each time; no persistent index source of truth; prompt/recall results revalidated before next request and suppressed before egress.",
+      "renderers": [
+        "CLI recall output",
+        "memory_recall tool output/prompt context",
+        "Sleep evidence candidate selection"
+      ],
+      "tests": [
+        "retrieval",
+        "recall-context",
+        "memory-capture",
+        "record-inspection",
+        "onboarding",
+        "parity"
+      ],
+      "notes": "Unicode segmentation/normalization, exact keys/substrings and bounded BM25 deterministic ties; bounded model-supplied local query variants at existing recall seams; no number/exercise/stopword/subject rules; frozen benchmark reports raw and scripted metrics separately."
+    },
+    {
+      "slice": "deduplication",
+      "name": "Claim identity and evidence",
+      "producers": [
+        "v2/src/memory/notes.ts:canonicalClaim/claimIdOf/composeClaimsBody/residualText/dedupeClaims",
+        "v2/src/records.ts:withClaims/claimsOf",
+        "v2/src/memory/store.ts:claim correction/merge/suppression"
+      ],
+      "consumers": [
+        "v2/src/memory/store.ts:claimEvidence/replace/merge/forget/archive/backup",
+        "v2/src/memory/review.ts:queue",
+        "v2/src/records.ts:claim validation"
+      ],
+      "replay": "Claim IDs/text/record/revision/sources persist in frontmatter and native backup/archive; legacy claim IDs remain readable; suppression fingerprints derive from record body/exact claims.",
+      "renderers": [
+        "record frontmatter/body",
+        "evidence/revision outputs",
+        "review queue/CLI"
+      ],
+      "tests": [
+        "memory-capture",
+        "record-inspection",
+        "background-learning",
+        "onboarding",
+        "retrieval",
+        "cutover-durable",
+        "claim-deduplication"
+      ],
+      "notes": "Remove recurring-time reordering and semantic claim analysis; keep canonicalClaim/claimIdOf and original source text stable; deduplicate exact canonical evidence only while unioning sources; preserve distinct statements and rely on structured claim relations; suppression fingerprints remain exact."
+    },
+    {
+      "slice": "interface",
+      "name": "Terminal/channel help, prompts and consent UX",
+      "producers": [
+        "v2/src/pi/guidance.ts:prompts/examples",
+        "v2/src/pi/runtime.ts:tool descriptions/refusals",
+        "v2/src/terminal.ts:help/status lines",
+        "v2/src/channel-transport.ts:gatewayCommands/status",
+        "v2/src/operator.ts:CLI help/output",
+        "v2/src/setup.ts:setup prompts"
+      ],
+      "consumers": [
+        "terminal UI",
+        "Telegram/Nostr replies/command menus",
+        "model prompt/instructions",
+        "operator human/json"
+      ],
+      "replay": "No new persistent state; numbered choices (1 Yes / 2 No; default No) authorize setup/operator consent, gateway transports carry structured channel/state/detail and terminal renders only degraded detail; help/prompt examples stay separate from authorization grammar.",
+      "renderers": [
+        "terminal help/status",
+        "Telegram command menu",
+        "Chat help text",
+        "CLI human output",
+        "prompt system sections"
+      ],
+      "tests": [
+        "local",
+        "sleep-consent",
+        "channel-admission",
+        "operator",
+        "parity",
+        "profiles",
+        "terminal-cutover"
+      ],
+      "notes": "Current Sleep merges ask only for note labels and an optional title and preserve every source claim, source and pre-image; legacy admissions with exact claim text and pairwise relation labels remain structurally replayable, without claiming semantic verification. No live semantic evaluation."
+    }
+  ],
+  "schemaReview": [
+    {
+      "slice": "schemas",
+      "topic": "Sleep and tool schemas",
+      "question": "Before changing any tool or Sleep response schema, review these producers/consumers and confirm the smallest approved structured fields:",
+      "sites": [
+        "v2/src/pi/runtime.ts:remember args.sentence / memory_save / memory_correct reason,replace,body,append / store_correct reason / person_profile reason / profile_manage field,value,evidence,reason / reminder_create task_to_complete,task_to_close,exactBody",
+        "v2/src/background.ts:pairInstructions/sleepInstructions and SleepEnvelope/evidence JSON",
+        "v2/src/background.ts:validateSleepAdmission pinned instruction/input hashes",
+        "v2/src/memory/store.ts:claims frontmatter and merge manifests"
+      ],
+      "notes": "New tools or architecture changes need owner review. This inventory describes existing contracts only."
+    }
+  ]
+}
