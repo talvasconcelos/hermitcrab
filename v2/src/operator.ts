@@ -36,6 +36,7 @@ import {
   supportsGuardedTransport,
 } from './providers.js';
 import { loginProvider, logoutProvider } from './provider-auth.js';
+import { isOptionalTestProvider } from './pi/optional-provider.js';
 import { createBackup, createEncryptedBackup } from './backup.js';
 import { Reminders, type Clock } from './reminders.js';
 import { categories, record, stores } from './records.js';
@@ -693,7 +694,7 @@ async function doctor(ws: Workspace): Promise<Check[]> {
       : 'no model selected',
     action: selected.ref ? undefined : 'run model add NAME PROVIDER MODEL',
   });
-  if (selected.ref && selected.ref.provider !== 'scripted') {
+  if (selected.ref && !isOptionalTestProvider(selected.ref.provider)) {
     const models = createModels({
       credentials: new FileCredentialStore(ws),
     });
@@ -1390,7 +1391,7 @@ export async function operator(
         const local = target ? registerAll(createModels(), ws) : undefined;
         const hosted =
           target &&
-          target.provider !== 'scripted' &&
+          !isOptionalTestProvider(target.provider) &&
           !local?.has(target.provider)
             ? target
             : undefined;

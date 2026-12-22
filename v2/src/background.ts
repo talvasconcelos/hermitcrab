@@ -19,6 +19,7 @@ import { enqueueReview, memoryReviews, reviewQueue } from './memory/review.js';
 import { sleepModel } from './models.js';
 import { configuredLocal, hostedAllowed } from './providers.js';
 import { Onboarding } from './onboarding.js';
+import { isOptionalTestProvider } from './pi/optional-provider.js';
 import { openRuntime, prefixFor, type Maintenance } from './pi/runtime.js';
 import { hasStructuredCredential } from './pi/suppression.js';
 import {
@@ -1112,7 +1113,7 @@ function saveSleepAdmission(ws: Workspace, admission: SleepAdmission) {
 }
 
 function sleepRouteAllowed(ws: Workspace, model: ModelRef) {
-  if (model.provider === 'scripted') return true;
+  if (isOptionalTestProvider(model.provider)) return true;
   if (configuredLocal(ws).some(([id]) => id === model.provider)) return true;
   return hostedAllowed(ws.authorize(), model);
 }
