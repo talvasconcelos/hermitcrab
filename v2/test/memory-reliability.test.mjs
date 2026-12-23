@@ -213,6 +213,122 @@ test('recall: memory_recall returns the full body and revision of a long record'
   assert.match(row.body, /Greenway Market Sundays after 11:30/);
 });
 
+test('reminder: a failed request cannot present a model success as the result', async (t) => {
+  const { ws, store } = fixture(t);
+  mockProvider(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user')
+      return sse(
+        {
+          tool: 'reminder_create',
+          args: { title: '赤い凧', body: '赤い凧を見る', kind: 'at' },
+        },
+        'tool_calls',
+      );
+    if (last.role === 'tool') return sse('Done, I set the reminder.');
+    return sse('No action.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const result = await runtime.turn({
+      request: 'reminder-missing-time',
+      prompt: 'Remind me to check the red kite.',
+    });
+    assert.equal(result.status, 'done');
+    assert.equal(result.suppressAnswer, true);
+    assert.equal(
+      result.receipt,
+      'One reminder attempt failed. No reminder was saved in this turn. Check your reminders before retrying.',
+    );
+    assert.deepEqual(new Reminders(ws, clock).list(), []);
+  } finally {
+    await runtime.close();
+  }
+});
+
+test('reminder: a missing-time attempt and a later save have non-conflicting outcomes', async (t) => {
+  const { ws, store } = fixture(t);
+  let attempts = 0;
+  mockProvider(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user' || (last.role === 'tool' && attempts === 1)) {
+      attempts++;
+      return sse(
+        {
+          tool: 'reminder_create',
+          args: {
+            title: '緑のランタン',
+            body: '緑のランタンを確認',
+            kind: 'at',
+            ...(attempts === 2 ? { at: '2026-12-20T15:15:00Z' } : {}),
+          },
+        },
+        'tool_calls',
+      );
+    }
+    if (last.role === 'tool') return sse('Done, I set the reminder.');
+    return sse('No action.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const result = await runtime.turn({
+      request: 'reminder-missing-time-retry',
+      prompt: 'Remind me to check the green lantern tomorrow.',
+    });
+    assert.equal(result.status, 'done');
+    assert.equal(result.suppressAnswer, true);
+    assert.equal(
+      result.receipt,
+      'One reminder attempt failed. One reminder was saved or already existed. Check your reminders before retrying.',
+    );
+    const rows = new Reminders(ws, clock).list();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].next_due_at, '2026-12-20T15:15:00.000Z');
+  } finally {
+    await runtime.close();
+  }
+});
+
+test('reminder: separate failed requests remain visible after another save', async (t) => {
+  const { ws, store } = fixture(t);
+  let attempts = 0;
+  const calls = [
+    { title: '赤', body: '赤を見る', kind: 'at' },
+    { title: '青', body: '青を見る', kind: 'at' },
+    { title: '緑', body: '緑を見る', kind: 'at', at: '2026-12-20T15:15:00Z' },
+  ];
+  mockProvider(t, (request) => {
+    const last = request.messages.at(-1);
+    if (
+      (last.role === 'user' || last.role === 'tool') &&
+      attempts < calls.length
+    )
+      return sse(
+        { tool: 'reminder_create', args: calls[attempts++] },
+        'tool_calls',
+      );
+    if (last.role === 'tool') return sse('All reminders are set.');
+    return sse('No action.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const result = await runtime.turn({
+      request: 'reminder-separate-failures',
+      prompt: 'Remind me about the red, blue and green items.',
+    });
+    assert.equal(result.suppressAnswer, true);
+    assert.equal(
+      result.receipt,
+      '2 reminder attempts failed. One reminder was saved or already existed. Check your reminders before retrying.',
+    );
+    const rows = new Reminders(ws, clock).list();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].title, '緑');
+  } finally {
+    await runtime.close();
+  }
+});
+
 test('reminder: a refused first attempt that succeeds on retry shows only Saved.', async (t) => {
   const { ws, store } = fixture(t);
   let attempts = 0;
@@ -924,7 +1040,11 @@ test('reminder: a different pickup body under one title keeps its failure visibl
       prompt: 'Pick up the kids.',
     });
     assert.equal(result.status, 'done');
-    assert.equal(result.receipt, 'Not saved.\nSaved.');
+    assert.equal(result.suppressAnswer, true);
+    assert.equal(
+      result.receipt,
+      'One reminder attempt failed. One reminder was saved or already existed. Check your reminders before retrying.',
+    );
   } finally {
     await runtime.close();
   }
@@ -980,7 +1100,11 @@ test('reminder: the same text on a different date keeps its failure visible', as
       prompt: 'Pick up the kids.',
     });
     assert.equal(result.status, 'done');
-    assert.equal(result.receipt, 'Not saved.\nSaved.');
+    assert.equal(result.suppressAnswer, true);
+    assert.equal(
+      result.receipt,
+      'One reminder attempt failed. One reminder was saved or already existed. Check your reminders before retrying.',
+    );
   } finally {
     await runtime.close();
   }

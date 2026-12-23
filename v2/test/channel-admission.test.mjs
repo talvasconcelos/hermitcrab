@@ -175,6 +175,26 @@ test('deny unbound, duplicate and non-owner routes; authorized chat is durable a
   assert.ok(!readdirSync(ws.system).includes('beta'));
 });
 
+test('a refused reminder delivers the host outcome to the bound chat', async (t) => {
+  const { ws } = workspace(t);
+  const request = {
+    ...event,
+    text: JSON.stringify({
+      call: {
+        name: 'reminder_create',
+        arguments: { title: '赤い凧', body: '赤い凧を見る', kind: 'at' },
+      },
+    }),
+  };
+  assert.deepEqual(await host(ws, [request]), [
+    [
+      '123',
+      'Reminder: use a UTC timestamp such as 2026-12-01T09:00:00Z\n\nOne reminder attempt failed. No reminder was saved in this turn. Check your reminders before retrying.',
+    ],
+  ]);
+  assert.deepEqual(new Reminders(ws).list(), []);
+});
+
 test('a cut-off DM answer is delivered as an incomplete reply exactly once', async (t) => {
   const { ws } = workspace(t);
   const partial = 'A fixture answer that ran out of room';

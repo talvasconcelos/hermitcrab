@@ -401,9 +401,42 @@ function mutationOutcome(
 }
 type ReceiptAttempt = {
   outcome: ReceiptOutcome;
+  tool: string;
+  reason?: string;
 };
-function renderReceipt(attempts: readonly ReceiptAttempt[]) {
+function renderReceipt(
+  attempts: readonly ReceiptAttempt[],
+): string | undefined {
   if (!attempts.length) return undefined;
+  const reminders = attempts.filter(({ tool }) => tool === 'reminder_create');
+  const failures = reminders.filter(({ outcome }) => outcome === 'failed');
+  if (failures.length) {
+    const saved = reminders.filter(
+      ({ outcome }) => outcome === 'saved' || outcome === 'unchanged',
+    ).length;
+    const failedText =
+      failures.length === 1
+        ? 'One reminder attempt failed.'
+        : `${failures.length} reminder attempts failed.`;
+    const savedText =
+      saved === 0
+        ? 'No reminder was saved in this turn.'
+        : saved === 1
+          ? 'One reminder was saved or already existed.'
+          : `${saved} reminders were saved or already existed.`;
+    return [
+      `${failedText} ${savedText} Check your reminders before retrying.`,
+      renderReceipt(
+        attempts.filter(
+          ({ tool, outcome }) =>
+            tool !== 'reminder_create' ||
+            !['failed', 'saved', 'unchanged'].includes(outcome),
+        ),
+      ),
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
   const counts = new Map<ReceiptOutcome, number>();
   for (const { outcome } of attempts)
     counts.set(outcome, (counts.get(outcome) ?? 0) + 1);
@@ -4302,7 +4335,7 @@ export async function openRuntime(
             }
           }
       }
-      let stopping: Promise<void> | undefined;
+      let stopping: ReturnType<Conversation['abort']> | undefined;
       const abortTurn = () => {
         // A transport abort alone can cause Pi to retry. Cancel its durable work as well.
         stopping ??= conv.abort(ctx);
@@ -4377,7 +4410,16 @@ export async function openRuntime(
                 if (outcome)
                   receiptAttempts.push({
                     key: call.key,
+                    tool: call.name,
                     outcome,
+                    ...(call.name === 'reminder_create' && outcome === 'failed'
+                      ? {
+                          reason: output.text
+                            .replace(/[\u0000-\u001f\u007f-\u009f]/gu, ' ')
+                            .trim()
+                            .slice(0, 500),
+                        }
+                      : {}),
                   });
               }
             }
@@ -4441,6 +4483,14 @@ export async function openRuntime(
             (later) => later.key === attempt.key && later.outcome !== 'failed',
           ),
     );
+    const reminderReasons = receiptOutcomes
+      .filter(
+        ({ tool, outcome, reason }) =>
+          tool === 'reminder_create' && outcome === 'failed' && reason,
+      )
+      .map(({ reason }) => `Reminder: ${reason}`);
+    if (reminderReasons.length)
+      warning = [warning, ...reminderReasons].filter(Boolean).join('\n');
     if (
       !maintenance &&
       !fileScope &&
@@ -4491,6 +4541,12 @@ export async function openRuntime(
         : {}),
       warning,
       receipt: renderReceipt(receiptOutcomes),
+      ...(receiptOutcomes.some(
+        ({ tool, outcome }) =>
+          tool === 'reminder_create' && outcome === 'failed',
+      )
+        ? { suppressAnswer: true as const }
+        : {}),
       answer: answer?.model,
       corrections,
       savedReminder,

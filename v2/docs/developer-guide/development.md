@@ -193,7 +193,7 @@ Dependencies are pinned exactly, with no ranges, and `package-lock.json` is comm
 
 | Group | Pinned versions |
 | --- | --- |
-| Pi family | `@earendil-works/pi-durable`, `pi-ai`, `pi-coding-agent`, `pi-mcp`, `pi-schema`, `pi-tui`, `chord` at `1.9.1` |
+| Pi family | `@earendil-works/pi-durable`, `pi-ai`, `pi-coding-agent`, `pi-mcp`, `pi-schema`, `pi-tui`, `chord` at `1.11.0` |
 | Runtime libraries | `age-encryption` 0.3.1, `nostr-tools` 2.26.1, `tar` 7.5.24, `yaml` 2.9.1 |
 | Development | `typescript` 7.0.2, `prettier` 3.10.1, `@types/node` 22.20.7 |
 
@@ -220,7 +220,7 @@ npm run typecheck && npm test && npm run format:check && git diff --check
 The command chains every gate, so the first failure stops the run:
 
 - `typecheck` and `build` compile the whole source tree.
-- The Node test run executes the suite with four test-file workers by default. Set `HC_TEST_JOBS=1` if the machine is under memory pressure.
+- The Node test run executes the installer tests first, then the remaining suite with four test-file workers by default. Set `HC_TEST_JOBS=1` if the machine is under memory pressure.
 - `format:check` runs Prettier over `src/**/*.ts`, `test/*.mjs`, the README, `package.json`, `package-lock.json` and `tsconfig.json` and fails on any difference.
 - `git diff --check` rejects whitespace errors.
 

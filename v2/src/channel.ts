@@ -1772,7 +1772,7 @@ export async function runGateway(
         if (!p.file || submission || !(error instanceof Refusal)) throw error;
         return error.message;
       }
-      const answer = replyText(result.answer);
+      const answer = result.suppressAnswer ? '' : replyText(result.answer);
       let recovery =
         'I couldn’t finish the reply. If it involved a reminder or saved item, ask me to check what happened before repeating the request.';
       if (
@@ -1791,7 +1791,7 @@ export async function runGateway(
       return [
         ...guidanceWarnings,
         result.warning,
-        answer || recovery,
+        answer || (result.suppressAnswer ? undefined : recovery),
         result.receipt,
       ]
         .filter(Boolean)
@@ -2297,11 +2297,12 @@ export async function runGateway(
           });
           return;
         }
-        const answer = replyText(result.answer, result.warning, result.receipt);
+        const messages = result.suppressAnswer ? undefined : result.answer;
+        const answer = replyText(messages, result.warning, result.receipt);
         reply({
           type: 'reply',
           text: answer || 'No text reply; inspect the session history.',
-          messages: result.answer,
+          messages,
           receipt: result.receipt,
           session: ref,
         });
@@ -2565,15 +2566,16 @@ export async function runGateway(
         });
         return;
       }
+      const messages = result.suppressAnswer ? undefined : result.answer;
       const answer = replyText(
-        result.answer,
+        messages,
         result.warning,
         result.receipt,
       ).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu, '');
       reply({
         type: 'reply',
         text: answer || 'No text reply; inspect the session history.',
-        messages: result.answer,
+        messages,
         receipt: result.receipt,
         session: scopeOf(ws) + conversation,
       });
