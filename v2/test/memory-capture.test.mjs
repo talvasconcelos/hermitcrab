@@ -167,7 +167,7 @@ test('explicit one-offs and corrections save without host semantic guessing', as
   assert.equal(second.status, 'attached');
   assert.equal(second.id, first.id);
 
-  // Two distinct tasks with identical text remain distinct commitments.
+  // Restating an open task reuses it instead of creating a duplicate.
   const taskA = await store.create({
     category: 'tasks',
     title: 'Call the bank',
@@ -181,8 +181,8 @@ test('explicit one-offs and corrections save without host semantic guessing', as
     source: currentSource(root, 51),
   });
   assert.equal(taskA.status, 'created');
-  assert.equal(taskB.status, 'created');
-  assert.notEqual(taskA.id, taskB.id);
+  assert.equal(taskB.status, 'attached');
+  assert.equal(taskB.id, taskA.id);
   // A same-source replay still returns the original task.
   const replay = await store.create({
     category: 'tasks',
@@ -192,6 +192,26 @@ test('explicit one-offs and corrections save without host semantic guessing', as
   });
   assert.equal(replay.status, 'unchanged');
   assert.equal(replay.id, taskA.id);
+  // A same open task with a different schedule asks instead of adding a copy.
+  const rescheduled = await store.create({
+    category: 'tasks',
+    title: 'Call the bank',
+    body: 'Call the bank about the card.',
+    due: '2027-01-08',
+    source: currentSource(root, 52),
+  });
+  assert.equal(rescheduled.status, 'review');
+  assert.equal(rescheduled.candidates[0].id, taskA.id);
+  // Once the original is closed, the same text can be a new commitment.
+  await store.setStatus(taskA.id, 'done');
+  const reopened = await store.create({
+    category: 'tasks',
+    title: 'Call the bank',
+    body: 'Call the bank about the card.',
+    source: currentSource(root, 53),
+  });
+  assert.equal(reopened.status, 'created');
+  assert.notEqual(reopened.id, taskA.id);
 });
 
 test('local candidate selection bounds hits and ranks relevant notes ahead of low-overlap distractors', async (t) => {

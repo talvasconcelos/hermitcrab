@@ -11,7 +11,7 @@ HermitCrab reads a small, fixed set of variables. Anything else in the environme
 | `HERMITCRAB_DEBUG` | Enable verbose diagnostics in logs and the audit trail. | Every process that runs turns, the gateway and background work | off |
 | `HERMITCRAB_TELEGRAM_TOKEN` | Override the saved Telegram bot token. | Gateway startup and Telegram setup | the token stored in `auth.json` |
 | `HERMITCRAB_NOSTR_KEY_FILE` | Point at the assistant's Nostr secret key instead of the default path. | Gateway startup and Nostr setup | `~/.hermitcrab-nostr/<workspace-id>.key` |
-| `BRAVE_API_KEY` | Use Brave Search for web search. | Web search in a turn or Sleep pass | DuckDuckGo HTML search |
+| `BRAVE_API_KEY` | Use Brave Search for web search. | Web search in a turn or Sleep pass | DuckDuckGo HTML search with Bing RSS fallback |
 | `HERMITCRAB_<PROVIDER>_API_KEY` | Supply an API key to a headless provider login. | `hc provider login PROVIDER --api-key` with non-terminal input only | read one key line from standard input |
 | `HERMITCRAB_INSTALL_PREFIX` | Choose the installer's npm prefix. | `install.sh` | `$HOME/.local` |
 | `HERMITCRAB_NO_WIZARD` | Prevent the installer from starting the setup wizard. | `install.sh` | unset; a terminal install opens `hc` |
@@ -61,11 +61,11 @@ The file must be a regular single-link file owned by the account running HermitC
 Supplies a Brave Search API key. Web search sends the query text off the machine in both modes:
 
 - With a key, HermitCrab calls the Brave Search API and sends the key in the subscription header.
-- Without a key, it falls back to DuckDuckGo's HTML search endpoint. No account is required, but the fallback is a web page endpoint rather than a documented API and can change without notice.
+- Without a key, it falls back to DuckDuckGo's HTML search endpoint, then Bing's RSS search endpoint when DuckDuckGo returns no usable results. No account is required, but these fallbacks are web endpoints rather than documented APIs and can change without notice.
 
 The variable is read when a search runs, so it can change between turns. Only the search query and result count leave the machine; memory, profile text and conversations are not included. Results and fetched pages are labelled untrusted and cannot authorise actions.
 
-> **There is no per-identity switch for web search or fetch in this release.** Search and fetch are available to every active identity, and no configuration key grants or revokes that. Not setting `BRAVE_API_KEY` does **not** disable search: the query falls back to DuckDuckGo. To prevent this egress, block the destination at the network layer — `api.search.brave.com` for Brave and `html.duckduckgo.com` for the fallback — or do not use a workspace whose assistant is allowed to answer research requests. The user-facing privacy summary describes the data flow.
+> **There is no per-identity switch for web search or fetch in this release.** Search and fetch are available to every active identity, and no configuration key grants or revokes that. Not setting `BRAVE_API_KEY` does **not** disable search: the query falls back to DuckDuckGo and then Bing. To prevent this egress, block the destinations at the network layer — `api.search.brave.com` for Brave and `html.duckduckgo.com` plus `www.bing.com` for the fallbacks — or do not use a workspace whose assistant is allowed to answer research requests. The user-facing privacy summary describes the data flow.
 
 ## HERMITCRAB_<PROVIDER>_API_KEY
 

@@ -61,7 +61,7 @@ whole workspace.
 | **Sleep background pass** | A bounded slice of settled conversation: user messages, final replies, tool failures and corrections, relevant changed notes, and the shared instructions. | Sleep's explicitly selected model (`background.sleep`). Hosted use requires separate consent for this combined evidence; local pinned models never fall back to hosted ones. |
 | **Scheduled action** | The scheduled instruction and the workspace records the action reads while doing read-only work. The result returns to the chat that created it. | The model pinned to that scheduled action. |
 | **Subagent** | Only the delegated task text. It has no tools, private workspace context or earlier messages. | The parent turn's authorized model. |
-| **Web search** | The search query. | Brave Search when `BRAVE_API_KEY` is set; otherwise the DuckDuckGo HTML endpoint. |
+| **Web search** | The search query. | Brave Search when `BRAVE_API_KEY` is set; otherwise the DuckDuckGo HTML endpoint with Bing RSS fallback. |
 | **Fetch or URL ingest** | A normal HTTP request: host, path, your IP address and a HermitCrab user agent. | The site you fetch, and any redirect it uses. |
 
 A hosted provider may also see request metadata its API requires: account
@@ -93,8 +93,8 @@ local server but cannot certify that it runs offline.
 
 - **Web search** sends the query, which can include terms from memory. With
   `BRAVE_API_KEY` set, the query goes to the Brave Search API; without a key,
-  HermitCrab uses the DuckDuckGo HTML endpoint. Both see the query and request
-  metadata. There is no per-identity switch for search or fetch: every active
+  HermitCrab uses the DuckDuckGo HTML endpoint and falls back to Bing RSS if
+  DuckDuckGo returns no usable results. They see the query and request metadata. There is no per-identity switch for search or fetch: every active
   identity can use them, and not setting the key does not disable search. To prevent
   the egress, block the destination at the network layer; see
   [Deployment](operations/deployment.md) for network requirements.

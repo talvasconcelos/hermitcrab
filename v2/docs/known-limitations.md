@@ -186,8 +186,8 @@ need to remove or hide a record.
   trustworthy or guarantee that a suggestion is safe.
 - **No per-identity switch for web search or fetch.** Every active identity can use
   them. Not setting `BRAVE_API_KEY` does not disable search: the query falls back to
-  the DuckDuckGo HTML endpoint. To prevent that egress, block the destination at the
-  network layer.
+  the DuckDuckGo HTML endpoint and then Bing RSS. To prevent that egress, block the
+  destinations at the network layer.
 - **No proxy support.** HTTP(S) proxy environment variables are not read. Requests
   go directly to the selected model provider, Telegram, the configured relays, the
   search provider or the URL you fetch.

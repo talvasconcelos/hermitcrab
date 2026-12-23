@@ -15456,26 +15456,6 @@
     },
     {
       "file": "src/web.ts",
-      "symbol": "<module>.searchWeb",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "field": "pattern",
-      "fingerprint": "f6cb9cca05c6a1a7",
-      "occurrence": 1,
-      "note": "reviewed path, ID, schema, timestamp, control-character, URL/HTML or Markdown structural pattern"
-    },
-    {
-      "file": "src/web.ts",
-      "symbol": "<module>.searchWeb",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "field": "pattern",
-      "fingerprint": "bb2859ab22708bb1",
-      "occurrence": 1,
-      "note": "reviewed path, ID, schema, timestamp, control-character, URL/HTML or Markdown structural pattern"
-    },
-    {
-      "file": "src/web.ts",
       "symbol": "<module>.ingestPage.anonymous",
       "kind": "equality",
       "operation": "===",
@@ -15883,6 +15863,116 @@
       "fingerprint": "b7045364a81b596d",
       "occurrence": 2,
       "note": "Reviewed Pi tool name, action or message status for retention and receipts"
+    },
+    {
+      "file": "src/memory/store.ts",
+      "symbol": "MemoryStore.anonymous.anonymous",
+      "kind": "lookup-array-inline",
+      "operation": "includes",
+      "field": "array-literal",
+      "fingerprint": "96c04de4adee01ae",
+      "occurrence": 1,
+      "note": "reviewed protocol tool/schema/status/HTML lookup table"
+    },
+    {
+      "file": "src/web.ts",
+      "symbol": "<module>.resource",
+      "kind": "regex-literal",
+      "operation": "regex",
+      "field": "pattern",
+      "fingerprint": "d676a97bce87d777",
+      "occurrence": 1,
+      "note": "reviewed path, ID, schema, timestamp, control-character, URL/HTML or Markdown structural pattern"
+    },
+    {
+      "file": "src/web.ts",
+      "symbol": "<module>.markupText",
+      "kind": "regex-literal",
+      "operation": "regex",
+      "field": "pattern",
+      "fingerprint": "24efe3cb02dc9baa",
+      "occurrence": 1,
+      "note": "reviewed path, ID, schema, timestamp, control-character, URL/HTML or Markdown structural pattern"
+    },
+    {
+      "file": "src/web.ts",
+      "symbol": "<module>.parseDuckDuckGo.anonymous",
+      "kind": "regex-literal",
+      "operation": "regex",
+      "field": "pattern",
+      "fingerprint": "890acad93058ada9",
+      "occurrence": 1,
+      "note": "reviewed path, ID, schema, timestamp, control-character, URL/HTML or Markdown structural pattern"
+    },
+    {
+      "file": "src/web.ts",
+      "symbol": "<module>.parseDuckDuckGo",
+      "kind": "regex-literal",
+      "operation": "regex",
+      "field": "pattern",
+      "fingerprint": "da7baa34fa27cb92",
+      "occurrence": 1,
+      "note": "reviewed path, ID, schema, timestamp, control-character, URL/HTML or Markdown structural pattern"
+    },
+    {
+      "file": "src/web.ts",
+      "symbol": "<module>.parseDuckDuckGo",
+      "kind": "regex-literal",
+      "operation": "regex",
+      "field": "pattern",
+      "fingerprint": "14b61323e026e596",
+      "occurrence": 1,
+      "note": "reviewed path, ID, schema, timestamp, control-character, URL/HTML or Markdown structural pattern"
+    },
+    {
+      "file": "src/web.ts",
+      "symbol": "<module>.parseDuckDuckGo",
+      "kind": "regex-literal",
+      "operation": "regex",
+      "field": "pattern",
+      "fingerprint": "0912dba513fd155a",
+      "occurrence": 1,
+      "note": "reviewed path, ID, schema, timestamp, control-character, URL/HTML or Markdown structural pattern"
+    },
+    {
+      "file": "src/web.ts",
+      "symbol": "<module>.parseDuckDuckGo",
+      "kind": "regex-literal",
+      "operation": "regex",
+      "field": "pattern",
+      "fingerprint": "93df459f3d1b0817",
+      "occurrence": 1,
+      "note": "reviewed path, ID, schema, timestamp, control-character, URL/HTML or Markdown structural pattern"
+    },
+    {
+      "file": "src/web.ts",
+      "symbol": "<module>.parseDuckDuckGo",
+      "kind": "regex-literal",
+      "operation": "regex",
+      "field": "pattern",
+      "fingerprint": "8025d513964a8bf2",
+      "occurrence": 1,
+      "note": "reviewed path, ID, schema, timestamp, control-character, URL/HTML or Markdown structural pattern"
+    },
+    {
+      "file": "src/web.ts",
+      "symbol": "<module>.parseBingRss.field",
+      "kind": "regex-constructor",
+      "operation": "RegExp",
+      "field": "pattern",
+      "fingerprint": "ebdf613914ee96c3",
+      "occurrence": 1,
+      "note": "reviewed path, ID, schema, timestamp, control-character, URL/HTML or Markdown structural pattern"
+    },
+    {
+      "file": "src/web.ts",
+      "symbol": "<module>.parseBingRss",
+      "kind": "regex-literal",
+      "operation": "regex",
+      "field": "pattern",
+      "fingerprint": "7f6c99bd199f7357",
+      "occurrence": 1,
+      "note": "reviewed path, ID, schema, timestamp, control-character, URL/HTML or Markdown structural pattern"
     }
   ],
   "violations": [],

@@ -241,7 +241,6 @@ const requestKey = (ch: Pick<Channel, 'name' | 'account'>, e: InboundEvent) =>
 function replyText(
   messages: readonly Message[] | undefined,
   warning?: string,
-  receipt?: string,
 ): string {
   const text =
     messages
@@ -263,14 +262,13 @@ function replyText(
     : text
       ? `${text}\n\nThis answer is incomplete: the model reached its output limit before finishing.`
       : 'The model reached its output limit while reasoning and wrote no answer. Ask again with a narrower request.';
-  return [warning, answer, receipt].filter(Boolean).join('\n\n');
+  return [warning, answer].filter(Boolean).join('\n\n');
 }
 
 function unansweredText(result: {
   reason?: string;
   submission: string;
   warning?: string;
-  receipt?: string;
 }) {
   const report =
     result.reason === 'model_error'
@@ -279,7 +277,6 @@ function unansweredText(result: {
   return [
     `Turn unanswered (${result.reason ?? 'unknown'}).${report}`,
     result.warning,
-    result.receipt,
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -1219,7 +1216,7 @@ export async function runGateway(
                 prompt: body,
               });
               if (turn.status !== 'done') return 'failed';
-              answer = replyText(turn.answer, turn.warning, turn.receipt)
+              answer = replyText(turn.answer, turn.warning)
                 .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu, '')
                 .trim();
             } finally {
@@ -1792,7 +1789,6 @@ export async function runGateway(
         ...guidanceWarnings,
         result.warning,
         answer || (result.suppressAnswer ? undefined : recovery),
-        result.receipt,
       ]
         .filter(Boolean)
         .join('\n\n');
@@ -2298,7 +2294,7 @@ export async function runGateway(
           return;
         }
         const messages = result.suppressAnswer ? undefined : result.answer;
-        const answer = replyText(messages, result.warning, result.receipt);
+        const answer = replyText(messages, result.warning);
         reply({
           type: 'reply',
           text: answer || 'No text reply; inspect the session history.',
@@ -2567,11 +2563,10 @@ export async function runGateway(
         return;
       }
       const messages = result.suppressAnswer ? undefined : result.answer;
-      const answer = replyText(
-        messages,
-        result.warning,
-        result.receipt,
-      ).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu, '');
+      const answer = replyText(messages, result.warning).replace(
+        /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu,
+        '',
+      );
       reply({
         type: 'reply',
         text: answer || 'No text reply; inspect the session history.',

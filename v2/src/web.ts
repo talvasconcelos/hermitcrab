@@ -303,7 +303,7 @@ export interface Page {
 
 // One bounded, SSRF-checked GET. Redirects are followed only to other public
 // http(s) destinations and each hop is re-validated.
-async function resource(input: string, access?: WebAccess) {
+async function resource(input: string, access?: WebAccess, allowXml = false) {
   let url = webUrl(input);
   for (let hop = 0; ; hop += 1) {
     recheck(access);
@@ -339,11 +339,14 @@ async function resource(input: string, access?: WebAccess) {
       .split(';')[0]
       .trim()
       .toLowerCase();
-    if (
-      !/^(text\/html|application\/xhtml\+xml|text\/plain|application\/json|text\/markdown)$/u.test(
+    const textLike =
+      /^(text\/html|application\/xhtml\+xml|text\/plain|application\/json|text\/markdown)$/u.test(
         contentType,
-      )
-    )
+      );
+    const xmlLike =
+      allowXml &&
+      /^(text\/xml|application\/xml|application\/rss\+xml)$/u.test(contentType);
+    if (!textLike && !xmlLike)
       refuse(`unsupported content type ${contentType || 'unknown'}`);
     return {
       url: url.toString(),
@@ -383,8 +386,96 @@ export async function fetchPage(
   };
 }
 
-// Brave when a key is configured, otherwise the DuckDuckGo HTML endpoint. Both
-// receive only the query, never memory or profile text.
+type SearchRow = { title: string; url: string; snippet: string };
+const markupText = (value: string) =>
+  decode(
+    value
+      .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/gu, '$1')
+      .replace(/<[^>]+>/gu, ''),
+  )
+    .replace(/\s+/gu, ' ')
+    .trim();
+
+function parseDuckDuckGo(html: string, count: number): SearchRow[] {
+  const anchors = [...html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/giu)]
+    .filter((match) =>
+      /\bclass\s*=\s*["'][^"']*\bresult__a\b[^"']*["']/iu.test(match[1]),
+    )
+    .map((match) => ({
+      match,
+      index: match.index ?? 0,
+    }))
+    .sort((a, b) => a.index - b.index);
+  const rows: SearchRow[] = [];
+  for (let index = 0; index < anchors.length && rows.length < count; index++) {
+    const { match, index: start } = anchors[index]!;
+    const href =
+      /\bhref\s*=\s*"([^"]*)"/iu.exec(match[1])?.[1] ??
+      /\bhref\s*=\s*'([^']*)'/iu.exec(match[1])?.[1];
+    if (!href) continue;
+    let target: string;
+    try {
+      const resolved = new URL(
+        decode(href),
+        'https://duckduckgo.com',
+      ).toString();
+      const wrapped = /[?&]uddg=([^&]+)/u.exec(resolved)?.[1];
+      target = webUrl(
+        wrapped ? decodeURIComponent(wrapped) : resolved,
+      ).toString();
+    } catch {
+      continue;
+    }
+    const title = markupText(match[2]);
+    if (!title) continue;
+    const end = anchors[index + 1]?.index ?? html.length;
+    const chunk = html.slice(start + match[0].length, end);
+    const snippet =
+      /<(?:a|div|td|span)\b[^>]*class\s*=\s*["'][^"']*(?:result__snippet|result-snippet)[^"']*["'][^>]*>([\s\S]*?)<\/(?:a|div|td|span)>/iu.exec(
+        chunk,
+      )?.[1];
+    rows.push({
+      title: title.slice(0, searchTitleLimit),
+      url: target,
+      snippet: snippet ? markupText(snippet).slice(0, searchSnippetLimit) : '',
+    });
+  }
+  return rows;
+}
+
+function parseBingRss(xml: string, count: number): SearchRow[] {
+  const rows: SearchRow[] = [];
+  for (const match of xml.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/giu)) {
+    if (rows.length >= count) break;
+    const block = match[1];
+    const field = (name: string) => {
+      const raw =
+        new RegExp(`<${name}\\b[^>]*>([\\s\\S]*?)<\\/${name}>`, 'iu').exec(
+          block,
+        )?.[1] ?? '';
+      return markupText(raw);
+    };
+    const title = field('title');
+    const link = field('link');
+    if (!title || !link) continue;
+    let target: string;
+    try {
+      target = webUrl(link).toString();
+    } catch {
+      continue;
+    }
+    rows.push({
+      title: title.slice(0, searchTitleLimit),
+      url: target,
+      snippet: field('description').slice(0, searchSnippetLimit),
+    });
+  }
+  return rows;
+}
+
+// Brave when a key is configured. Otherwise the DuckDuckGo HTML endpoint with
+// a Bing RSS fallback when it yields no usable rows (for example an anti-bot
+// challenge page). All receive only the query, never memory or profile text.
 export async function searchWeb(
   query: string,
   count: number,
@@ -502,30 +593,14 @@ export async function searchWeb(
     `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`,
     access,
   );
-  const rows: { title: string; url: string; snippet: string }[] = [];
-  for (const match of page.body.matchAll(
-    /<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/giu,
-  )) {
-    const href = decode(match[1]);
-    const title = decode(match[2].replace(/<[^>]+>/gu, '')).trim();
-    if (!href || !title) continue;
-    let target: string;
-    try {
-      target = new URL(href, 'https://duckduckgo.com').toString();
-      const wrapped = /[?&]uddg=([^&]+)/u.exec(target)?.[1];
-      if (wrapped) target = decodeURIComponent(wrapped);
-      target = webUrl(target).toString();
-    } catch {
-      continue;
-    }
-    rows.push({
-      title: title.slice(0, searchTitleLimit),
-      url: target,
-      snippet: '',
-    });
-    if (rows.length >= count) break;
-  }
-  return rows;
+  const rows = parseDuckDuckGo(page.body, count);
+  if (rows.length) return rows;
+  const backup = await resource(
+    `https://www.bing.com/search?format=rss&q=${encodeURIComponent(query)}`,
+    access,
+    true,
+  );
+  return parseBingRss(backup.body, count);
 }
 
 let ingestQueue: Promise<unknown> = Promise.resolve();

@@ -32,7 +32,7 @@ It:   I've saved both.
 
 *Example conversation. The assistant's exact wording will vary.*
 
-The host adds a short receipt line such as `Saved.`, `Updated.`, `Unchanged.`, `Pending review.` or `Failed.` after a storage operation, based on the confirmed result. A reply with no operation has no host receipt. When a refused attempt is retried and the same operation succeeds later in the turn, the receipt shows only the final confirmed outcome; a genuinely separate failed operation still appears as `Failed.`. When a turn mixes outcomes, each line names its operation order and safe tool label, for example `Failed (operation 1: memory_correct).` and `Updated (operation 2: memory_correct).`.
+The visible chat reply is the assistant's own text; the host does not append a status label to it. Write outcomes are kept in the audit ledger and internal receipts. The assistant keeps successful saves quiet and, when a write fails, explains the returned reason briefly in its own words.
 
 The assistant may save a fact on its own when you state something lasting, and it may ask whether a detail is worth keeping. You can also be explicit about what kind of record you want:
 

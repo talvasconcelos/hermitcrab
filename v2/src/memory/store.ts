@@ -1482,8 +1482,10 @@ export class MemoryStore {
       };
     };
     if (category === 'tasks') {
-      // Two distinct commitments may use identical text. Only a replay from the
-      // same source is the same task; another source allocates another task.
+      // A replay from the same source is the same task. Restating the same open
+      // task from another source reuses it when the schedule matches; otherwise
+      // the candidates go to review so a copy is not silently added. A closed
+      // task with identical text does not block a new commitment.
       const sameSource = exact.find((fact) =>
         sources(fact.raw).includes(input.source),
       );
@@ -1495,7 +1497,17 @@ export class MemoryStore {
           revision: sameSource.revision,
           ...scheduleOf(sameSource),
         };
+      const openExact = exact.filter((fact) =>
+        ['open', 'in_progress'].includes(statusOf(fact, 'tasks') ?? ''),
+      );
       matches = matches.filter((fact) => !exact.includes(fact));
+      if (openExact.length === 1) {
+        const found = openExact[0]!;
+        if ((scheduleOf(found).due ?? '') === (due ?? '')) return attach(found);
+        matches = [...new Set([...matches, found])];
+      } else if (openExact.length > 1) {
+        matches = [...new Set([...matches, ...openExact])];
+      }
     } else {
       if (exact.length > 1)
         refuse('ambiguous record ID; inspect the identity files');
