@@ -20,7 +20,7 @@ Capabilities are internal permissions. Each one describes what a caller may atte
 
 The assistant never holds `admin`. There is no model tool for audit reading, purging, removing records, changing configuration, adding identities or reading credentials. Those operations exist only as local CLI commands that the operating-system user runs.
 
-There is no per-identity switch for web search or fetch in this release: `web:read` is an internal capability granted to every active identity and cannot be granted or revoked through configuration. To prevent that egress, block the destination at the network layer. Not configuring `BRAVE_API_KEY` does not disable search; the query falls back to DuckDuckGo.
+There is no per-identity switch for web search or fetch in this release: `web:read` is an internal capability granted to every active identity and cannot be granted or revoked through configuration. To prevent that egress, block the destination at the network layer. Not configuring `BRAVE_API_KEY` does not disable search; the query falls back to DuckDuckGo and then Bing.
 
 ### Owner-only operations
 
@@ -89,7 +89,7 @@ Authorization is not a single gate at the start of a turn:
 - An interrupted accepted turn resumes with its original submission, and the route is re-derived from the stored route key and rechecked against the current binding.
 - A queued reply is reauthorized before it is retried; a changed transport configuration invalidates the binding until the gateway is restarted.
 - Every model request rechecks the identity's hosted consent for the exact provider and model. A request with a file scope also rechecks that the destination chat and bound model still match.
-- Web search and fetch record web-egress evidence in the audit trail; the model chooses search terms, and a fetch URL must come from the current request or from a search result in the same turn.
+- Web search and fetch record web-egress evidence in the audit trail; the model chooses search terms, and a fetch URL must come from the current request or from a recent search result in the same conversation.
 - Reminder and scheduled-action deliveries are bound to their originating destination and rechecked when the gateway delivers them.
 - An uncertain delivery is reported to the user; it is retried only when the failure is confirmed temporary and the destination is still authorized. Receipts are the evidence of delivery.
 

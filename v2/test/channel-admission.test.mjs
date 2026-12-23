@@ -187,10 +187,7 @@ test('a refused reminder delivers the host outcome to the bound chat', async (t)
     }),
   };
   assert.deepEqual(await host(ws, [request]), [
-    [
-      '123',
-      'Reminder: use a UTC timestamp such as 2026-12-01T09:00:00Z\n\nOne reminder attempt failed. No reminder was saved in this turn. Check your reminders before retrying.',
-    ],
+    ['123', 'Reminder: use a UTC timestamp such as 2026-12-01T09:00:00Z'],
   ]);
   assert.deepEqual(new Reminders(ws).list(), []);
 });
@@ -668,11 +665,7 @@ test('destination removal after claim prevents outbound delivery; due reminder u
     { clock: () => now },
   );
   assert.equal(replyTo, '123');
-  assert.ok(reply.endsWith('\n\nSaved.'));
-  assert.equal(
-    JSON.parse(reply.slice(0, -'\n\nSaved.'.length)).status,
-    'active',
-  );
+  assert.equal(JSON.parse(reply).status, 'active');
   const sent = await host(ws, [], {
     clock: () => now + 6000,
     ready: async () => {
@@ -3492,7 +3485,7 @@ test('phone turns can save a sourced profile and finish a task without an extra 
   );
   assert.deepEqual(
     result.sends.map(({ text }) => text),
-    ['Done.\n\nSaved.', 'Done.\n\nUpdated.'],
+    ['Done.', 'Done.'],
   );
   assert.match(
     readFileSync(join(ws.identityRoot, 'USER.md'), 'utf8'),

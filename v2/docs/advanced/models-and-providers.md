@@ -245,7 +245,7 @@ Local-first does not mean offline. These are the request types and what each one
 | Background job batch | The settled user and assistant entries the batch references, relevant tool failures and corrections, and the job instruction. | The job's model — the pinned one, otherwise the effective chat model. |
 | Scheduled action | The stored instruction or reminder body, plus results of read-only workspace tools it calls. | The scheduled action's pinned model. |
 | Subagent | The delegated task text only; no workspace context or earlier messages. | The parent turn's authorized model. |
-| Web search | The query string only. | Brave when `BRAVE_API_KEY` is set in the process running the turn, otherwise DuckDuckGo's HTML endpoint. |
+| Web search | The query string only. | Brave when `BRAVE_API_KEY` is set in the process running the turn, otherwise DuckDuckGo's HTML endpoint with Bing RSS fallback. |
 | Page fetch or ingest | The URL and standard request headers. | That website. |
 | File delivery | The requested Markdown file content. | The originating chat's channel (Telegram or Nostr). |
 | MCP call | The tool name and arguments you or the assistant supplied. | The owner-configured local MCP service. |

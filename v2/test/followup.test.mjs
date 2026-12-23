@@ -160,8 +160,8 @@ test('a requested follow-up reaches its route once after restart', async (t) => 
   chat.abort();
   await chatting;
   assert.deepEqual(sent, [
-    ['200', 'Noted.\n\nSaved.'],
-    ['200', 'Checking then.\n\nSaved.'],
+    ['200', 'Noted.'],
+    ['200', 'Checking then.'],
   ]);
   const reminders = new Reminders(ws, time);
   const before = reminders.items().length;
@@ -231,8 +231,8 @@ test('a requested follow-up reaches its route once after restart', async (t) => 
   await cycle(settled);
   assert.equal(sent.length, 4, JSON.stringify(sent));
   assert.deepEqual(sent.slice(0, 2), [
-    ['200', 'Noted.\n\nSaved.'],
-    ['200', 'Checking then.\n\nSaved.'],
+    ['200', 'Noted.'],
+    ['200', 'Checking then.'],
   ]);
   assert.deepEqual(
     sent.slice(2).map(([chat]) => chat),

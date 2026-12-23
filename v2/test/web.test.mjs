@@ -167,6 +167,78 @@ test('search skips malformed result links and rejects failed Brave responses', a
   await assert.rejects(searchWeb('fixture', 5), /synthetic response failure/);
 });
 
+test('fallback search parses snippets and falls back when DuckDuckGo is challenged', async (t) => {
+  const key = process.env.BRAVE_API_KEY;
+  t.after(() => {
+    if (key === undefined) delete process.env.BRAVE_API_KEY;
+    else process.env.BRAVE_API_KEY = key;
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  process.env.BRAVE_API_KEY = '';
+  t.mock.method(dns, 'lookup', async () => [
+    { address: '93.184.216.34', family: 4 },
+  ]);
+  let mode = 'html';
+  const hosts = [];
+  t.mock.method(https, 'request', (options, callback) => {
+    hosts.push(options.hostname);
+    const req = new EventEmitter();
+    req.setTimeout = () => req;
+    req.end = () => {
+      const res = new EventEmitter();
+      res.statusCode = mode === 'challenge' ? 202 : 200;
+      res.headers = { 'content-type': 'text/html' };
+      res.destroy = () => res;
+      callback(res);
+      if (options.hostname === 'html.duckduckgo.com' && mode === 'html') {
+        res.emit(
+          'data',
+          Buffer.from(
+            '<a class="result__a" href="https://example.com/a">First <b>Title</b></a>' +
+              '<a class="result__snippet" href="https://example.com/a">Snippet <b>one</b> &amp; more.</a>',
+          ),
+        );
+      } else if (options.hostname === 'html.duckduckgo.com') {
+        res.emit('data', Buffer.from('<html>anomaly challenge</html>'));
+      } else if (options.hostname === 'www.bing.com') {
+        res.headers = { 'content-type': 'text/xml' };
+        res.emit(
+          'data',
+          Buffer.from(
+            '<?xml version="1.0"?><rss><channel><item>' +
+              '<title>Bing &amp; result</title><link>https://example.org/b</link>' +
+              '<description>Backup <b>snippet</b>.</description></item></channel></rss>',
+          ),
+        );
+      } else assert.fail(`unexpected search host ${options.hostname}`);
+      res.emit('end');
+    };
+    return req;
+  });
+  syncBuiltinESMExports();
+  assert.deepEqual(await searchWeb('fixture', 5), [
+    {
+      title: 'First Title',
+      url: 'https://example.com/a',
+      snippet: 'Snippet one & more.',
+    },
+  ]);
+  mode = 'challenge';
+  assert.deepEqual(await searchWeb('fixture', 5), [
+    {
+      title: 'Bing & result',
+      url: 'https://example.org/b',
+      snippet: 'Backup snippet.',
+    },
+  ]);
+  assert.deepEqual(hosts, [
+    'html.duckduckgo.com',
+    'html.duckduckgo.com',
+    'www.bing.com',
+  ]);
+});
+
 test('outbound User-Agent names HermitCrab without a v2 marker', async (t) => {
   const key = process.env.BRAVE_API_KEY;
   t.after(() => {
@@ -666,6 +738,113 @@ test('a URL in the current message offers web_fetch without fetching by itself',
   );
   if (existsSync(audit))
     assert.doesNotMatch(readFileSync(audit, 'utf8'), /tool\.egress/);
+});
+
+test('a recent search result remains fetchable on the next turn', async (t) => {
+  const root = fixture(t);
+  const target = 'https://example.com/research-target';
+  const fetched = [];
+  const key = process.env.BRAVE_API_KEY;
+  t.mock.method(dns, 'lookup', async () => [
+    { address: '93.184.216.34', family: 4 },
+  ]);
+  t.mock.method(https, 'request', (options, callback) => {
+    const req = new EventEmitter();
+    req.setTimeout = () => req;
+    req.end = () => {
+      const res = new EventEmitter();
+      res.statusCode = 200;
+      res.destroy = () => res;
+      callback(res);
+      if (options.hostname === 'html.duckduckgo.com') {
+        res.headers = { 'content-type': 'text/html' };
+        res.emit(
+          'data',
+          Buffer.from(
+            `<a class="result__a" href="${target}">Synthetic target</a>` +
+              `<a class="result__snippet" href="${target}">Snippet from synthetic result.</a>`,
+          ),
+        );
+      } else if (options.hostname === 'example.com') {
+        fetched.push(new URL(options.path, 'https://example.com').href);
+        res.headers = { 'content-type': 'text/html' };
+        res.emit(
+          'data',
+          Buffer.from(
+            '<title>Synthetic page</title><p>Inspected research body.</p>',
+          ),
+        );
+      } else assert.fail(`unexpected host ${options.hostname}`);
+      res.emit('end');
+    };
+    return req;
+  });
+  syncBuiltinESMExports();
+  process.env.BRAVE_API_KEY = '';
+  let stage = 0;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(String(url), 'http://localhost:11434/v1/chat/completions');
+    const payload = JSON.parse(init.body);
+    const names = payload.tools.map(({ function: tool }) => tool.name);
+    const last = payload.messages.at(-1);
+    if (stage === 0) {
+      stage = 1;
+      return sse(
+        { tool: 'web_search', args: { query: 'synthetic research' } },
+        'tool_calls',
+      );
+    }
+    if (stage === 1) {
+      stage = 2;
+      assert.match(last.content, /Snippet from synthetic result/);
+      return sse('I found a lead.');
+    }
+    if (stage === 2) {
+      if (!names.includes('web_fetch')) {
+        stage = 3;
+        return sse(
+          { tool: 'tool_search', args: { query: 'web_fetch', limit: 1 } },
+          'tool_calls',
+        );
+      }
+      stage = 4;
+      return sse({ tool: 'web_fetch', args: { url: target } }, 'tool_calls');
+    }
+    if (stage === 3) {
+      assert.ok(names.includes('web_fetch'));
+      stage = 4;
+      return sse({ tool: 'web_fetch', args: { url: target } }, 'tool_calls');
+    }
+    assert.equal(stage, 4);
+    stage = 5;
+    assert.match(last.content, /Inspected research body/);
+    return sse('Read the inspected source.');
+  });
+  t.after(() => {
+    if (key === undefined) delete process.env.BRAVE_API_KEY;
+    else process.env.BRAVE_API_KEY = key;
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  const runtime = await openRuntime(
+    new MemoryStore(new Workspace(root, 'alpha')),
+    { provider: 'ollama', modelId: 'lfm3:1.7b' },
+  );
+  try {
+    const first = await runtime.turn({
+      request: 'recent-search-1',
+      prompt: 'Please research the synthetic research topic online.',
+    });
+    assert.equal(first.status, 'done');
+    const second = await runtime.turn({
+      request: 'recent-search-2',
+      prompt: 'Can you open the source you found?',
+    });
+    assert.equal(second.status, 'done');
+  } finally {
+    await runtime.close();
+  }
+  assert.deepEqual(fetched, [target]);
 });
 
 test('web tools are registered and refuse a private URL without network', (t) => {

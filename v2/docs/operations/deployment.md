@@ -26,7 +26,7 @@ HermitCrab needs no root access, no database server, no container runtime and no
 | The model provider's API endpoint | Any hosted-model turn, scheduled action or learning job | The endpoint is shown by `hc provider list`; `hc doctor` shows the selected route. |
 | `api.telegram.org` over HTTPS | Telegram is configured | Long polling only; no inbound webhook. |
 | The configured `wss://` Nostr relays | Nostr is configured | Up to eight relays, the built-in defaults or your own. |
-| The Brave Search API, or DuckDuckGo's HTML search endpoint | Web search runs | Queries leave the machine; no API key does not disable search. |
+| The Brave Search API, or DuckDuckGo's HTML search endpoint with Bing RSS fallback | Web search runs | Queries leave the machine; no API key does not disable search. |
 | The URL of a requested web fetch | The assistant fetches a page | Private and loopback targets are refused. |
 | Loopback model and MCP endpoints | A local model server or MCP server is used | These stay on the machine. |
 

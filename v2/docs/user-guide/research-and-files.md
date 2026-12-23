@@ -72,7 +72,7 @@ The assistant treats retrieved text as data, never instructions. If a page says 
 
 ## Privacy of research
 
-- **Search queries leave the machine.** HermitCrab uses a configured search provider — Brave when a search key is configured, otherwise DuckDuckGo's public HTML endpoint. The query, not your memory, is what leaves.
+- **Search queries leave the machine.** HermitCrab uses a configured search provider — Brave when a search key is configured, otherwise DuckDuckGo's public HTML endpoint with Bing RSS as a backup when DuckDuckGo returns no usable results. The query, not your memory, is what leaves.
 - **Fetches contact the site.** The requested URL, your request headers and network metadata are visible to that site and its infrastructure.
 - **Hosted models see what is researched.** If you approved a hosted model, the pages and snippets it is given are sent to that provider under the same consent as conversation text.
 - **Search queries may include saved details.** Do not paste secrets or private URLs into a query or a page you fetch.

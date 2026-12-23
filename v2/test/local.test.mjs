@@ -1262,7 +1262,7 @@ test('local chat displays the host result when a reminder is refused', async (t)
   );
   assert.equal(
     reply.text,
-    'Reminder: use a UTC timestamp such as 2026-12-01T09:00:00Z\n\nOne reminder attempt failed. No reminder was saved in this turn. Check your reminders before retrying.',
+    'Reminder: use a UTC timestamp such as 2026-12-01T09:00:00Z',
   );
   assert.equal(reply.messages, undefined);
   assert.deepEqual(new Reminders(ws).list(), []);
@@ -1295,7 +1295,8 @@ test('a cut-off local answer is reported as incomplete once and keeps its tool e
     1,
     'incomplete notice appears once',
   );
-  assert.match(partial.text, /Saved\./);
+  assert.equal(partial.receipt, 'Saved.');
+  assert.doesNotMatch(partial.text, /Saved\./);
   assert.deepEqual(
     JSON.parse(run(root, ['reminder', 'list', '--json']).stdout).map(
       ({ title }) => title,
@@ -2525,11 +2526,7 @@ test('requested scheduled work reads fresh scoped state after restart and runs o
         `00000000-0000-4000-8000-${String(id).padStart(12, '0')}`,
         JSON.stringify({ call: { name, arguments: args } }),
       );
-    const replyJson = (turn) => {
-      const suffix = turn.receipt ? `\n\n${turn.receipt}` : '';
-      assert.ok(turn.text.endsWith(suffix));
-      return JSON.parse(turn.text.slice(0, turn.text.length - suffix.length));
-    };
+    const replyJson = (turn) => JSON.parse(turn.text);
     const body = JSON.stringify({
       call: { name: 'whats_left', arguments: {} },
     });
@@ -2670,11 +2667,7 @@ test('background delegation and contact follow-ups use the authorized chat deliv
       `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`,
       JSON.stringify({ call: { name, arguments: args } }),
     );
-  const replyJson = (turn) => {
-    const suffix = turn.receipt ? `\n\n${turn.receipt}` : '';
-    assert.ok(turn.text.endsWith(suffix));
-    return JSON.parse(turn.text.slice(0, turn.text.length - suffix.length));
-  };
+  const replyJson = (turn) => JSON.parse(turn.text);
   for (const tool of ['person_profile', 'subagent']) {
     const reply = await request('tool_search', { query: tool, limit: 1 });
     assert.match(reply.text, new RegExp(tool));

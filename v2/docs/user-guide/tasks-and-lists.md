@@ -47,7 +47,7 @@ Details worth including when you create a task:
 - **Project context.** For a project, put the project name in the task body: "Draft the Linden brief for the Linden launch."
 - **Linkage.** Related records and a related goal are only linked when you explicitly connect them.
 
-If the assistant is unsure whether something is a task, a goal or a project, it asks instead of inventing a hierarchy.
+If the assistant is unsure whether something is a task, a goal or a project, it asks instead of inventing a hierarchy. Restating an open task reuses that record when the wording and schedule match, or asks instead of creating a duplicate copy.
 
 ## Creating records with the CLI
 

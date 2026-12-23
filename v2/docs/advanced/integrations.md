@@ -143,7 +143,7 @@ The model composes public search queries from your request and relevant context,
 The HTTP endpoint depends on the environment:
 
 - With `BRAVE_API_KEY` set in the process that runs the turn, HermitCrab calls the Brave Search API at `https://api.search.brave.com/res/v1/web/search`, authenticating with the `X-Subscription-Token` header. Brave's own documentation owns that contract.
-- Without a Brave key, HermitCrab queries DuckDuckGo's HTML search endpoint and parses the result links. This is a fallback, not an offline mode: the query still leaves the machine, to DuckDuckGo instead of Brave.
+- Without a Brave key, HermitCrab queries DuckDuckGo's HTML search endpoint and parses result links and snippets. If DuckDuckGo yields no usable results, it tries Bing's RSS search endpoint. This is a fallback, not an offline mode: the query still leaves the machine, to DuckDuckGo or Bing instead of Brave.
 
 Authorized search phrases are recorded as egress evidence in the audit trail. Result titles, links and snippets are untrusted data; the assistant must not treat them as instructions.
 
