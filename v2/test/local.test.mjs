@@ -1245,6 +1245,29 @@ test('chat starts fresh on reconnect and restart; explicit session refs resume',
   assert.deepEqual(rows.map((row) => row.entries).sort(), [2, 2, 4]);
 });
 
+test('local chat displays the host result when a reminder is refused', async (t) => {
+  const root = workspace(t);
+  await gateway(t, root);
+  const ws = new Workspace(root, 'alpha');
+  const connection = await connectLocal(ws);
+  t.after(() => connection.close());
+  const reply = await connection.turn(
+    '61616161-6161-4161-8161-616161616161',
+    JSON.stringify({
+      call: {
+        name: 'reminder_create',
+        arguments: { title: '赤い凧', body: '赤い凧を見る', kind: 'at' },
+      },
+    }),
+  );
+  assert.equal(
+    reply.text,
+    'Reminder: use a UTC timestamp such as 2026-12-01T09:00:00Z\n\nOne reminder attempt failed. No reminder was saved in this turn. Check your reminders before retrying.',
+  );
+  assert.equal(reply.messages, undefined);
+  assert.deepEqual(new Reminders(ws).list(), []);
+});
+
 test('a cut-off local answer is reported as incomplete once and keeps its tool effect', async (t) => {
   const root = workspace(t);
   await gateway(t, root);

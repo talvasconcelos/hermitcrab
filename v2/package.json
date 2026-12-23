@@ -19,7 +19,19 @@
     "README.md",
     "scripts/demo-reliability.mjs"
   ],
-  "bundleDependencies": true,
+  "bundleDependencies": [
+    "@earendil-works/chord",
+    "@earendil-works/pi-ai",
+    "@earendil-works/pi-coding-agent",
+    "@earendil-works/pi-durable",
+    "@earendil-works/pi-mcp",
+    "@earendil-works/pi-schema",
+    "@earendil-works/pi-tui",
+    "age-encryption",
+    "nostr-tools",
+    "tar",
+    "yaml"
+  ],
   "engines": {
     "node": ">=22.19.0"
   },
@@ -28,17 +40,17 @@
     "format:check": "prettier --single-quote --check \"src/**/*.ts\" \"test/**/*.ts\" \"test/*.mjs\" README.md CHANGELOG.md package.json package-lock.json tsconfig.json tsconfig.test.json",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
     "build": "node scripts/clean-build.mjs && tsc && tsc -p tsconfig.test.json && node scripts/stamp-build.mjs",
-    "test": "npm run build && NODE_COMPILE_CACHE=$PWD/node_modules/.cache/node-test node --disable-warning=ExperimentalWarning --test --test-concurrency=${HC_TEST_JOBS:-4} test/*.test.mjs",
+    "test": "npm run build && (NODE_COMPILE_CACHE=$PWD/node_modules/.cache/node-test node --disable-warning=ExperimentalWarning --test test/install.test.mjs && set -- && for test_file in test/*.test.mjs; do [ \"$test_file\" = test/install.test.mjs ] || set -- \"$@\" \"$test_file\"; done && NODE_COMPILE_CACHE=$PWD/node_modules/.cache/node-test node --disable-warning=ExperimentalWarning --test --test-concurrency=${HC_TEST_JOBS:-4} \"$@\")",
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@earendil-works/chord": "1.9.1",
-    "@earendil-works/pi-ai": "1.9.1",
-    "@earendil-works/pi-coding-agent": "1.9.1",
-    "@earendil-works/pi-durable": "1.9.1",
-    "@earendil-works/pi-mcp": "1.9.1",
-    "@earendil-works/pi-schema": "1.9.1",
-    "@earendil-works/pi-tui": "1.9.1",
+    "@earendil-works/chord": "1.11.0",
+    "@earendil-works/pi-ai": "1.11.0",
+    "@earendil-works/pi-coding-agent": "1.11.0",
+    "@earendil-works/pi-durable": "1.11.0",
+    "@earendil-works/pi-mcp": "1.11.0",
+    "@earendil-works/pi-schema": "1.11.0",
+    "@earendil-works/pi-tui": "1.11.0",
     "age-encryption": "0.3.1",
     "nostr-tools": "2.26.1",
     "tar": "7.5.24",

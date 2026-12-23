@@ -15753,6 +15753,136 @@
       "fingerprint": "293513f2243603cd",
       "occurrence": 1,
       "note": "reviewed structural protocol set"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.renderReceipt.anonymous",
+      "kind": "equality",
+      "operation": "===",
+      "field": "tool",
+      "fingerprint": "66f3e497528410f4",
+      "occurrence": 1,
+      "note": "Reviewed Pi tool name, action or message status for retention and receipts"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.renderReceipt.anonymous",
+      "kind": "equality",
+      "operation": "===",
+      "field": "outcome",
+      "fingerprint": "0418b621baf80f7c",
+      "occurrence": 1,
+      "note": "Reviewed Pi tool name, action or message status for retention and receipts"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.renderReceipt.anonymous",
+      "kind": "equality",
+      "operation": "===",
+      "field": "outcome",
+      "fingerprint": "81f62f74dee338cc",
+      "occurrence": 1,
+      "note": "Reviewed Pi tool name, action or message status for retention and receipts"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.renderReceipt.anonymous",
+      "kind": "equality",
+      "operation": "===",
+      "field": "outcome",
+      "fingerprint": "964eaea0c4e131a7",
+      "occurrence": 1,
+      "note": "Reviewed Pi tool name, action or message status for retention and receipts"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.renderReceipt.anonymous",
+      "kind": "equality",
+      "operation": "!==",
+      "field": "tool",
+      "fingerprint": "d03668a534179056",
+      "occurrence": 1,
+      "note": "Reviewed Pi tool name, action or message status for retention and receipts"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.renderReceipt.anonymous",
+      "kind": "lookup-array-inline",
+      "operation": "includes",
+      "field": "array-literal",
+      "fingerprint": "b8d8d279b23f31b0",
+      "occurrence": 1,
+      "note": "reviewed protocol tool/schema/status/HTML lookup table"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.runTurn",
+      "kind": "regex-literal",
+      "operation": "regex",
+      "field": "pattern",
+      "fingerprint": "78bab6917fe72be6",
+      "occurrence": 1,
+      "note": "reviewed path, ID, schema, timestamp, control-character, URL or structural boundary"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.runTurn",
+      "kind": "equality",
+      "operation": "===",
+      "field": "name",
+      "fingerprint": "3be38e523a368531",
+      "occurrence": 1,
+      "note": "Reviewed Pi tool name, action or message status for retention and receipts"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.runTurn",
+      "kind": "equality",
+      "operation": "===",
+      "field": "outcome",
+      "fingerprint": "ba9652820387887f",
+      "occurrence": 1,
+      "note": "Reviewed Pi tool name, action or message status for retention and receipts"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.runTurn.anonymous",
+      "kind": "equality",
+      "operation": "===",
+      "field": "tool",
+      "fingerprint": "cd834dc5692e71ed",
+      "occurrence": 1,
+      "note": "Reviewed Pi tool name, action or message status for retention and receipts"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.runTurn.anonymous",
+      "kind": "equality",
+      "operation": "===",
+      "field": "outcome",
+      "fingerprint": "b7045364a81b596d",
+      "occurrence": 1,
+      "note": "Reviewed Pi tool name, action or message status for retention and receipts"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.runTurn.anonymous",
+      "kind": "equality",
+      "operation": "===",
+      "field": "tool",
+      "fingerprint": "cd834dc5692e71ed",
+      "occurrence": 2,
+      "note": "Reviewed Pi tool name, action or message status for retention and receipts"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.runTurn.anonymous",
+      "kind": "equality",
+      "operation": "===",
+      "field": "outcome",
+      "fingerprint": "b7045364a81b596d",
+      "occurrence": 2,
+      "note": "Reviewed Pi tool name, action or message status for retention and receipts"
     }
   ],
   "violations": [],

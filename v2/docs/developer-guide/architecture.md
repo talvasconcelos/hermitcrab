@@ -65,7 +65,7 @@ The CLI loads the Pi runtime lazily, so local inspection commands do not start i
 
 ## Pi and Pi Durable
 
-The direct dependencies are pinned to one Pi release, currently `1.9.1`:
+The direct dependencies are pinned to one Pi release, currently `1.11.0`:
 
 | Package                           | What it provides in HermitCrab                                                                                                                      |
 | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
