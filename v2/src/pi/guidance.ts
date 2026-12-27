@@ -79,9 +79,9 @@ export function instructions(
   store?: MemoryStore,
   message?: string,
   previous?: string,
-  mode: { clockInSystem?: boolean; file?: boolean; quoted?: boolean } = {},
+  mode: { file?: boolean; quoted?: boolean } = {},
 ) {
-  const { clockInSystem, file, quoted } = mode;
+  const { file, quoted } = mode;
   const readOnly = file || quoted;
   const policy = ws.authorize();
   const warnings: string[] = [];
@@ -99,14 +99,7 @@ export function instructions(
       );
     }
   };
-  const header = [
-    clockInSystem
-      ? `Time: ${timeFormatter(policy.timezone ?? 'UTC')(clock())}`
-      : '',
-    `Identity: ${ws.identity}\nAllowed root: ${ws.binding.root}`,
-  ]
-    .filter(Boolean)
-    .join('\n');
+  const header = `Identity: ${ws.identity}\nAllowed root: ${ws.binding.root}`;
   const onboarding = new Onboarding(ws, clock);
   const user = onboarding.projection(
     'USER.md',
@@ -134,11 +127,7 @@ export function instructions(
     .join(' ');
   const fixed = [
     baseline,
-    ...(!clockInSystem
-      ? [
-          'Use Host context timestamp and local weekday for dates and times; never ask for dates, times or time zones already supplied.',
-        ]
-      : []),
+    'Use Host context timestamp and local weekday for dates and times; never ask for dates, times or time zones already supplied.',
     'Follow a language or tone requested for this turn first, then the standing preference, then the language of the conversation. The language of a quotation or document alone does not change the conversation language.',
   ];
   if (!readOnly)

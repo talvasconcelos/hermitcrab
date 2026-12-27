@@ -46,7 +46,7 @@ import {
   reminderReceipts,
   tickReminders,
 } from '../dist/reminders.js';
-import { isSleepRequest, sse } from './helpers.mjs';
+import { fixturePrompt, isSleepRequest, sse } from './helpers.mjs';
 
 const modelId = 'lfm3:1.7b';
 const model = { provider: 'ollama', modelId };
@@ -359,8 +359,10 @@ test('onboarding counts replies without a follow-up model call and keeps prompt 
   writeFileSync(join(f.alpha, 'SOUL.md'), 'LEGACY_PRIVATE');
   writeFileSync(join(f.beta, 'USER.md'), 'BETA_PRIVATE');
   let current;
+  let latest;
   let calls = 0;
-  mockModel(t, (_request, system) => {
+  mockModel(t, (request, system) => {
+    latest = request.messages.at(-1).content;
     current = system;
     calls++;
     return sse('Useful answer.');
@@ -404,7 +406,7 @@ test('onboarding counts replies without a follow-up model call and keeps prompt 
   const base = sections.find((part) =>
     part.startsWith('IDENTITY.md is who you are'),
   );
-  const header = sections.find((part) => part.startsWith('Time:'));
+  const header = sections.find((part) => part.startsWith('Identity:'));
   const user = sections.find((section) => section.startsWith('User profile'));
   const identity =
     /Assistant profile:\n([\s\S]*?)\n\nOwner workspace guidance:/u.exec(
@@ -417,7 +419,8 @@ test('onboarding counts replies without a follow-up model call and keeps prompt 
   assert.match(capture, /Before answering, check each sentence/);
   assert.match(base, /only the current user request and runtime policy do/i);
   assert.ok(Buffer.byteLength(header) <= 256);
-  assert.match(header, /America\/New_York, local 2026-03-08 03:01/);
+  assert.doesNotMatch(current, /2026-03-08/);
+  assert.match(latest, /America\/New_York, local 2026-03-08 03:01/);
   assert.match(user, /Prefers oolong/);
   assert.ok(Buffer.byteLength(user.slice(user.indexOf('\n') + 1)) <= 2048);
   assert.ok(identity);
@@ -948,9 +951,7 @@ test('session read returns exact older text and refuses foreign or suppressed en
   let ref;
   let offset = 0;
   mockModel(t, (req) => {
-    const current = req.messages.findLast(
-      ({ role }) => role === 'user',
-    ).content;
+    const current = fixturePrompt(req.messages);
     const last = req.messages.at(-1);
     if (current !== notice) return sse(body);
     if (last.role === 'tool') return sse(last.content);
@@ -3439,16 +3440,13 @@ test('Sleep reviews a settled correction, copies missed facts and recalls one fo
       });
     }
     context = system;
-    if (last.content === first)
+    const prompt = fixturePrompt(request.messages);
+    if (last.role === 'user' && prompt === first)
       return sse(
         { tool: 'remember', args: { sentence: savedInline } },
         'tool_calls',
       );
-    if (
-      last.role === 'tool' &&
-      request.messages.findLast((message) => message.role === 'user')
-        ?.content === first
-    )
+    if (last.role === 'tool' && prompt === first)
       return sse('The Cedar workshop starts at eight.');
     if (last.content?.startsWith(correction))
       return sse(

@@ -831,8 +831,6 @@ export async function openRuntime(
               if (maintenance) return;
               // Pi replays pinned sections. Recheck sourced profile lines
               // and review evidence before they can leave the workspace.
-              const clockInSystem =
-                local || isOptionalTestProvider(selected.provider);
               const filter = store.backgroundFilter({ allowPendingName: true });
               let memory: ReturnType<MemoryStore['readSnapshot']> | undefined;
               const snapshot = () => (memory ??= store.readSnapshot());
@@ -908,11 +906,7 @@ export async function openRuntime(
                   .split('\n')
                   .flatMap((line) => {
                     // Pre-upgrade turns carried a volatile clock in the system section.
-                    if (
-                      !clockInSystem &&
-                      /^Time: \d{4}-\d{2}-\d{2}T/u.test(line)
-                    )
-                      return [];
+                    if (/^Time: \d{4}-\d{2}-\d{2}T/u.test(line)) return [];
                     if (!line.startsWith(reviewLabel))
                       return currentRecallLine(snapshot, line) ?? [];
                     const [id, revision] = line
@@ -929,7 +923,8 @@ export async function openRuntime(
                 };
               });
               return {
-                messages: clockInSystem
+                // Scripted fixtures parse the raw user payload as JSON.
+                messages: isOptionalTestProvider(selected.provider)
                   ? projected
                   : withAdmissionTime(
                       projected,
@@ -4097,7 +4092,6 @@ export async function openRuntime(
             'request' in input && !quotedInput ? input.prompt : undefined,
             previousQuery,
             {
-              clockInSystem: local || isOptionalTestProvider(selected.provider),
               file: Boolean(fileScope),
               quoted: quotedInput,
             },

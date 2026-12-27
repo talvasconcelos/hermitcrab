@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { MemoryStore } from '../dist/memory/store.js';
 import { openRuntime } from '../dist/pi/runtime.js';
 import { Workspace } from '../dist/workspace.js';
-import { sse } from './helpers.mjs';
+import { fixturePrompt, sse } from './helpers.mjs';
 
 const model = { provider: 'ollama', modelId: 'lfm3:1.7b' };
 const clock = () => Date.parse('2026-12-15T12:00:00Z');
@@ -60,13 +60,6 @@ function mockByPrompt(t, handler) {
   });
 }
 
-function promptOf(request) {
-  const last = request.messages.findLast(({ role }) => role === 'user');
-  return typeof last?.content === 'string'
-    ? last.content
-    : (last?.content ?? []).map((part) => part.text ?? '').join('');
-}
-
 async function turn(store, prompt) {
   const runtime = await openRuntime(store, model, clock);
   try {
@@ -102,7 +95,7 @@ test('accepts unsupported save claims with no notice and receipts refused writes
     ],
   ]);
   mockByPrompt(t, (request) => {
-    const reply = replies.get(promptOf(request));
+    const reply = replies.get(fixturePrompt(request.messages));
     assert.ok(reply);
     return reply(request);
   });
@@ -158,7 +151,9 @@ test('suppresses summary and negated save wording without a write', async (t) =>
       "Here's what I have saved:\n- Name: Nora\n\nI haven't saved the new deadline.",
     ],
   ]);
-  mockByPrompt(t, (request) => sse(replies.get(promptOf(request))));
+  mockByPrompt(t, (request) =>
+    sse(replies.get(fixturePrompt(request.messages))),
+  );
   for (const prompt of replies.keys()) {
     const result = await turn(store, prompt);
     assert.equal(result.status, 'done');
@@ -190,7 +185,9 @@ test('accepts mixed unsupported save wording without prose warnings', async (t) 
     ['mixed-and', "I haven't saved the update and I've stored the old note."],
     ['mixed-pt', 'Não salvei o papel, mas salvei a data.'],
   ]);
-  mockByPrompt(t, (request) => sse(replies.get(promptOf(request))));
+  mockByPrompt(t, (request) =>
+    sse(replies.get(fixturePrompt(request.messages))),
+  );
   for (const prompt of replies.keys()) {
     const result = await turn(store, prompt);
     assert.equal(result.status, 'done');
@@ -208,7 +205,7 @@ test('verifies successful writes and honest denied writes with receipts', async 
   const deniedPrompt = '> I prefer cocoa at night.';
   let refusal;
   mockByPrompt(t, (request) => {
-    const prompt = promptOf(request);
+    const prompt = fixturePrompt(request.messages);
     const last = request.messages.at(-1);
     if (prompt === rememberPrompt)
       return last.role === 'user'

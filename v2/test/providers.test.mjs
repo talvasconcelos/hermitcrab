@@ -314,19 +314,40 @@ test('named model tuning applies to interactive requests and clears on the same 
   ]);
 });
 
+const writeLocalModel = (root, id, baseUrl) =>
+  writeFileSync(
+    join(root, 'models.json'),
+    JSON.stringify({
+      providers: {
+        [id]: {
+          api: 'openai-completions',
+          apiKey: 'local',
+          baseUrl,
+          models: [{ id: 'tiny' }],
+        },
+      },
+    }),
+  );
 for (const modelId of [
   'deepseek/deepseek-v4.1-flash',
   'thinkingmachines/inkling-2-mini',
+  'tiny',
 ]) {
   test(`serialized ${modelId} requests keep the history prefix as time advances`, async (t) => {
     const root = fixture(t);
     const ws = new Workspace(root, 'alpha');
-    const selected = { provider: 'openrouter', modelId };
+    const local = modelId === 'tiny';
+    const selected = {
+      provider: local ? 'desk-models' : 'openrouter',
+      modelId,
+    };
     let now = Date.parse('2026-03-28T23:59:30.000Z');
     initOnboarding(ws.state, now);
     json(root, ['onboarding', 'complete']);
     json(root, ['config', 'set', 'timezone', 'Europe/Lisbon']);
-    json(root, ['config', 'set', 'hosted', `openrouter/${modelId}`]);
+    if (local)
+      writeLocalModel(root, selected.provider, 'http://127.0.0.1:1234/v1');
+    else json(root, ['config', 'set', 'hosted', `openrouter/${modelId}`]);
     const priorKey = process.env.OPENROUTER_API_KEY;
     process.env.OPENROUTER_API_KEY = 'synthetic-not-a-real-credential';
     t.after(() => {
@@ -335,7 +356,10 @@ for (const modelId of [
     });
     const requests = [];
     t.mock.method(globalThis, 'fetch', async (url, init) => {
-      assert.equal(new URL(url).hostname, 'openrouter.ai');
+      assert.equal(
+        new URL(url).hostname,
+        local ? '127.0.0.1' : 'openrouter.ai',
+      );
       requests.push(JSON.parse(init.body));
       const chunk = {
         id: 'prefix-fixture',
@@ -905,21 +929,7 @@ test('free router defaults to low reasoning and denies unauthorized identities b
 
 test('Pi-compatible local models require a declared loopback endpoint and cannot shadow a built-in', (t) => {
   const root = fixture(t);
-  const write = (id, baseUrl) =>
-    writeFileSync(
-      join(root, 'models.json'),
-      JSON.stringify({
-        providers: {
-          [id]: {
-            api: 'openai-completions',
-            apiKey: 'local',
-            baseUrl,
-            models: [{ id: 'tiny' }],
-          },
-        },
-      }),
-    );
-  write('desk-models', 'http://127.0.0.1:1234/v1');
+  writeLocalModel(root, 'desk-models', 'http://127.0.0.1:1234/v1');
   const row = json(root, ['provider', 'list']).find(
     ({ provider }) => provider === 'desk-models',
   );
@@ -937,7 +947,7 @@ test('Pi-compatible local models require a declared loopback endpoint and cannot
   assert.equal(undeclared.status, 1);
   assert.match(undeclared.stderr, /model not in the desk-models catalog/);
 
-  write('desk-models', 'https://example.test/v1');
+  writeLocalModel(root, 'desk-models', 'https://example.test/v1');
   const remote = run(root, [
     'turn',
     'desk-models',
@@ -949,7 +959,7 @@ test('Pi-compatible local models require a declared loopback endpoint and cannot
   assert.match(remote.stderr, /loopback URL/);
   assert.equal(remote.stdout, '');
 
-  write('openai', 'http://127.0.0.1:1234/v1');
+  writeLocalModel(root, 'openai', 'http://127.0.0.1:1234/v1');
   const shadow = run(root, ['provider', 'list']);
   assert.equal(shadow.status, 1);
   assert.match(shadow.stderr, /distinct local provider ID/);

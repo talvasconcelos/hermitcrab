@@ -1,3 +1,4 @@
+import { fixturePrompt } from './helpers.mjs';
 import { fixtureArgs } from '../dist-test/fixture-args.js';
 import assert from 'node:assert/strict';
 import { scripting } from './cli-fixture.mjs';
@@ -90,15 +91,15 @@ function mockProvider(path) {
     assert.equal(new URL(String(url)).hostname, 'localhost');
     const request = JSON.parse(options.body);
     appendFileSync(path, JSON.stringify(request) + '\n');
-    const user = request.messages.findLast(({ role }) => role === 'user');
+    const prompt = fixturePrompt(request.messages);
     const results = request.messages.filter(
       ({ role }, index) =>
         role === 'tool' &&
         request.messages[index - 1]?.tool_calls?.[0]?.function.name !==
           'tool_search',
     );
-    const tick = user.content.includes('mark eggs');
-    const remove = user.content === 'remove only milk';
+    const tick = prompt.includes('mark eggs');
+    const remove = prompt === 'remove only milk';
     const calls = [];
     if (remove) {
       if (results.length === 0)
@@ -122,7 +123,7 @@ function mockProvider(path) {
           name: 'list_check',
           args: { list: 'Groceries', item: 'eggs' },
         });
-    } else if (user.content === 'buy groceries for the week') {
+    } else if (prompt === 'buy groceries for the week') {
       if (!results.length)
         calls.push({
           name: 'list_add',

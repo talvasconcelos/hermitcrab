@@ -4,6 +4,12 @@ import { spawnSync } from 'node:child_process';
 // Shared fixtures for the scripted OpenAI-compatible provider. Keep the SSE
 // envelope in one place so a provider-format change lands everywhere at once.
 
+/** Original fixture text before the provider-only admission timestamp. */
+export const fixturePrompt = (messages) =>
+  messages
+    .findLast(({ role }) => role === 'user')
+    .content.split('\n\n[Host context — received ')[0];
+
 /** One `chat.completion.chunk` SSE response for a text or tool-call delta. */
 export const sse = (
   content,

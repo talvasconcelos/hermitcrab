@@ -1,3 +1,4 @@
+import { fixturePrompt } from './helpers.mjs';
 import { fixtureArgs } from '../dist-test/fixture-args.js';
 import { reviewFixture } from './review-fixture.mjs';
 import assert from 'node:assert/strict';
@@ -1566,7 +1567,7 @@ test(
     t.mock.method(globalThis, 'fetch', async (url, init) => {
       assert.equal(String(url), 'http://127.0.0.1:1234/v1/chat/completions');
       const { messages, tools } = JSON.parse(init.body);
-      const prompt = messages.findLast(({ role }) => role === 'user').content;
+      const prompt = fixturePrompt(messages);
       const names = tools?.map(({ function: tool }) => tool.name) ?? [];
       providerCalls.push(prompt);
       let call;
@@ -2041,7 +2042,7 @@ test('small-context gateway turns compact without losing history or cache affini
     'Stable local owner guidance.',
   );
   const requests = [];
-  const detail = 'Detail about the ongoing project. '.repeat(135);
+  const detail = 'Detail about the ongoing project. '.repeat(130);
   const original = 'For project Linden remember oolong.';
   const summary = 'Linden uses oolong.';
   t.mock.method(globalThis, 'fetch', async (url, init) => {
