@@ -782,12 +782,39 @@ export class MemoryStore {
     const facts = this.visible();
     this.archivedScan();
     const byId = new Map(facts.map((fact) => [fact.id, fact]));
+    const history = new Map<string, Map<string, number>>();
+    let guard: ReturnType<MemoryStore['backgroundFilter']> | undefined;
     return {
       list: () => facts.map(memorySummary),
       invalid: this.problems(),
-      get: (id: string) => {
-        const fact = byId.get(id);
+      get: (id: string, replayRevision?: string) => {
+        let fact = byId.get(id);
         if (!fact) return;
+        // Only a visible record can authorize its own prior transcript reads.
+        // Index verified pre-images lazily, once per changed ID per request.
+        if (replayRevision !== undefined && replayRevision !== fact.revision) {
+          let index = history.get(id);
+          if (!index) {
+            index = new Map();
+            this.orders(id, index);
+            history.set(id, index);
+          }
+          const order = index.get(replayRevision);
+          if (!order) return;
+          const path = this.snapshot(id, order);
+          const raw = path && bytes(path);
+          const prior = raw && record(raw);
+          if (!prior || prior.id !== id || prior.revision !== replayRevision)
+            return;
+          const filter = (guard ??= this.backgroundFilter());
+          if (
+            filter.active &&
+            (!filter.allows(prior.body) ||
+              sources(prior.raw).some((ref) => !filter.allows(prior.body, ref)))
+          )
+            return;
+          fact = { ...fact, ...prior };
+        }
         return {
           ...memorySummary(fact),
           body: fact.body,
@@ -1587,7 +1614,7 @@ export class MemoryStore {
     };
   }
 
-  private orders(id: string) {
+  private orders(id: string, index?: Map<string, number>) {
     const dir = this.versions(id);
     if (!dir) return [];
     return readdirSync(dir)
@@ -1596,8 +1623,11 @@ export class MemoryStore {
         if (!/^[0-9]{12}\.md$/.test(name) || !Number(name.slice(0, -3)))
           refuse('invalid snapshot order');
         const raw = bytes(join(dir, name));
-        if (!raw || record(raw).id !== id) refuse('invalid snapshot binding');
-        return Number(name.slice(0, -3));
+        const item = raw && record(raw);
+        if (!item || item.id !== id) refuse('invalid snapshot binding');
+        const order = Number(name.slice(0, -3));
+        index?.set(item.revision, order);
+        return order;
       })
       .sort((a, b) => a - b);
   }

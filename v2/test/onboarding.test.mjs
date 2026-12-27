@@ -2696,7 +2696,7 @@ test('an additive correction keeps the existing body and every unrelated record'
   const keep = store.show(unrelated.id);
   const prompt =
     'The project reference is EM-R47, in case that’s useful later.';
-  let receipt, priorRead;
+  let receipt, priorRead, originalRead;
   let appendDescription;
   mockModel(t, (request) => {
     const last = request.messages.at(-1);
@@ -2711,6 +2711,7 @@ test('an additive correction keeps the existing body and every unrelated record'
         'tool_calls',
       );
     if (last.content.includes('classroom reading project')) {
+      originalRead = last.content;
       appendDescription = request.tools.find(
         ({ function: tool }) => tool.name === 'memory_correct',
       ).function.parameters.properties.append.description;
@@ -2728,9 +2729,9 @@ test('an additive correction keeps the existing body and every unrelated record'
       );
     }
     receipt = JSON.parse(last.content);
-    priorRead = JSON.parse(
-      request.messages.filter((m) => m.role === 'tool').at(-2).content,
-    );
+    priorRead = request.messages
+      .filter((m) => m.role === 'tool')
+      .at(-2).content;
     return sse('Added the reference and kept the project details.');
   });
 
@@ -2746,8 +2747,8 @@ test('an additive correction keeps the existing body and every unrelated record'
   assert.equal(receipt.saved, true);
   assert.equal(receipt.changed, true);
   assert.equal(receipt.revision, after.revision);
-  assert.equal(priorRead.status, 'superseded');
-  assert.equal(priorRead.body, undefined);
+  assert.equal(JSON.parse(originalRead).revision, before.revision);
+  assert.equal(priorRead, originalRead);
   const audit = readFileSync(
     join(store.ws.system, 'audit', 'audit.jsonl'),
     'utf8',

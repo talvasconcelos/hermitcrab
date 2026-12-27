@@ -333,7 +333,7 @@ for (const modelId of [
   'thinkingmachines/inkling-2-mini',
   'tiny',
 ]) {
-  test(`serialized ${modelId} requests preserve the prefix through onboarding, memory writes and clock changes`, async (t) => {
+  test(`serialized ${modelId} requests preserve the prefix through onboarding, memory writes, revisions and clock changes`, async (t) => {
     const root = fixture(t);
     const ws = new Workspace(root, 'alpha');
     const local = modelId === 'tiny';
@@ -344,6 +344,19 @@ for (const modelId of [
     let now = Date.parse('2026-03-28T23:59:30.000Z');
     initOnboarding(ws.state, now);
     const fact = 'I work at the Orchid observatory.';
+    const corrected = 'I now work at the Orchid museum.';
+    const saved = new MemoryStore(
+      ws,
+      undefined,
+      undefined,
+      () => new Date(now),
+    );
+    const task = await saved.create({
+      category: 'tasks',
+      title: 'Send report',
+      body: 'Send report.',
+      source: 'owner:fixture',
+    });
     json(root, ['config', 'set', 'timezone', 'Europe/Lisbon']);
     if (local)
       writeLocalModel(root, selected.provider, 'http://127.0.0.1:1234/v1');
@@ -367,10 +380,37 @@ for (const modelId of [
           'tool_calls',
           modelId,
         );
+      if (requests.length === 6)
+        return sse(
+          [
+            { tool: 'memory_recall', args: { query: 'Orchid observatory' } },
+            { tool: 'whats_left', args: {} },
+          ],
+          'tool_calls',
+          modelId,
+        );
       return sse('OK', 'stop', modelId);
     });
     const times = [];
     for (let i = 0; i < 11; i++) {
+      if (i === 5) {
+        const original = saved
+          .list('facts')
+          .find((row) => saved.show(row.id).body.trim() === fact);
+        assert.ok(original);
+        await saved.correct(
+          original.id,
+          original.revision,
+          corrected,
+          'prefix-correction',
+        );
+        await saved.correct(
+          task.id,
+          saved.show(task.id).revision,
+          'Send report by mail.',
+          'prefix-task',
+        );
+      }
       if (i === 8)
         writeFileSync(
           join(ws.identityRoot, 'USER.md'),
@@ -388,7 +428,7 @@ for (const modelId of [
           prompt:
             i === 3
               ? fact + ' Answer briefly.'
-              : i === 4
+              : i === 4 || i === 5
                 ? 'Orchid observatory? Answer briefly.'
                 : 'Answer briefly.',
         });
@@ -399,15 +439,15 @@ for (const modelId of [
       }
       now += i === 1 ? 3_600_000 : 61_000;
     }
-    assert.equal(requests.length, 12);
-    const saved = new MemoryStore(ws);
-    assert.ok(
-      saved
-        .list('facts')
-        .some((row) => saved.show(row.id).body.trim() === fact),
-    );
+    assert.equal(requests.length, 13);
+    const results = requests[6].messages
+      .filter((message) => message.role === 'tool')
+      .slice(-2);
+    assert.ok(results.some((row) => row.content.includes(fact)));
+    assert.ok(results.some((row) => row.content.includes(task.id)));
     const turns = requests.filter((r) => r.messages.at(-1).role === 'user');
     assert.equal(turns.length, 11);
+    assert.ok(JSON.stringify(turns[5].messages.at(-1)).includes(corrected));
     assert.match(
       JSON.stringify(turns[4].messages.at(-1)),
       /I work at the Orchid observatory/,
@@ -439,9 +479,9 @@ for (const modelId of [
         shared++;
     }
     t.diagnostic(
-      `exact messages prefixes: ${shared}/11; tools: ${requests[0].tools.length}; tool bytes: ${Buffer.byteLength(JSON.stringify(requests[0].tools))}`,
+      `exact messages prefixes: ${shared}/12; tools: ${requests[0].tools.length}; tool bytes: ${Buffer.byteLength(JSON.stringify(requests[0].tools))}`,
     );
-    assert.equal(shared, 11);
+    assert.equal(shared, 12);
     for (const [i, request] of turns.entries()) {
       const current = request.messages.at(-1);
       assert.equal(current.role, 'user');
@@ -492,8 +532,39 @@ for (const modelId of [
       const restored = after.messages.at(-1).content;
       assert.ok(restored.includes(admittedTime));
       assert.ok(!restored.includes(new Date(now).toISOString()));
+      await resumed.afterReply();
     } finally {
       await resumed.close();
+    }
+
+    // A corrected task remains in earlier snapshots and whats_left until
+    // forgotten. Restore must recover the exact pre-correction tool read.
+    const prior = results.find((row) => row.content.includes(task.id));
+    for (const action of ['forget', 'restore']) {
+      await saved[action](task.id);
+      now += 60_000;
+      const runtime = await openRuntime(saved, selected, () => now);
+      try {
+        const result = await runtime.turn({
+          request: 'prefix-' + action,
+          prompt: 'What is left?',
+        });
+        assert.equal(result.status, 'done');
+        const messages = requests.at(-1).messages;
+        if (action === 'forget') {
+          assert.ok(!JSON.stringify(messages).includes(task.id));
+          assert.doesNotMatch(JSON.stringify(messages), /Send report/);
+        } else {
+          assert.ok(
+            messages.some(
+              (row) => row.role === 'tool' && row.content === prior.content,
+            ),
+          );
+        }
+        await runtime.afterReply();
+      } finally {
+        await runtime.close();
+      }
     }
   });
 }

@@ -150,7 +150,7 @@ export function currentRecallLine(read: () => MemoryRead, entry: string) {
   if (!source) return entry;
   const [, id, revision] = source;
   try {
-    if (read().get(id)?.revision === revision)
+    if (read().get(id, revision)?.revision === revision)
       return entry.slice(
         0,
         entry.length - ` <!-- revision:${revision} -->`.length,
@@ -166,9 +166,9 @@ export function currentMemoryOutput(
   tool: 'memory_recall' | 'memory_inspect' | 'whats_left',
   text: string,
 ) {
-  const currentRecord = (id: string) => {
+  const currentRecord = (id: string, revision?: string) => {
     try {
-      return read().get(id);
+      return read().get(id, revision);
     } catch (error) {
       if (!(error instanceof Refusal)) throw error;
       return undefined;
@@ -178,7 +178,7 @@ export function currentMemoryOutput(
     object(row) &&
     typeof row.id === 'string' &&
     typeof row.revision === 'string' &&
-    currentRecord(row.id)?.revision === row.revision;
+    currentRecord(row.id, row.revision)?.revision === row.revision;
   const unavailable = JSON.stringify({
     status: 'unavailable',
     message: 'That earlier memory is no longer current.',
@@ -239,7 +239,7 @@ export function reviewLine(
   revision: string,
 ) {
   try {
-    const record = snapshot.get(id);
+    const record = snapshot.get(id, revision);
     if (
       !record ||
       record.revision !== revision ||
