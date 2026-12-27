@@ -10,6 +10,24 @@ export const fixturePrompt = (messages) =>
     .findLast(({ role }) => role === 'user')
     .content.split('\n\n[Host context — received ')[0];
 
+// Replay only host sections when a fixture needs the currently active guidance.
+export function activeGuidance(messages) {
+  const sections = new Map();
+  for (const { role, content } of messages) {
+    if (typeof content !== 'string') continue;
+    if (role === 'system' || role === 'developer')
+      sections.set('policy', content);
+    if (role !== 'user') continue;
+    const context = content.split('\n\n[Host context — received ').at(1);
+    if (!context) continue;
+    for (const [, name, body] of context.matchAll(
+      /<(workspace-guidance|instructions)>\n([\s\S]*?)\n<\/\1>/gu,
+    ))
+      sections.set(name, body);
+  }
+  return [...sections.values()].join('\n\n');
+}
+
 /** One `chat.completion.chunk` SSE response for a text or tool-call delta. */
 export const sse = (
   content,

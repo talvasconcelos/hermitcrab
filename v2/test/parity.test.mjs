@@ -30,7 +30,7 @@ import { coreTools, openRuntime } from '../dist/pi/runtime.js';
 import { metaOf } from '../dist/records.js';
 import { Journal, RecordStore } from '../dist/stores.js';
 import { Workspace } from '../dist/workspace.js';
-import { cliRun, sse } from './helpers.mjs';
+import { activeGuidance, cliRun, sse } from './helpers.mjs';
 
 const source = fileURLToPath(new URL('./fixture', import.meta.url));
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
@@ -595,11 +595,7 @@ test('automatic recall follows the latest user turn within the active session an
     assert.equal(String(url), 'http://localhost:11434/v1/chat/completions');
     assert.equal(init.redirect, 'error');
     const request = JSON.parse(init.body);
-    prompts.push(
-      JSON.stringify(
-        request.messages.filter((message) => message.role === 'system'),
-      ),
-    );
+    prompts.push(activeGuidance(request.messages));
     const chunk = {
       id: 'scoped-recall-fixture',
       object: 'chat.completion.chunk',

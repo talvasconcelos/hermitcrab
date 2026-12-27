@@ -126,7 +126,7 @@ import {
   reviewLine,
 } from '../overview.js';
 import { fetchPage, ingestPage, searchWeb, untrusted, webUrl } from '../web.js';
-import { instructions, withAdmissionTime } from './guidance.js';
+import { instructions, systemPrompt, withAdmissionTime } from './guidance.js';
 import {
   forgetFromMessage,
   forgetFromMessages,
@@ -1211,6 +1211,7 @@ export async function openRuntime(
             ? {}
             : {
                 sections: [
+                  section('host-policy', () => systemPrompt, { tag: false }),
                   section(
                     'workspace-guidance',
                     async (input, context) =>
@@ -4083,7 +4084,7 @@ export async function openRuntime(
     const guide = previous
       ? undefined
       : maintenance
-        ? { fixed: '', turn: maintenance.instructions }
+        ? { workspace: '', turn: maintenance.instructions }
         : instructions(
             store.ws,
             clock,
@@ -4221,7 +4222,7 @@ export async function openRuntime(
       if (changed || retuned || !maintenance)
         await conv.commit(async (tx) => {
           if (!maintenance)
-            (await tx.doc(fixedGuidance, conversation)).text = guide.fixed;
+            (await tx.doc(fixedGuidance, conversation)).text = guide.workspace;
           // Load an already permitted deferred tool just as discovery does.
           // A URL never initiates a request. Execution checks provenance again.
           if (

@@ -46,7 +46,12 @@ import {
   reminderReceipts,
   tickReminders,
 } from '../dist/reminders.js';
-import { fixturePrompt, isSleepRequest, sse } from './helpers.mjs';
+import {
+  activeGuidance,
+  fixturePrompt,
+  isSleepRequest,
+  sse,
+} from './helpers.mjs';
 
 const modelId = 'lfm3:1.7b';
 const model = { provider: 'ollama', modelId };
@@ -199,18 +204,6 @@ function mockModel(t, interactive, denyMaintenance) {
     assert.equal(String(input), 'http://localhost:11434/v1/chat/completions');
     assert.equal(init.redirect, 'error');
     const req = JSON.parse(init.body);
-    const system =
-      typeof req.messages[0].content === 'string'
-        ? req.messages[0].content
-        : JSON.stringify(req.messages[0].content);
-    const sections = new Map();
-    for (const { role, content } of req.messages) {
-      if (role !== 'system' || typeof content !== 'string') continue;
-      for (const [, name, body] of content.matchAll(
-        /<(workspace-guidance|instructions)>\n([\s\S]*?)\n<\/\1>/gu,
-      ))
-        sections.set(name, body);
-    }
     if (denyMaintenance && isSleepRequest(req)) {
       sawMaintenance = true;
       return denyMaintenance(req);
@@ -220,10 +213,7 @@ function mockModel(t, interactive, denyMaintenance) {
       pending = undefined;
       return response;
     }
-    const response = await interactive(
-      req,
-      sections.size ? [...sections.values()].join('\n\n') : system,
-    );
+    const response = await interactive(req, activeGuidance(req.messages));
     if (!response.ok) return response;
     const chunk = JSON.parse(
       (await response.clone().text()).split('\n')[0].slice(6),

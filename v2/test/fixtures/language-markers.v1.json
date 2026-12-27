@@ -9486,6 +9486,76 @@
     },
     {
       "file": "src/pi/guidance.ts",
+      "symbol": "<module>.withAdmissionTime",
+      "kind": "call",
+      "operation": "split",
+      "field": "workspace-guidance",
+      "fingerprint": "a85647d8ca013449",
+      "occurrence": 1,
+      "note": "Exact line membership for workspace guidance withdrawal"
+    },
+    {
+      "file": "src/pi/guidance.ts",
+      "symbol": "<module>.withAdmissionTime",
+      "kind": "equality",
+      "operation": "===",
+      "field": "workspace-guidance",
+      "fingerprint": "f069d0faae1eeecc",
+      "occurrence": 1,
+      "note": "Pi section key"
+    },
+    {
+      "file": "src/pi/guidance.ts",
+      "symbol": "<module>.withAdmissionTime",
+      "kind": "call",
+      "operation": "split",
+      "field": "workspace-guidance",
+      "fingerprint": "eb110a40b64ab42c",
+      "occurrence": 1,
+      "note": "Exact line membership for workspace guidance withdrawal"
+    },
+    {
+      "file": "src/pi/guidance.ts",
+      "symbol": "<module>.withAdmissionTime.anonymous",
+      "kind": "equality",
+      "operation": "===",
+      "field": "role",
+      "fingerprint": "b26c01e85c6c9f39",
+      "occurrence": 1,
+      "note": "Pi transcript role enum"
+    },
+    {
+      "file": "src/pi/guidance.ts",
+      "symbol": "<module>.withAdmissionTime",
+      "kind": "equality",
+      "operation": "===",
+      "field": "role",
+      "fingerprint": "883365671c26c820",
+      "occurrence": 1,
+      "note": "Pi transcript role enum"
+    },
+    {
+      "file": "src/pi/guidance.ts",
+      "symbol": "<module>.withAdmissionTime",
+      "kind": "equality",
+      "operation": "!==",
+      "field": "role",
+      "fingerprint": "bd698f422a8ac43a",
+      "occurrence": 1,
+      "note": "Pi transcript role enum"
+    },
+    {
+      "file": "src/pi/guidance.ts",
+      "symbol": "<module>.withAdmissionTime",
+      "kind": "lookup-object",
+      "operation": "object-literal",
+      "field": "sections",
+      "fingerprint": "58d6f8a89e2aa6be",
+      "occurrence": 1,
+      "note": "Copy Pi section metadata before projecting host context"
+    },
+    {
+      "file": "src/pi/guidance.ts",
       "symbol": "<module>.withAdmissionTime.anonymous",
       "kind": "equality",
       "operation": "!==",

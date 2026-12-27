@@ -18,7 +18,7 @@ import { instructions } from '../dist/pi/guidance.js';
 import { openRuntime } from '../dist/pi/runtime.js';
 import { permitted } from '../dist/policy.js';
 import { Workspace } from '../dist/workspace.js';
-import { sse } from './helpers.mjs';
+import { activeGuidance, sse } from './helpers.mjs';
 
 const clock = () => Date.parse('2026-03-08T07:01:00Z');
 const model = { provider: 'ollama', modelId: 'lfm3:1.7b' };
@@ -97,10 +97,7 @@ test('chat creates only sourced profile entries, within the cap and independentl
     assert.equal(String(input), 'http://localhost:11434/v1/chat/completions');
     const request = JSON.parse(init.body);
     const last = request.messages.at(-1);
-    system = request.messages
-      .filter(({ role }) => role === 'system')
-      .map(({ content }) => content)
-      .join('\n');
+    system = activeGuidance(request.messages);
     toolText = request.tools
       .map(({ function: tool }) => tool.description ?? '')
       .join('\n');
@@ -375,12 +372,7 @@ test('two fresh workspaces meet independently and keep one relationship across s
   let pending, systems;
   t.mock.method(globalThis, 'fetch', async (_, init) => {
     const { messages, tools } = JSON.parse(init.body);
-    systems.push(
-      messages
-        .filter((m) => m.role === 'system')
-        .map((m) => m.content)
-        .join('\n'),
-    );
+    systems.push(activeGuidance(messages));
     if (!pending) return sse('Done.');
     if (!tools.some((t) => t.function.name === pending.tool))
       return sse(

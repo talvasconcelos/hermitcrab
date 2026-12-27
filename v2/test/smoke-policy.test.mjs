@@ -1,3 +1,4 @@
+import { activeGuidance } from './helpers.mjs';
 import { fixtureArgs } from '../dist-test/fixture-args.js';
 import assert from 'node:assert/strict';
 import dns from 'node:dns/promises';
@@ -40,12 +41,7 @@ function fixture(t) {
     const extracting = req.messages[0]?.content?.startsWith('Extract only');
     if (extracting) extractions.push(JSON.parse(req.messages[1].content));
     offered.push((req.tools ?? []).map((tool) => tool.function.name));
-    guide.push(
-      req.messages
-        .filter((m) => m.role === 'system')
-        .map((m) => m.content)
-        .join('\n'),
-    );
+    guide.push(activeGuidance(req.messages));
     const last = req.messages.at(-1);
     const loaded =
       !planned || req.tools?.some((t) => t.function.name === planned.name);

@@ -333,7 +333,7 @@ for (const modelId of [
   'thinkingmachines/inkling-2-mini',
   'tiny',
 ]) {
-  test(`serialized ${modelId} requests keep the history prefix as time advances`, async (t) => {
+  test(`serialized ${modelId} requests preserve the prefix through onboarding, memory writes and clock changes`, async (t) => {
     const root = fixture(t);
     const ws = new Workspace(root, 'alpha');
     const local = modelId === 'tiny';
@@ -343,7 +343,7 @@ for (const modelId of [
     };
     let now = Date.parse('2026-03-28T23:59:30.000Z');
     initOnboarding(ws.state, now);
-    json(root, ['onboarding', 'complete']);
+    const fact = 'I work at the Orchid observatory.';
     json(root, ['config', 'set', 'timezone', 'Europe/Lisbon']);
     if (local)
       writeLocalModel(root, selected.provider, 'http://127.0.0.1:1234/v1');
@@ -361,27 +361,21 @@ for (const modelId of [
         local ? '127.0.0.1' : 'openrouter.ai',
       );
       requests.push(JSON.parse(init.body));
-      const chunk = {
-        id: 'prefix-fixture',
-        object: 'chat.completion.chunk',
-        model: modelId,
-        choices: [
-          {
-            index: 0,
-            delta: { role: 'assistant', content: 'OK' },
-            finish_reason: 'stop',
-          },
-        ],
-      };
-      return new Response(
-        `data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`,
-        {
-          headers: { 'content-type': 'text/event-stream' },
-        },
-      );
+      if (requests.length === 4)
+        return sse(
+          { tool: 'remember', args: { sentence: fact } },
+          'tool_calls',
+          modelId,
+        );
+      return sse('OK', 'stop', modelId);
     });
     const times = [];
     for (let i = 0; i < 11; i++) {
+      if (i === 8)
+        writeFileSync(
+          join(ws.identityRoot, 'USER.md'),
+          '- Prefers oolong tea.\n',
+        );
       times.push(new Date(now).toISOString());
       const runtime = await openRuntime(
         new MemoryStore(ws),
@@ -391,7 +385,12 @@ for (const modelId of [
       try {
         const result = await runtime.turn({
           request: `prefix-${i}`,
-          prompt: 'Answer briefly.',
+          prompt:
+            i === 3
+              ? fact + ' Answer briefly.'
+              : i === 4
+                ? 'Orchid observatory? Answer briefly.'
+                : 'Answer briefly.',
         });
         assert.equal(result.status, 'done');
         await runtime.afterReply();
@@ -400,12 +399,39 @@ for (const modelId of [
       }
       now += i === 1 ? 3_600_000 : 61_000;
     }
-    assert.equal(requests.length, 11);
+    assert.equal(requests.length, 12);
+    const saved = new MemoryStore(ws);
+    assert.ok(
+      saved
+        .list('facts')
+        .some((row) => saved.show(row.id).body.trim() === fact),
+    );
+    const turns = requests.filter((r) => r.messages.at(-1).role === 'user');
+    assert.equal(turns.length, 11);
+    assert.match(
+      JSON.stringify(turns[4].messages.at(-1)),
+      /I work at the Orchid observatory/,
+    );
+    assert.match(
+      JSON.stringify(turns[6].messages.at(-1)),
+      /Across sessions, occasionally ask/,
+    );
+    assert.match(
+      JSON.stringify(turns[8].messages.at(-1)),
+      /Prefers oolong tea/,
+    );
+    const system = requests[0].messages[0];
+    assert.ok(['system', 'developer'].includes(system.role));
+    assert.doesNotMatch(
+      JSON.stringify(system),
+      /Persistent context:|First meeting|Get to know the person/,
+    );
     let shared = 0;
     for (let i = 1; i < requests.length; i++) {
       const previous = requests[i - 1];
       const current = requests[i];
       assert.deepEqual(current.tools, previous.tools);
+      assert.deepEqual(current.messages[0], system);
       if (
         JSON.stringify(current.messages.slice(0, previous.messages.length)) ===
         JSON.stringify(previous.messages)
@@ -413,10 +439,10 @@ for (const modelId of [
         shared++;
     }
     t.diagnostic(
-      `exact messages prefixes: ${shared}/10; tools: ${requests[0].tools.length}; tool bytes: ${Buffer.byteLength(JSON.stringify(requests[0].tools))}`,
+      `exact messages prefixes: ${shared}/11; tools: ${requests[0].tools.length}; tool bytes: ${Buffer.byteLength(JSON.stringify(requests[0].tools))}`,
     );
-    assert.equal(shared, 10);
-    for (const [i, request] of requests.entries()) {
+    assert.equal(shared, 11);
+    for (const [i, request] of turns.entries()) {
       const current = request.messages.at(-1);
       assert.equal(current.role, 'user');
       assert.match(JSON.stringify(current.content), /Host context/);
@@ -456,7 +482,14 @@ for (const modelId of [
     const resumed = await openRuntime(new MemoryStore(ws), selected, () => now);
     try {
       assert.equal((await resumed.turn({ resume: admitted })).status, 'done');
-      const restored = requests.at(-1).messages.at(-1).content;
+      const before = requests.at(-2);
+      const after = requests.at(-1);
+      assert.deepEqual(after.tools, before.tools);
+      assert.deepEqual(
+        after.messages.slice(0, before.messages.length),
+        before.messages,
+      );
+      const restored = after.messages.at(-1).content;
       assert.ok(restored.includes(admittedTime));
       assert.ok(!restored.includes(new Date(now).toISOString()));
     } finally {
