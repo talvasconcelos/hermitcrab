@@ -180,3 +180,64 @@ test('memory_recall tool accepts bounded variants through the existing recall se
     answer,
   );
 });
+
+test('an empty recall returns a retry hint and recent fact titles instead of silent absence', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'hc-recall-empty-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const out = t.mock.method(console, 'log', () => {});
+  const err = t.mock.method(console, 'error', () => {});
+  const cli = async (args) => {
+    out.mock.resetCalls();
+    err.mock.resetCalls();
+    const code = await main([
+      '--workspace',
+      root,
+      '--identity',
+      'alpha',
+      ...args,
+      '--json',
+    ]);
+    return {
+      code,
+      lines: out.mock.calls.map((call) => JSON.parse(call.arguments[0])),
+      error: err.mock.calls.flatMap((call) => call.arguments).join('\n'),
+    };
+  };
+  assert.equal((await cli(['init', '--empty'])).code, 0);
+  const config = join(root, 'workspace.json');
+  const value = JSON.parse(readFileSync(config, 'utf8'));
+  value.identities.alpha.model = { provider: 'scripted', modelId: 'fixture' };
+  writeFileSync(config, JSON.stringify(value, null, 2) + '\n');
+  const store = new MemoryStore(new Workspace(root, 'alpha'));
+  const record = await store.create({
+    category: 'facts',
+    title: 'Lunch tea',
+    body: 'Para o lanche, Terra costuma levar rooibos sem açúcar.',
+    source: 'owner:recall-empty',
+  });
+  const result = await cli([
+    'turn',
+    'scripted',
+    'fixture',
+    'empty-recall',
+    JSON.stringify({
+      call: { name: 'memory_recall', arguments: { query: 'chá' } },
+    }),
+  ]);
+  assert.equal(result.code, 0, result.error);
+  const answer = result.lines[0].answer
+    .flatMap((message) => message.content)
+    .map((part) => part.text)
+    .join('');
+  const payload = JSON.parse(answer);
+  assert.equal(payload.status, 'no_match');
+  assert.deepEqual(payload.matches, []);
+  assert.match(payload.hint, /not proof the detail is not saved/i);
+  assert.match(payload.hint, /variants/i);
+  assert.ok(
+    payload.recent_facts.some(
+      (row) => row.id === record.id && row.title === 'Lunch tea',
+    ),
+    answer,
+  );
+});

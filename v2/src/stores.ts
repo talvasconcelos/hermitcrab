@@ -6,9 +6,10 @@ import {
   rmSync,
   unlinkSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { parseDocument } from 'yaml';
 import {
+  allocate,
   publishAllocated,
   collectionOf,
   compose,
@@ -21,6 +22,7 @@ import {
   sources,
   stores,
   withSourceOnce,
+  withTitle,
   statusOf,
   type KnowledgeCollection,
   type StoreName,
@@ -660,6 +662,28 @@ export class RecordStore {
     publish(join(dir, `${String(order).padStart(12, '0')}.md`), item.raw, true);
     return order;
   }
+  private place(item: Item, raw: Buffer, title: string) {
+    if (title === item.title) {
+      publish(item.path, raw);
+      return;
+    }
+    const target = allocate(dirname(item.path), title);
+    if (target === item.path) {
+      publish(item.path, raw);
+      return;
+    }
+    publish(target, raw);
+    try {
+      unlinkSync(item.path);
+    } catch (error) {
+      try {
+        unlinkSync(target);
+      } catch {
+        // Best-effort rollback of the not-yet-published rename.
+      }
+      throw error;
+    }
+  }
   update(
     id: string,
     revision: string,
@@ -668,7 +692,14 @@ export class RecordStore {
     source?: string,
     edit?: { replace?: string },
     detail?: RevisionDetail,
+    title?: string,
   ) {
+    const nextTitle = title === undefined ? undefined : title.trim();
+    if (
+      nextTitle !== undefined &&
+      (!nextTitle || nextTitle.length > 200 || /[\u0000\r\n]/u.test(nextTitle))
+    )
+      refuse('invalid record title');
     if (
       (this.name !== 'lists' && this.name !== 'scratchpads' && !body.trim()) ||
       body.length > 32_768 ||
@@ -708,7 +739,7 @@ export class RecordStore {
           );
           if (lineMatches.length !== 1)
             refuse(
-              'Nothing changed. Set replace to one unique complete old line or paragraph from store_read, and body to the new user text. Never replace the entire multi-paragraph record.',
+              'replace must match one unique complete old line or paragraph from store_read, not the new text; body is the replacement text.',
               'bad_argument',
             );
           lines[lineMatches[0]] = body;
@@ -716,17 +747,22 @@ export class RecordStore {
         }
       } else if (/\r?\n[ \t]*\r?\n/u.test(item.body.trim())) {
         refuse(
-          'Nothing changed. Multi-paragraph corrections require replace set to one unique complete old line or paragraph from store_read.',
+          'This record has multiple paragraphs. Set replace to one unique complete old line or paragraph from store_read and body to the replacement text.',
           'bad_argument',
         );
       }
     }
     if (nextBody.length > 32_768 || nextBody.includes('\0'))
       refuse('invalid correction body');
+    const base = record(
+      nextTitle === undefined || nextTitle === item.title
+        ? item.raw
+        : withTitle(item, nextTitle),
+    );
     let raw: Buffer =
       this.name === 'people' && contact
-        ? contactRecord(item, nextBody, contact)
-        : Buffer.from(item.header + nextBody);
+        ? contactRecord(base, nextBody, contact)
+        : Buffer.from(base.header + nextBody);
     if (source !== undefined) raw = withSourceOnce(raw, source);
     if (raw.equals(item.raw)) return { status: 'unchanged', id, revision };
     const version = this.snapshot(item);
@@ -744,7 +780,7 @@ export class RecordStore {
         version,
         meta,
       );
-    publish(item.path, raw);
+    this.place(item, raw, nextTitle ?? item.title);
     return {
       status: 'updated',
       id,
@@ -813,7 +849,8 @@ export class RecordStore {
         snapshotVersion,
         meta,
       );
-    publish(item.path, previous);
+    const restored = record(previous);
+    this.place(item, previous, restored.title);
     return {
       status: 'updated',
       id,

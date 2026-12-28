@@ -1023,7 +1023,7 @@
     },
     {
       "file": "v2/test/memory-review.test.mjs",
-      "test": "records attempts, usage and enforces 90s, output and input bounds",
+      "test": "records attempts, usage and enforces 240s, output and input bounds",
       "slices": [
         "supersession",
         "failures"

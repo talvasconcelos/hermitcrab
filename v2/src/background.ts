@@ -17,8 +17,12 @@ import { Audit, debugEnabled } from './audit.js';
 import type { MemoryStore } from './memory/store.js';
 import { enqueueReview, memoryReviews, reviewQueue } from './memory/review.js';
 import { sleepModel } from './models.js';
-import { configuredLocal, hostedAllowed } from './providers.js';
-import { Onboarding } from './onboarding.js';
+import {
+  configuredLocal,
+  hostedAllowed,
+  sleepRequestTimeoutMs,
+} from './providers.js';
+import { Onboarding, profilePromptCaps } from './onboarding.js';
 import { isOptionalTestProvider } from './pi/optional-provider.js';
 import { openRuntime, prefixFor, type Maintenance } from './pi/runtime.js';
 import { hasStructuredCredential } from './pi/suppression.js';
@@ -35,9 +39,16 @@ import {
   sameClaimText,
   splitSentences,
   type ClaimRelation,
+  type RelatedRecord,
 } from './memory/notes.js';
-import { derivedTitle, key, fingerprint } from './records.js';
-import { Journal } from './stores.js';
+import {
+  derivedTitle,
+  key,
+  fingerprint,
+  sources as recordSources,
+  stores as storeNames,
+} from './records.js';
+import { Journal, RecordStore } from './stores.js';
 import type { Clock } from './reminders.js';
 import {
   boundedBytes,
@@ -106,10 +117,18 @@ export const pairInstructions = modelSleepPrompt(
   'only for a supplied note pair. Cite both note labels and optionally a short title.',
   true,
 );
-export const sleepInstructions = modelSleepPrompt(
+const inputLimit = 12;
+const previousIndexedInstructions = modelSleepPrompt(
   'Group one coherent topic per proposal. Cite 2–12 distinct note labels connected by supplied pairs. Never reuse a note across proposals. A short title is optional.',
   true,
 );
+const limitedSleepInstructions = `${previousIndexedInstructions}
+Output limits: at most ${inputLimit} facts and ${inputLimit} merges in total, including corrections and retractions. These are ceilings, not targets. Select the most important few. Prefer corrections and enduring preferences over incidental details. For an eligible standing user routine use profile "USER.md"; for an explicit assistant style use "IDENTITY.md". Choose at most one per file, omit profile on other facts. Preserve the speaker, language and uncertainty. Never infer gender or AM/PM. Check counts before returning JSON.`;
+const previousSavedSleepInstructions = `${limitedSleepInstructions}
+Saved-memory check: evidence.profile contains the current USER.md and IDENTITY.md entries and evidence.notes contains saved facts. Compare every proposed fact and profile entry with both and omit anything already represented, even in different words or person. Never duplicate an existing note or profile entry, another entry in this same response, a profile field as a fact, or an assistant name or style as a user fact. Store only new or corrected information; keep a genuinely new routine even when older details repeat. Propose USER.md or IDENTITY.md only for a genuinely new or changed standing preference not already present there, at most one per file.`;
+export const sleepInstructions = `${limitedSleepInstructions}
+Saved-memory check: evidence.profile contains the current USER.md and IDENTITY.md entries, evidence.notes contains saved facts, and evidence.saved lists related saved contacts, tasks, goals, decisions, checklists, projects, reminders, knowledge and scratchpads. Compare every proposed fact and profile entry with all three and omit anything already represented, even in different words or person. Never duplicate an existing note, profile entry or saved contact, task, list, project, reminder or other record, another entry in this same response, a profile field as a fact, or an assistant name or style as a user fact. Store only new or corrected information; keep a genuinely new routine even when older details repeat. Propose USER.md or IDENTITY.md only for a genuinely new or changed standing preference not already present there, at most one per file.
+Fidelity check: Re-read the cited sentence for every proposed fact and verify the claim matches it exactly. Keep each person's name, weekday, date, time, number, negation and role with the subject and detail stated in that sentence; never swap or move details between people, days or events. Omit any fact that the cited sentence does not support or that contradicts it.`;
 // Recorded admissions from before the structured decision fields remain
 // readable and replayable with their original instruction hash. Missing
 // decisions are rejected effect by effect rather than saved by default.
@@ -132,6 +151,9 @@ const instructionVersions = new Map(
   [
     pairInstructions,
     sleepInstructions,
+    previousSavedSleepInstructions,
+    limitedSleepInstructions,
+    previousIndexedInstructions,
     previousModelPairInstructions,
     previousModelSleepInstructions,
     priorConsentPairInstructions,
@@ -152,8 +174,6 @@ const pairInstructionVersions = new Set([
 ]);
 const sleepInputLimit = 24_000;
 const sleepResponseLimit = 16_000;
-const sleepTimeout = 90_000;
-const inputLimit = 12;
 const sleepTurnLimit = 128;
 const textLimit = 3_000;
 const sleepIdle = 30 * 60_000;
@@ -461,8 +481,82 @@ export async function prepareSleep(store: MemoryStore) {
       return [note];
     })
     .sort((a, b) => a.id.localeCompare(b.id));
+  const savedCandidates: (RelatedRecord & { saved: SleepSaved })[] = [];
+  const allowedSaved = (
+    title: string,
+    body: string,
+    refs: readonly string[],
+  ) => {
+    const cleanTitle = title.trim();
+    const cleanBody = body.replace(/\s+/gu, ' ').trim().slice(0, 240);
+    if (!cleanTitle || cleanTitle.length > 200) return undefined;
+    if (
+      !allows(cleanTitle) ||
+      !allows(cleanBody) ||
+      hasStructuredCredential(`${cleanTitle} ${cleanBody}`) ||
+      refs.some(
+        (ref) =>
+          !allows('', ref) ||
+          (ref.startsWith('pi:') && !ref.startsWith('pi:' + scopeOf(ws))),
+      )
+    )
+      return undefined;
+    return { title: cleanTitle, body: cleanBody };
+  };
+  for (const { id } of snapshot.list()) {
+    const note = snapshot.get(id)!;
+    if (note.category === 'facts') continue;
+    const value = allowedSaved(note.title, note.body, note.sources());
+    if (!value) continue;
+    savedCandidates.push({
+      id: note.id,
+      category: note.category,
+      title: value.title,
+      body: value.body,
+      revision: note.revision,
+      saved: { store: note.category, ...value },
+    });
+  }
+  for (const name of storeNames) {
+    try {
+      const records = new RecordStore(ws, name);
+      for (const row of records.list().slice(0, 80)) {
+        const item = records.find(row.id);
+        if (!item) continue;
+        const value = allowedSaved(
+          item.title,
+          item.body,
+          recordSources(item.raw),
+        );
+        if (!value) continue;
+        savedCandidates.push({
+          id: item.id,
+          category: name,
+          title: value.title,
+          body: value.body,
+          revision: item.revision,
+          saved: { store: name, ...value },
+        });
+      }
+    } catch (error) {
+      if (!(error instanceof Refusal)) throw error;
+    }
+  }
+  const profileReader = new Onboarding(ws, () => Date.now());
+  const profileEntry = (target: 'USER.md' | 'IDENTITY.md') => {
+    const value = profileReader
+      .projection(target, profilePromptCaps[target], '', false)
+      .trim();
+    return allows(value) && !hasStructuredCredential(value) ? value : '';
+  };
+  const profile = {
+    user: profileEntry('USER.md'),
+    identity: profileEntry('IDENTITY.md'),
+  };
   const evidence = {
     turns: [] as SleepTurn[],
+    ...(profile.user || profile.identity ? { profile } : {}),
+    saved: [] as SleepSaved[],
     notes: [] as {
       note: number;
       title: string;
@@ -602,6 +696,17 @@ export async function prepareSleep(store: MemoryStore) {
       )
     );
   };
+  if (turns.length && savedCandidates.length) {
+    const body = evidence.turns.map((turn) => turn.user).join(' ');
+    for (const match of rankRelated({ title: '', body }, savedCandidates, {
+      limit: 8,
+    }).candidates) {
+      if (!relevant(match, body)) continue;
+      const candidate = savedCandidates.find((row) => row.id === match.id)!;
+      evidence.saved.push(candidate.saved);
+      if (!fits()) evidence.saved.pop();
+    }
+  }
   if (turns.length) {
     const body = evidence.turns.map((turn) => turn.user).join(' ');
     for (const match of rankRelated({ title: '', body }, records, { limit: 2 })
@@ -747,8 +852,11 @@ type SleepAdmission = {
   createdAt: string;
 };
 
+type SleepSaved = { store: string; title: string; body: string };
 type SleepEvidence = {
   turns: SleepTurn[];
+  profile?: { user: string; identity: string };
+  saved?: SleepSaved[];
   notes: {
     note: number;
     title: string;
@@ -1343,6 +1451,24 @@ function sleepEvidenceFor(admission: SleepAdmission): SleepEvidence {
     )
       refuse('invalid Sleep admission');
   }
+  if (
+    value.saved !== undefined &&
+    (!Array.isArray(value.saved) ||
+      value.saved.length > 50 ||
+      value.saved.some(
+        (item) =>
+          !object(item) ||
+          typeof item.store !== 'string' ||
+          !item.store.trim() ||
+          item.store.length > 40 ||
+          typeof item.title !== 'string' ||
+          !item.title.trim() ||
+          item.title.length > 200 ||
+          typeof item.body !== 'string' ||
+          item.body.length > 500,
+      ))
+  )
+    refuse('invalid Sleep admission');
   for (const [index, note] of value.notes.entries()) {
     if (
       !object(note) ||
@@ -2994,7 +3120,7 @@ async function runSleepAdmission(
   } else if (admission.status === 'applying') {
     return failed('answer_unavailable', 'unresolved');
   }
-  const timeout = AbortSignal.timeout(sleepTimeout);
+  const timeout = AbortSignal.timeout(sleepRequestTimeoutMs);
   const signal = options?.signal
     ? AbortSignal.any([options.signal, timeout])
     : timeout;

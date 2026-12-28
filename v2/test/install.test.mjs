@@ -293,6 +293,136 @@ chmod 700 "$HERMITCRAB_INSTALL_PREFIX/bin/hc"
 );
 
 test(
+  'published release copy downloads its embedded archive URL and digest, preserving local and explicit modes',
+  { skip: process.platform !== 'linux' },
+  (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'hc-install-release-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const home = join(root, 'home');
+    const stubs = join(root, 'stubs');
+    const releaseDir = join(root, 'release');
+    mkdirSync(home, { recursive: true });
+    mkdirSync(stubs, { recursive: true });
+    mkdirSync(releaseDir, { recursive: true });
+    const archiveBytes = 'published release archive bytes';
+    const archiveSource = join(root, 'archive-source');
+    writeFileSync(archiveSource, archiveBytes);
+    const digest = createHash('sha512').update(archiveBytes).digest('hex');
+    const releaseUrl =
+      'https://github.com/talvasconcelos/hermitcrab/releases/download/v0.2.0-beta.4/hermitcrab-0.2.0-beta.4.tgz';
+    const installer = join(releaseDir, 'install.sh');
+    const generated = spawnSync(
+      process.execPath,
+      [
+        fileURLToPath(
+          new URL('../scripts/release-install.mjs', import.meta.url),
+        ),
+        releaseUrl,
+        digest,
+        installer,
+      ],
+      { encoding: 'utf8' },
+    );
+    assert.equal(generated.status, 0, generated.stderr);
+    writeFileSync(
+      join(stubs, 'curl'),
+      `#!/bin/sh
+out=
+url=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --output) out=$2; shift 2 ;;
+    --) shift; url=$1; break ;;
+    *) shift ;;
+  esac
+done
+printf '%s\n' "$url" > "$CURL_URL"
+cat "$CURL_SOURCE" > "$out"
+`,
+      { mode: 0o700 },
+    );
+    writeFileSync(
+      join(stubs, 'npm'),
+      `#!/bin/sh
+for package do :; done
+cat "$package" > "$INSTALL_RECORD"
+mkdir -p "$HERMITCRAB_INSTALL_PREFIX/lib/node_modules/hermitcrab/dist" "$HERMITCRAB_INSTALL_PREFIX/bin"
+: > "$HERMITCRAB_INSTALL_PREFIX/lib/node_modules/hermitcrab/dist/cli.js"
+printf '#!/bin/sh\\nexit 0\\n' > "$HERMITCRAB_INSTALL_PREFIX/bin/hc"
+chmod 700 "$HERMITCRAB_INSTALL_PREFIX/bin/hc"
+`,
+      { mode: 0o700 },
+    );
+    const env = {
+      ...process.env,
+      HOME: home,
+      HERMITCRAB_INSTALL_PREFIX: join(home, '.local'),
+      HERMITCRAB_NO_WIZARD: '1',
+      HERMITCRAB_NO_PATH_SETUP: '1',
+      PATH: `${stubs}:${process.env.PATH}`,
+      CURL_SOURCE: archiveSource,
+      CURL_URL: join(root, 'curl-url'),
+      INSTALL_RECORD: join(root, 'installed-package'),
+    };
+    const published = spawnSync('sh', [installer], {
+      cwd: root,
+      encoding: 'utf8',
+      env,
+    });
+    assert.equal(published.status, 0, published.stderr);
+    assert.match(published.stdout, /Verified the package SHA-512 digest\./);
+    assert.equal(
+      readFileSync(join(root, 'curl-url'), 'utf8').trim(),
+      releaseUrl,
+    );
+    assert.equal(
+      readFileSync(join(root, 'installed-package'), 'utf8'),
+      archiveBytes,
+    );
+    rmSync(join(root, 'curl-url'));
+    const overrideUrl =
+      'https://example.invalid/explicit-hermitcrab-0.2.0-beta.4.tgz';
+    const explicit = spawnSync('sh', [installer, overrideUrl, digest], {
+      cwd: root,
+      encoding: 'utf8',
+      env: {
+        ...env,
+        CURL_URL: join(root, 'curl-url'),
+        INSTALL_RECORD: join(root, 'explicit-package'),
+      },
+    });
+    assert.equal(explicit.status, 0, explicit.stderr);
+    assert.equal(
+      readFileSync(join(root, 'curl-url'), 'utf8').trim(),
+      overrideUrl,
+    );
+    assert.equal(
+      readFileSync(join(root, 'explicit-package'), 'utf8'),
+      archiveBytes,
+    );
+    rmSync(join(root, 'curl-url'));
+    const archiveName = 'hermitcrab-0.2.0-beta.4.tgz';
+    writeFileSync(join(releaseDir, archiveName), archiveBytes);
+    writeFileSync(
+      join(releaseDir, 'SHA512SUMS'),
+      `${digest}  ${archiveName}\n`,
+    );
+    const local = spawnSync('sh', [installer], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...env, INSTALL_RECORD: join(root, 'local-package') },
+    });
+    assert.equal(local.status, 0, local.stderr);
+    assert.match(local.stdout, /Verified the package SHA-512 digest\./);
+    assert.equal(existsSync(join(root, 'curl-url')), false);
+    assert.equal(
+      readFileSync(join(root, 'local-package'), 'utf8'),
+      archiveBytes,
+    );
+  },
+);
+
+test(
   'installer adds the prefix to shell profiles once and skips when already on PATH',
   { skip: process.platform !== 'linux' },
   (t) => {

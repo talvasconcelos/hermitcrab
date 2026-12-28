@@ -10,7 +10,11 @@ HermitCrab is one installed program plus one workspace:
 
 Upgrading means installing a newer package over the old one under the same prefix. The installer replaces the program and leaves the workspace, memory, keys and stored credentials untouched. The conversation database and private state are opened by the newer program, and that is the part that needs care.
 
-> **Private beta:** this upgrade route uses the private-beta archive and `install.sh`. Public download hosting is not configured, so there is no public version to download by number. Keep the archive you were given; it is also your rollback material.
+> **Public beta:** each release is a pinned tag on the
+> [releases page](https://github.com/talvasconcelos/hermitcrab/releases), with its
+> archive, generated `install.sh` and `SHA512SUMS`. Keep the archive you installed;
+> it is also your rollback material. There is no migration from the earlier Python
+> product.
 
 ## Before upgrading
 
@@ -42,7 +46,7 @@ Upgrading means installing a newer package over the old one under the same prefi
 
    The backup must be made by the current build, before the newer build ever opens the workspace. Keep it unchanged until you are satisfied with the upgrade. If you encrypt it, store the passphrase somewhere the workspace and the machine account cannot reach it.
 
-4. Keep the old program archive. The previous `.tgz` is the only reliable way back to the previous executable on a private-beta install. Copy it somewhere durable, with its SHA-512 digest.
+4. Keep the old program archive. The previous `.tgz` is the only reliable way back to the previous executable on a release install. Copy it somewhere durable, with its SHA-512 digest.
 
 5. Check the free space and the Node.js situation. The installer writes the new program over the old one under the prefix. It uses Node.js 22.19 or newer when present, or a verified private runtime under `<prefix>/lib/hermitcrab/node`, downloading one only when neither is available.
 
@@ -152,10 +156,13 @@ If you no longer have the previous archive, you can still restore the data with 
 
 ## Install a specific version
 
-There is no public package registry for HermitCrab and no version number you can install on its own. To install a specific version:
+HermitCrab is not published to a package registry, and the one-line installer always follows its pinned release tag. To install a specific version:
 
-1. Obtain that version's built archive and, when supplied, its SHA-512 digest.
-2. Use the installer with the archive path or the HTTPS URL, exactly as for any upgrade.
+1. Open that version's tag on the
+   [releases page](https://github.com/talvasconcelos/hermitcrab/releases) and get
+   its built archive, `install.sh`, `SHA512SUMS` and digest.
+2. Verify the checksum and run the installer with the archive path, the local kit
+   form, or the explicit HTTPS URL and digest.
 3. Record which archive was installed and keep it for rollback.
 
 Keep one archive per version you might return to, plus the passphrase for any encrypted backup taken before that version. An archive without a matching backup is not a rollback plan.
@@ -186,7 +193,7 @@ The last line removes a stale token or debug setting from the service environmen
 
 | Path | Status |
 | --- | --- |
-| Previous private-beta archive to a newer archive, same prefix, with the pre-upgrade backup | The documented route. |
+| Previous beta release archive to a newer archive, same prefix, with the pre-upgrade backup | The documented route. |
 | Reinstalling the same archive to repair a program file | Supported; the workspace is not touched. |
 | Upgrade with a custom prefix or workspace | Supported when the installer prefix and the service `ExecStart` both point at the right place. |
 | Downgrade by opening a migrated workspace with an older build | Not supported. Restore the pre-upgrade backup with the previous executable instead. |

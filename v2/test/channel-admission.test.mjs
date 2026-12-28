@@ -203,7 +203,7 @@ test('a cut-off DM answer is delivered as an incomplete reply exactly once', asy
   assert.deepEqual(await host(ws, [cut]), [
     [
       '123',
-      `${partial}\n\nThis answer is incomplete: the model reached its output limit before finishing.`,
+      `${partial}\n\nThe answer got cut off — say “continue” and I’ll finish it.`,
     ],
   ]);
   assert.deepEqual(
@@ -227,7 +227,7 @@ test('a cut-off DM answer is delivered as an incomplete reply exactly once', asy
     [
       [
         '123',
-        'The model reached its output limit while reasoning and wrote no answer. Ask again with a narrower request.',
+        'I got cut off while thinking and didn’t write an answer. Ask me to try again.',
       ],
     ],
   );
@@ -245,7 +245,7 @@ test('a cut-off DM answer is delivered as an incomplete reply exactly once', asy
   );
   assert.equal(
     undelivered,
-    `${partial}\n\nThis answer is incomplete: the model reached its output limit before finishing.`,
+    `${partial}\n\nThe answer got cut off — say “continue” and I’ll finish it.`,
   );
   assert.deepEqual(
     channelReceipts(ws)
@@ -3879,6 +3879,28 @@ for (const name of ['telegram', 'nostr']) {
               assert.match(await ask(forgetConfirm), /No matching/);
               assert.equal(store.show(taskF.id).status, 'open');
               assert.throws(() => store.show(overlap.id), /not found/i);
+
+              const toolFact = await store.create({
+                category: 'facts',
+                title: 'Old nickname',
+                body: 'The old nickname is Captain Potato.',
+                source: 'owner:fixture',
+              });
+              const toolPreview = await ask(
+                JSON.stringify({
+                  call: {
+                    name: 'memory_forget',
+                    arguments: { id: toolFact.id },
+                  },
+                }),
+              );
+              assert.match(toolPreview, /Forget this saved record\?/);
+              assert.ok(toolPreview.includes('Captain Potato'));
+              const toolConfirm = /\/confirm [a-f0-9]+/u.exec(toolPreview)[0];
+              assert.equal(store.recall('Captain Potato').length, 1);
+              assert.match(await ask(toolConfirm), /Forgotten/);
+              assert.equal(store.recall('Captain Potato').length, 0);
+              assert.throws(() => store.show(toolFact.id), /not found/i);
             } catch (error) {
               failure = error;
             } finally {

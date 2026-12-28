@@ -211,6 +211,15 @@ export function currentMemoryOutput(
         message:
           'Use an earlier current recall result or try a more specific query.',
       });
+    if (
+      object(value) &&
+      value.status === 'no_match' &&
+      Array.isArray(value.matches) &&
+      value.matches.length === 0 &&
+      Array.isArray(value.recent_facts) &&
+      value.recent_facts.every(valid)
+    )
+      return text;
     if (!Array.isArray(value)) return unavailable;
     const current = value.filter(valid);
     return current.length === value.length ? text : JSON.stringify(current);
@@ -396,7 +405,8 @@ export function promptContext(
               (row) =>
                 `- ${subjectLabel('contact', 'none')}: ${line(row.title, 120)}: ${line(row.excerpt, 160)}`,
             )
-            .join('\n'),
+            .join('\n') +
+          '\nContacts are saved notes and may be stale or incomplete; check relevant memory records for corrections and ask which person is meant when more than one fits.',
       );
     if (kept.length)
       sections.push(
@@ -537,7 +547,7 @@ export function promptContext(
       'Inspect this supplied context separately from your answer: label each subject, type and date role, and keep a task deadline distinct from a project review date or a superseded value. When planning, count each fixed commitment once at its stated time and respect reserved blocks such as protected afternoons.',
     );
   sections.push(
-    'Use the tools for exact reads and requested changes; resolve IDs and revisions yourself. Other record forgetting and restoration remain owner CLI controls.',
+    'Use the tools for exact reads and requested changes; resolve IDs and revisions yourself. For an explicit user request to forget a saved record, use memory_forget with its exact ID; the host asks the user to confirm before forgetting. Restoration of forgotten records remains an owner CLI/chat /undo control.',
   );
   return sections.join('\n\n');
 }

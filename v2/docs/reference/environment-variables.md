@@ -90,19 +90,13 @@ Rules:
 
 ## HERMITCRAB_INSTALL_PREFIX
 
-> **Private beta:** the installer is distributed through the private beta. Treat the installer variables in this section as beta-only instructions that can be replaced when a public installation route exists.
-
-`install.sh` installs the npm package into `$HERMITCRAB_INSTALL_PREFIX`, defaulting to `$HOME/.local`. The value must be an absolute path. The installer verifies the archive against `SHA512SUMS` when that file sits beside it, uses an existing Node.js 22.19+ or downloads a verified private runtime under `<prefix>/lib/hermitcrab/node`, creates `<prefix>/bin/hc` and reports or configures the `PATH` entry you need. Reinstalling replaces only the program under the prefix; the workspace, memory, keys and stored credentials are untouched.
+`install.sh` installs the npm package into `$HERMITCRAB_INSTALL_PREFIX`, defaulting to `$HOME/.local`. The value must be an absolute path. The installer verifies the archive against `SHA512SUMS` when that file sits beside it or uses the pinned release defaults, uses an existing Node.js 22.19+ or downloads a verified private runtime under `<prefix>/lib/hermitcrab/node` for x86_64 or arm64, creates `<prefix>/bin/hc` and reports or configures the `PATH` entry you need. Reinstalling replaces only the program under the prefix; the workspace, memory, keys and stored credentials are untouched.
 
 ## HERMITCRAB_NO_WIZARD
-
-> **Private beta:** like the prefix variable, this applies to the private-beta installer.
 
 Set any non-empty value to stop `install.sh` from starting `hc` at the end. The installer prints the two follow-up commands instead: `<prefix>/bin/hc setup` and `<prefix>/bin/hc chat`. The installer also skips the wizard automatically when its output is not a terminal, so this variable is for scripted or captured installs that still have a terminal available.
 
 ## HERMITCRAB_NO_PATH_SETUP
-
-> **Private beta:** like the other installer variables, this applies to the private-beta installer.
 
 Set any non-empty value to stop `install.sh` from adding `<prefix>/bin` to `~/.profile` and existing shell rc files (`~/.bashrc`, `~/.zshrc`, `~/.bash_profile`, `~/.bash_login`, `~/.zprofile`). The installer still prints the `PATH` line to add yourself. By default the entry is added once, with a marked block, when the directory is not already on `PATH`.
 

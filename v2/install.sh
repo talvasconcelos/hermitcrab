@@ -5,10 +5,15 @@ NODE_VERSION=24.16.0
 NODE_SHA256_X64=2faf6a387e9b62b888e21c54f01249fb27537ffecf1842f29f4c919d0a59a0ff
 NODE_SHA256_ARM64=589f5b6dd4fcfee4dfda73013903c966abaa8abd93dbc9d436544e472b4f0e74
 
+# Filled by the release-copy generator for the published one-line installer.
+DEFAULT_ARCHIVE_URL=
+DEFAULT_ARCHIVE_SHA512=
+
 usage() {
   printf 'Usage: sh install.sh [PACKAGE.tgz] | sh install.sh HTTPS_URL EXPECTED_SHA512\n' >&2
   printf 'With no argument, install.sh uses the hermitcrab-*.tgz archive and SHA512SUMS\n' >&2
-  printf 'in the same folder as install.sh.\n' >&2
+  printf 'in the same folder as install.sh, or the release archive embedded in the\n' >&2
+  printf 'published release copy.\n' >&2
   exit 1
 }
 
@@ -16,14 +21,16 @@ help() {
   printf 'Install HermitCrab from a beta kit or a verified HTTPS download.\n\n'
   printf 'Usage:\n'
   printf '  bash install.sh\n'
-  printf '      Use the hermitcrab-*.tgz archive and SHA512SUMS next to install.sh.\n'
+  printf '      Use the hermitcrab-*.tgz archive and SHA512SUMS next to install.sh,\n'
+  printf '      or the release archive embedded in the published release copy.\n'
   printf '  bash install.sh PACKAGE.tgz\n'
   printf '      Install a local archive. If SHA512SUMS sits beside it, verify it first.\n'
   printf '  bash install.sh HTTPS_URL EXPECTED_SHA512\n'
   printf '      Download over HTTPS and verify the 128-character SHA-512 digest.\n\n'
-  printf 'The installer needs Linux, util-linux flock and basic tools (tar, gzip).\n'
-  printf 'If Node.js 22.19 or newer with npm is missing, it downloads a private\n'
-  printf 'verified copy of Node.js into the install prefix. No root access is needed.\n'
+  printf 'The installer needs Linux (x86_64 or arm64), util-linux flock and basic\n'
+  printf 'tools (tar, gzip). If Node.js 22.19 or newer with npm is missing, it\n'
+  printf 'downloads a private verified copy of Node.js into the install prefix.\n'
+  printf 'No root access is needed.\n'
   exit 0
 }
 
@@ -97,24 +104,31 @@ esac
 
 if [ "$#" -eq 0 ]; then
   script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd -P || true)
-  [ -n "$script_dir" ] || die 'Could not find the folder containing install.sh; pass the archive path.'
   archive_count=0
   archive_found=
-  for candidate in "$script_dir"/hermitcrab-*.tgz; do
-    [ -e "$candidate" ] || continue
-    archive_count=$((archive_count + 1))
-    archive_found=$candidate
-  done
+  if [ -n "$script_dir" ]; then
+    for candidate in "$script_dir"/hermitcrab-*.tgz; do
+      [ -e "$candidate" ] || continue
+      archive_count=$((archive_count + 1))
+      archive_found=$candidate
+    done
+  fi
   if [ "$archive_count" -eq 0 ]; then
-    printf 'No hermitcrab-*.tgz archive was found next to install.sh.\n' >&2
-    printf 'Keep install.sh, SHA512SUMS and the hermitcrab-*.tgz archive in one folder,\n' >&2
-    printf 'or pass the archive path: bash install.sh PACKAGE.tgz\n' >&2
-    exit 1
-  fi
-  if [ "$archive_count" -gt 1 ]; then
+    if [ -n "$DEFAULT_ARCHIVE_URL" ] && [ -n "$DEFAULT_ARCHIVE_SHA512" ]; then
+      set -- "$DEFAULT_ARCHIVE_URL" "$DEFAULT_ARCHIVE_SHA512"
+    elif [ -z "$script_dir" ]; then
+      die 'Could not find the folder containing install.sh; pass the archive path.'
+    else
+      printf 'No hermitcrab-*.tgz archive was found next to install.sh.\n' >&2
+      printf 'Keep install.sh, SHA512SUMS and the hermitcrab-*.tgz archive in one folder,\n' >&2
+      printf 'or pass the archive path: bash install.sh PACKAGE.tgz\n' >&2
+      exit 1
+    fi
+  elif [ "$archive_count" -gt 1 ]; then
     die 'More than one hermitcrab-*.tgz archive is next to install.sh. Pass the one you want: bash install.sh PACKAGE.tgz'
+  else
+    set -- "$archive_found"
   fi
-  set -- "$archive_found"
 fi
 
 package_kind=file

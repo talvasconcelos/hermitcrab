@@ -73,7 +73,7 @@ You: Exactly. And call me Ana, not "the user".
 Assistant: Ana it is.
 ```
 
-Facts such as your name, occupation, language and goals are stored as sourced profile items. The assistant links each entry to the conversation record it came from, so you can later inspect where a belief came from instead of trusting an ungrounded summary.
+An explicit name, job title, standing language preference or goal can become a sourced profile item. Describing an activity can create a memory without filling in a job title. Use `hc profile review` for profile sources and `hc list facts` for ordinary memories. The assistant links each entry to the conversation record it came from, so you can later inspect where a belief came from instead of trusting an ungrounded summary.
 
 ## Set how you want to be spoken to
 
@@ -203,7 +203,7 @@ Your assistant is useful from the first minute, and it becomes more personal thr
 
 - When a request arrives, it checks whether relevant saved memory helps. It uses the facts it has rather than pretending to know more.
 - Durable facts and standing preferences can be captured during conversation, with the originating turn kept as provenance and model edits reviewable and reversible.
-- Background jobs can extract missed facts, reflect on corrections and write a daily journal. Reflection can promote a clearly stated cross-topic preference into the profile, subject to the profile limits below.
+- Optional [Sleep](../advanced/memory-and-learning.md#sleep-one-background-learning-job) can promote a missed durable preference after 30 idle minutes. It starts disabled. Ordinary conversation can update the profile immediately, even with Sleep off.
 - Corrections are applied to the specific record or item, not by rewriting everything around it.
 - Learned profile items remain linked to the memory record they came from, and you can review, correct, reject, forget or restore them.
 

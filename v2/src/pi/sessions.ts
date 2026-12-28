@@ -58,7 +58,7 @@ const maxScannedEntries = 100_000;
 const maxSessions = 500;
 const maxSearchQuery = 256;
 const slug = /^[a-z][a-z0-9_]{0,31}$/;
-const piId = (id: string) =>
+export const piId = (id: string) =>
   /^[1-9][0-9]{0,15}$/.test(id) && Number.isSafeInteger(Number(id));
 export const scopeOf = (ws: Workspace) =>
   `${ws.binding.workspace}:${ws.identity}:`;
@@ -494,11 +494,13 @@ export async function readTranscriptEntry(
   allows: (text: string, source: string) => boolean,
 ) {
   const target = parseRef(ref);
-  if (target.entry === undefined || !Number.isSafeInteger(offset) || offset < 0)
+  if (target.entry === undefined)
     refuse(
-      'provide a transcript entry reference and a valid offset',
+      'provide a transcript entry reference (one entry from session_search or lastEditRef), not a whole-conversation reference',
       'bad_argument',
     );
+  if (!Number.isSafeInteger(offset) || offset < 0)
+    refuse('offset must be a nonnegative integer', 'bad_argument');
   const view = await sessionView(ws, harness, 'show', ref);
   if (
     !('text' in view) ||

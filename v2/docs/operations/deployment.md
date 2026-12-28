@@ -6,12 +6,13 @@ This page is for running HermitCrab continuously on a personal Linux computer or
 
 | Requirement | Why it matters | Check |
 | --- | --- | --- |
-| Linux | File locking, the local socket and private-file handling are written for Linux. The installer refuses other systems. | `uname -s` |
+| Linux | File locking, the local socket and private-file handling are written for Linux. This beta supports recent 64-bit Linux on x86_64 or arm64; the installer refuses other systems. | `uname -s; uname -m` |
 | Node.js 22.19 or newer and npm | The program runs on Node.js. The installer uses an existing Node.js 22.19+ with npm, or downloads a verified private copy into the prefix when it is missing. | `node --version` (optional) |
 | util-linux `flock` | The single-writer lease is enforced with `flock`. | `command -v flock` |
 | A systemd user manager, for the service route | The supplied unit is a `systemd --user` unit, which needs no root access. | `systemctl --user status` |
 | A model you can use | No reply is possible without a configured model and, for hosted routes, explicit consent. | `hc doctor`; see [Choosing a model](../getting-started/choosing-a-model.md) |
-| Free disk space | The program and any private Node.js runtime are small, but conversation history, knowledge and backups grow. Keep room for backups. | `df -h ~` |
+| `curl` | The public one-line install command downloads the installer and archive; the installer also accepts `wget`. | `command -v curl` |
+| Free disk space | Plan for about 1 GB free for the program, bundled dependencies and an optional private Node.js runtime; conversation history, knowledge and backups grow over time. | `df -h ~` |
 
 HermitCrab needs no root access, no database server, no container runtime and no cloud account of its own. Docker is not a supported installation, and macOS and Windows are not supported. For the full prerequisite and first-run explanation, use [Installation](../getting-started/installation.md); this page does not repeat the wizard.
 
@@ -32,22 +33,32 @@ HermitCrab needs no root access, no database server, no container runtime and no
 
 DNS and outbound TCP 443 are normally required for the HTTPS endpoints and for `wss://` relays on port 443; the relay URL carries its own port. None of these destinations is a listener: an inbound firewall can stay closed.
 
-During installation, an HTTPS package URL contacts the host supplied by your inviter. If Node.js 22.19+ with npm is missing, the kit installer also contacts `nodejs.org` to download the verified private Node.js runtime. Installation does not contact a model provider or channel account.
+During installation, the installer contacts the pinned GitHub release URL for the package archive. If Node.js 22.19+ with npm is missing, it also contacts `nodejs.org` to download the verified private Node.js runtime. Installation does not contact a model provider or channel account.
 
 ## Install without a source checkout
 
-> **Private beta:** this distribution route is for the private beta. Public download hosting is not configured, so there is no public one-line install link. Obtain the installer and the built archive, or the archive URL and its 128-character SHA-512 digest, from the maintainer. Do not treat the archive as a public release.
+> **Public beta for Linux:** this distribution route is for the public beta on
+> x86_64 and arm64. Start with a fresh workspace; there is no migration from the
+> earlier Python product. The installer needs `curl`, util-linux `flock`, `tar`,
+> `gzip` and about 1 GB free, or an existing Node.js 22.19+ with `npm` instead of
+> the automatic Node.js download. macOS and Windows are not supported.
 
-The package is a built archive that bundles its production dependencies, so the target machine needs no checkout, compiler or dependency download. The normal path is one copy-pasted command in the folder containing the beta kit (`install.sh`, `SHA512SUMS` and the archive):
+The package is a built archive that bundles its production dependencies, so the
+target machine needs no checkout, compiler or dependency download. The normal path
+is one pasted command from the pinned
+[v0.2.0-beta.4 release](https://github.com/talvasconcelos/hermitcrab/releases/tag/v0.2.0-beta.4):
 
-```bash
-bash install.sh
+```sh
+(f=$(mktemp) && trap 'rm -f "$f"' EXIT && curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/talvasconcelos/hermitcrab/releases/download/v0.2.0-beta.4/install.sh -o "$f" && sh "$f")
 ```
 
-Other forms are available for a path, URL or contributor checkout:
+For manual download, get `install.sh`, `hermitcrab-0.2.0-beta.4.tgz` and
+`SHA512SUMS` from the release page, verify with
+`sha512sum --check SHA512SUMS`, and run `bash install.sh` in that folder. Other
+forms are available for a path, URL or contributor checkout:
 
 ```bash
-bash install.sh /absolute/path/hermitcrab-<version>.tgz
+bash install.sh /absolute/path/hermitcrab-0.2.0-beta.4.tgz
 bash install.sh HTTPS_URL EXPECTED_SHA512
 git clone https://github.com/talvasconcelos/hermitcrab.git
 cd hermitcrab/v2 && npm ci && npm run build && npm_config_prefix="$HOME/.local" npm link
@@ -55,8 +66,8 @@ cd hermitcrab/v2 && npm ci && npm run build && npm_config_prefix="$HOME/.local" 
 
 Use one installer form only. In order, the installer:
 
-1. Refuses a non-Linux operating system.
-2. Verifies the archive against the sibling `SHA512SUMS` entry when present. For the URL form, rejects anything but `https://`, requires `curl` or `wget` and `sha512sum`, and verifies the digest before installing anything.
+1. Refuses a non-Linux operating system and supports x86_64 and arm64.
+2. Uses the local sibling archive, the published release defaults, or the URL form. For a local archive with a sibling `SHA512SUMS`, checks the matching entry. For the URL form, rejects anything but `https://`, requires `curl` or `wget` and `sha512sum`, and verifies the digest before installing anything.
 3. Requires `flock` from util-linux. It uses `node` and `npm` when Node.js 22.19 or newer is already available; otherwise it downloads the official Node.js 24.16.0 build for x86_64 or arm64, checks its SHA-256 digest and unpacks it under `<prefix>/lib/hermitcrab/node`.
 4. Runs `npm install --global --prefix PREFIX --ignore-scripts --no-audit --no-fund` with the archive. The prefix is `HERMITCRAB_INSTALL_PREFIX` when set, otherwise `$HOME/.local`; a non-absolute prefix is refused.
 5. Verifies that `dist/cli.js` and `<prefix>/bin/hc` exist and that the launcher is executable. If a private Node.js runtime is present, `hc` and `hc-demo` become small launchers that use it, so they work without Node.js on `PATH`.
@@ -335,7 +346,7 @@ rm -rf ~/.local/lib/hermitcrab
 rm ~/.config/hermitcrab/gateway.env
 ```
 
-The `npm uninstall` command removes `hc` and `hc-demo` and the package under `~/.local/lib/node_modules/hermitcrab`. The `rm -rf ~/.local/lib/hermitcrab` line removes the optional private Node.js runtime that the kit installer may have added; omit it if you installed with your own Node.js or want a later reinstall to reuse it. The last line removes a stale token or debug setting from the service environment; keep the file instead if you will reinstall. The workspace, the assistant Nostr key and backups are not removed. Delete those deliberately, and only after a backup you have checked: removing the workspace removes your local memory, history and delivery state. If you installed to another prefix, use that prefix in these commands.
+The `npm uninstall` command removes `hc` and `hc-demo` and the package under `~/.local/lib/node_modules/hermitcrab`. The `rm -rf ~/.local/lib/hermitcrab` line removes the optional private Node.js runtime that the installer may have added; omit it if you installed with your own Node.js or want a later reinstall to reuse it. The last line removes a stale token or debug setting from the service environment; keep the file instead if you will reinstall. The workspace, the assistant Nostr key and backups are not removed. Delete those deliberately, and only after a backup you have checked: removing the workspace removes your local memory, history and delivery state. If you installed to another prefix, use that prefix in these commands.
 
 ## Supported and unverified
 
@@ -345,7 +356,8 @@ The `npm uninstall` command removes `hc` and `hc-demo` and the package under `~/
 | A custom prefix or workspace, using the drop-in shown above | Documented; verify with `systemctl --user status` and `journalctl`. |
 | Detached `hc gateway start` | Documented; no supervision, logs or boot start. |
 | A system-wide unit with `User=`, another init system or a container runtime | Not supported. |
-| macOS, Windows, or a public download URL | Not supported or not configured. |
+| Public release one-line or manual install on Linux x86_64 or arm64 | Supported distribution route. |
+| macOS, Windows or Docker | Not supported in this beta. |
 | A minimal host without `systemctl --user`, or without `node` on the service manager's `PATH` and without the installer's private runtime | Expect startup failure until the unit is corrected. |
 
 ## Related

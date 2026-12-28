@@ -8,17 +8,20 @@ HermitCrab is one program, `hc`, that you run as your normal user. It needs no r
 
 | Requirement | Why it matters | How to check |
 | --- | --- | --- |
-| Linux | HermitCrab's file locking, local socket and private-file handling are written for Linux. macOS and Windows are not supported. | `uname -s` |
+| Linux | HermitCrab's file locking, local socket and private-file handling are written for Linux. This beta supports recent 64-bit Linux on x86_64 or arm64; macOS and Windows are not supported. | `uname -s; uname -m` |
 | A terminal | Setup asks questions, hides your bot token or API key, and the first chat is a full-screen terminal interface. | Run the commands in a terminal, not from a desktop launcher. |
+| `curl` | The public one-line install command downloads `install.sh` and the archive. The installer also accepts `wget` when downloading the archive or Node.js. | `command -v curl` |
 | util-linux `flock` | One writer at a time is enforced with `flock` so two gateways cannot change the same workspace. | `command -v flock` |
-| Node.js 22.19 or newer and npm | The program runs on Node.js. If a suitable Node.js is already installed, the installer uses it. Otherwise the installer downloads a verified private copy into the install prefix, so you do not need to install Node.js yourself. | `node --version` (optional) |
-| Disk space | The program, its bundled dependencies and an optional private Node.js runtime need room; conversation history and knowledge grow over time. Plan for roughly 1 GB free as orientation, not a hard limit. | `df -h ~` |
+| `tar` and `gzip` | Unpack the verified private Node.js runtime when Node.js is missing. | `command -v tar; command -v gzip` |
+| Node.js 22.19 or newer and npm | The program runs on Node.js. If a suitable Node.js is already installed, the installer uses it. Otherwise the installer downloads a verified private copy for x86_64 or arm64 into the install prefix, so you do not need to install Node.js yourself. | `node --version` (optional) |
+| Disk space | The program, its bundled dependencies and an optional private Node.js runtime need room; conversation history and knowledge grow over time. Plan for about 1 GB free as orientation, not a hard limit. | `df -h ~` |
 
-The easy installer needs no manual prerequisite setup beyond Linux, `flock`, and
+The public installer needs no manual prerequisite setup beyond recent 64-bit Linux
+(x86_64 or arm64), `curl`, util-linux `flock`, `tar`, `gzip`, about 1 GB free and
 either an internet connection or an existing Node.js 22.19+ with `npm`. It also
-uses `tar`, `gzip`, `sha512sum` and either `curl` or `wget` when it verifies the
-archive or downloads Node.js; these are standard on normal Linux systems. If a
-required tool is missing, the installer stops with a message naming it.
+uses `sha512sum` and either `curl` or `wget` when it verifies the archive or
+downloads Node.js; these are standard on normal Linux systems. If a required
+tool is missing, the installer stops with a message naming it.
 
 If you prefer to manage Node.js yourself, install a current release from
 [nodejs.org](https://nodejs.org/en/download) or a version manager and confirm
@@ -34,21 +37,38 @@ Installing HermitCrab and keeping a workspace on your computer does not require 
 
 What can cost money is the model provider you choose. Hosted model requests are billed by that provider according to its own rates, and a paid plan, credits or a free allowance may be involved. Nothing is sent to a provider until you approve that exact model during setup. [Choosing a model](choosing-a-model.md) explains consent and provider billing in detail.
 
-## Get your beta kit first
+## Get the release files or use the one-line install
 
-Installation cannot start without the private-beta kit. Before you run anything, ask the person who invited you to the beta for these items and check them.
+> **Public beta for Linux.** Expect bugs. Test with noncritical data and verify important reminders. Choose your model through Pi. Model capabilities and costs vary. Hosted providers receive data you send them.
+>
+> Start fresh. Both versions use `~/.hermitcrab`. Stop the old gateway and services first. Rename the old folder to an unused backup name or delete it only if you intend to lose its contents. There is no migration. Start setup with the original path vacant. Never run both gateways on the same accounts. To roll back, stop the beta, move its folder aside and restore the old folder and Python service.
+
+The recommended installation is one command from the pinned
+[v0.2.0-beta.4 release](https://github.com/talvasconcelos/hermitcrab/releases/tag/v0.2.0-beta.4):
+
+```sh
+(f=$(mktemp) && trap 'rm -f "$f"' EXIT && curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/talvasconcelos/hermitcrab/releases/download/v0.2.0-beta.4/install.sh -o "$f" && sh "$f")
+```
+
+This downloads the installer, which downloads `hermitcrab-0.2.0-beta.4.tgz` and
+verifies its SHA-512 digest before installing anything.
+
+For a manual download, get these files from the same release tag:
 
 | Item | What it must be | How to check |
 | --- | --- | --- |
-| `install.sh` | The installer script from the same beta | `ls -l install.sh` shows a readable file next to the archive. |
-| Package archive | A `.tgz` named like `hermitcrab-0.2.0-beta.4.tgz`. The exact version must be the one your inviter names. | `ls -l hermitcrab-*.tgz` shows the file. |
-| `SHA512SUMS` | The checksum file supplied with the kit. The installer verifies the archive against it automatically. | `ls -l SHA512SUMS` shows a file with one line for the archive. |
-| SHA-512 digest | For an HTTPS URL only: exactly 128 hexadecimal characters, supplied with the URL. | A shorter or longer value is refused with `Expected a 128-character SHA-512 digest.` |
-| Model access | Your own OpenRouter account and API key. Keep it private. | Choose a model from Pi’s catalog in setup. |
+| `install.sh` | The installer script from the release tag. | `ls -l install.sh` shows a readable file next to the archive. |
+| Package archive | `hermitcrab-0.2.0-beta.4.tgz`. | `ls -l hermitcrab-0.2.0-beta.4.tgz` shows the file. |
+| `SHA512SUMS` | The checksum file from the same release page. | `sha512sum --check SHA512SUMS` prints `OK`. |
+| SHA-512 digest | For an explicit HTTPS URL only: exactly 128 hexadecimal characters. | A shorter or longer value is refused with `Expected a 128-character SHA-512 digest.` |
+| Model access | Your own OpenRouter account and API key, or another provider available through Pi. Keep it private. | Choose a model from Pi’s catalog in setup. |
 
-Stop here if any item is missing or unclear. Do not guess a download URL, a digest or an API key: ask your inviter.
-
-The package archive also contains `README.md`, `QUICKSTART.md`, `CHANGELOG.md`, the `docs/` folder and the `LICENSE` file, so a tester with only the archive can read the guides offline. After installation they are under the program directory (`docs/`, `README.md`, `QUICKSTART.md`, `CHANGELOG.md`, `LICENSE`).
+Put `install.sh`, `SHA512SUMS` and the archive in one folder. Never guess a
+download URL, digest or API key. The package archive also contains `README.md`,
+`QUICKSTART.md`, `CHANGELOG.md`, the `docs/` folder and the `LICENSE` file, so
+anyone with only the archive can read the guides offline. After installation they
+are under the program directory (`docs/`, `README.md`, `QUICKSTART.md`,
+`CHANGELOG.md`, `LICENSE`).
 
 ## What installation will place on your computer
 
@@ -68,53 +88,49 @@ The workspace is plain Markdown and JSON on your disk. It is not encrypted by th
 
 ## Install HermitCrab
 
-There are two supported ways to install. The beta kit is the easy path for normal
-users. The source checkout is for advanced users and contributors who already
-have Git, Node.js 22.19+ and npm.
+There are two supported ways to install. The release installer is the easy path
+for normal users. The source checkout is for advanced users and contributors who
+already have Git, Node.js 22.19+ and npm.
 
-### Easy install from the beta kit
+### Easy install with one pasted command
 
-> **Gate:** do not continue until [Get your beta kit first](#get-your-beta-kit-first) is complete: `install.sh`, `SHA512SUMS`, the archive, and a model plan.
+Open a terminal and copy-paste the one-line command from the previous section.
+It downloads the pinned release archive, verifies its SHA-512 checksum, installs
+HermitCrab, adds the prefix to your shell profile when needed, and starts the
+setup wizard. You do not need to type a version number, digest or archive path.
 
-Open a terminal in the folder that contains `install.sh`, `SHA512SUMS` and the
-`hermitcrab-*.tgz` archive, then copy-paste this single command:
+### Manual download and local kit
+
+If you prefer manual download, verify and run the files in one folder:
 
 ```bash
+sha512sum --check SHA512SUMS
 bash install.sh
 ```
 
 With no arguments, the installer finds the only `hermitcrab-*.tgz` archive next
 to `install.sh`, verifies it against `SHA512SUMS`, installs HermitCrab, adds the
-prefix to your shell profile when needed, and starts the setup wizard. You do not
-need to type a version number, digest or archive path.
-
-If you are not in that folder, pass the installer path:
+prefix to your shell profile when needed, and starts the setup wizard. You can
+also pass an archive path explicitly:
 
 ```bash
-bash /full/path/to/hermitcrab-kit/install.sh
-```
-
-You can also pass a local archive path explicitly:
-
-```bash
-bash install.sh /absolute/path/hermitcrab-<version>.tgz
+bash install.sh /absolute/path/hermitcrab-0.2.0-beta.4.tgz
 ```
 
 If a `SHA512SUMS` file sits next to that archive, the installer still checks its
 entry automatically. A relative archive path is resolved before the installer
 changes directories.
 
-### From an HTTPS URL and its digest
+### From an explicit HTTPS URL and its digest
 
 ```bash
 bash install.sh HTTPS_URL EXPECTED_SHA512
 ```
 
-`EXPECTED_SHA512` is the 128-character SHA-512 digest published or sent beside
-the archive; it is not a password. Obtain the URL and the digest from the same
-trusted source. The installer downloads over HTTPS only, writes the archive to a
-temporary directory, checks the digest with `sha512sum`, and only then runs npm.
-If the digest does not match, nothing is installed.
+`EXPECTED_SHA512` is the 128-character SHA-512 digest published beside the
+archive; it is not a password. The installer downloads over HTTPS only, writes
+the archive to a temporary directory, checks the digest with `sha512sum`, and only
+then runs npm. If the digest does not match, nothing is installed.
 
 The installer deliberately rejects `http://`, `ftp://` and `file://` URLs. For a
 downloaded file, save the archive and use the local-archive form instead.
@@ -141,12 +157,13 @@ workflow, disposable workspaces and tests.
 
 ### What the installer checks
 
-1. The operating system is Linux.
+1. The operating system is Linux with x86_64 or arm64 architecture.
 2. `HERMITCRAB_INSTALL_PREFIX`, if set, is an absolute path.
-3. The archive exists, or the HTTPS URL and valid 128-character hexadecimal
-   digest are present. For a local archive with a sibling `SHA512SUMS`, the
-   matching entry is checked. Only `https://` downloads are accepted.
-4. `flock` from util-linux is available.
+3. The archive is available from a local file, the published release defaults, or
+   the HTTPS URL and valid 128-character hexadecimal digest. For a local archive
+   with a sibling `SHA512SUMS`, the matching entry is checked. Only `https://`
+   downloads are accepted.
+4. `flock` from util-linux, `tar` and `gzip` are available.
 5. Node.js 22.19 or newer with `npm` is on `PATH`, or a verified private runtime
    is reused from `<prefix>/lib/hermitcrab/node`. If neither exists, the
    installer downloads the official Node.js 24.16.0 build for x86_64 or arm64,
@@ -303,11 +320,23 @@ After setup, the important files are:
 
 Everything under `identities/owner/` is yours to read and edit; everything under `system/hermitcrab/` is operational state. The complete and authoritative list is in [Workspace layout](../reference/workspace-layout.md). [Your first conversation](first-conversation.md) explains the three profile files and how to change them safely.
 
-## Private beta only
+## Public beta notes and Python workspace migration
 
-> **Beta only:** public download hosting is not configured, so there is no public one-line download link for a normal user yet. A private-beta installation uses the kit (`install.sh`, `SHA512SUMS` and the archive) from the maintainer, or an HTTPS URL whose SHA-512 digest you received from the same trusted source. The installer is built for Linux only; macOS and Windows installers do not exist, and Docker is not a supported installation. Do not distribute the archive or the installer as if they were a public release.
+This is a public beta for Linux on x86_64 and arm64. macOS and Windows installers
+do not exist, and Docker is not a supported installation. Expect bugs, use
+noncritical data and verify important reminders.
 
-For now, use only the archive or URL the maintainer gives you, and treat it as private-beta material rather than a public release.
+There is no migration from the earlier Python product. Both versions use
+`~/.hermitcrab`. To start fresh:
+
+1. Stop the old gateway and any Python services.
+2. Rename `~/.hermitcrab` to an unused backup name, or delete it only if you
+   intend to lose its contents.
+3. Start the beta installer with the original path vacant.
+4. Never run both gateways on the same accounts.
+
+To roll back, stop the beta, move its folder aside, and restore the old folder and
+Python service. The old files stay untouched while you use the beta.
 
 ## Uninstall and upgrade
 

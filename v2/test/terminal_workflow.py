@@ -131,8 +131,24 @@ def main():
             wait_for(step['expect'])
             output.append(screen.text())
         os.write(fd, b'/exit\r')
-        _, status = os.waitpid(pid, 0)
-        reaped = True
+        status = None
+        while True:
+            if select.select([fd], [], [], .1)[0]:
+                try:
+                    chunk = os.read(fd, 65536)
+                    if not chunk: break
+                    screen.feed(decoder.decode(chunk))
+                except OSError as error:
+                    if error.errno == errno.EIO: break
+                    raise
+            done, value = os.waitpid(pid, os.WNOHANG)
+            if done:
+                status = value
+                reaped = True
+                break
+        if not reaped:
+            _, status = os.waitpid(pid, 0)
+            reaped = True
         if os.waitstatus_to_exitcode(status): raise RuntimeError('terminal child failed')
         print(json.dumps(output))
     finally:

@@ -7167,16 +7167,6 @@
     {
       "file": "src/onboarding.ts",
       "symbol": "Onboarding.anonymous",
-      "kind": "regex-literal",
-      "operation": "regex",
-      "field": "pattern",
-      "fingerprint": "9614b4e714447b4a",
-      "occurrence": 1,
-      "note": "reviewed path, ID, schema, timestamp, control-character, URL/HTML or Markdown structural pattern"
-    },
-    {
-      "file": "src/onboarding.ts",
-      "symbol": "Onboarding.anonymous",
       "kind": "equality",
       "operation": "===",
       "field": "action",
@@ -10720,7 +10710,7 @@
       "kind": "lookup-array-inline",
       "operation": "includes",
       "field": "category",
-      "fingerprint": "b37a4f1a91c6235c",
+      "fingerprint": "8b55caebab503567",
       "occurrence": 1,
       "note": "task and goal category enums for editable title policy"
     },
@@ -11811,16 +11801,6 @@
       "operation": "!==",
       "field": "outcome",
       "fingerprint": "4e7a009a0fb0e4e3",
-      "occurrence": 1,
-      "note": "reviewed protocol tool/status comparison; structural, not natural-language matching"
-    },
-    {
-      "file": "src/pi/runtime.ts",
-      "symbol": "<module>.openRuntime.runTurn.anonymous.anonymous",
-      "kind": "equality",
-      "operation": "!==",
-      "field": "outcome",
-      "fingerprint": "9cc1a50198eba44d",
       "occurrence": 1,
       "note": "reviewed protocol tool/status comparison; structural, not natural-language matching"
     },
@@ -16042,6 +16022,246 @@
       "field": "pattern",
       "fingerprint": "7f6c99bd199f7357",
       "occurrence": 1,
+      "note": "reviewed path, ID, schema, timestamp, control-character, URL/HTML or Markdown structural pattern"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.proposeMemoryForget.anonymous",
+      "kind": "call",
+      "operation": "test",
+      "field": "pattern",
+      "fingerprint": "30be3ccd1a79ec22",
+      "occurrence": 1,
+      "note": "reviewed filesystem, Markdown, CLI/chat command, URL/HTML or schema protocol operation"
+    },
+    {
+      "file": "src/channel.ts",
+      "symbol": "<module>.runGateway.proposeMemoryForget.anonymous",
+      "kind": "regex-literal",
+      "operation": "regex",
+      "field": "pattern",
+      "fingerprint": "2abae59093db0cc4",
+      "occurrence": 1,
+      "note": "reviewed path, ID, schema, timestamp, control-character, URL or structural boundary"
+    },
+    {
+      "file": "src/memory/store.ts",
+      "symbol": "MemoryStore.anonymous",
+      "kind": "lookup-array-inline",
+      "operation": "includes",
+      "field": "array-literal",
+      "fingerprint": "1a0df060ab5709cf",
+      "occurrence": 2,
+      "note": "reviewed protocol tool/schema/status/HTML lookup table"
+    },
+    {
+      "file": "src/memory/store.ts",
+      "symbol": "MemoryStore.anonymous.anonymous",
+      "kind": "lookup-array-inline",
+      "operation": "includes",
+      "field": "array-literal",
+      "fingerprint": "770ed2b447ddb6e7",
+      "occurrence": 2,
+      "note": "reviewed protocol tool/schema/status/HTML lookup table"
+    },
+    {
+      "file": "src/memory/store.ts",
+      "symbol": "MemoryStore.anonymous.anonymous",
+      "kind": "lookup-array-inline",
+      "operation": "includes",
+      "field": "array-literal",
+      "fingerprint": "91415f7acfbb36bf",
+      "occurrence": 1,
+      "note": "reviewed protocol tool/schema/status/HTML lookup table"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.reminderRetry",
+      "kind": "equality",
+      "operation": "===",
+      "field": "kind",
+      "fingerprint": "65a912ddfa21728a",
+      "occurrence": 1,
+      "note": "reviewed protocol tool/schema/status/configuration enum comparison; structural, not natural-language matching"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.reminderRetry",
+      "kind": "equality",
+      "operation": "===",
+      "field": "kind",
+      "fingerprint": "a53aedcccbad3ec4",
+      "occurrence": 1,
+      "note": "reviewed protocol tool/schema/status/configuration enum comparison; structural, not natural-language matching"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.memoryRecordId",
+      "kind": "regex-literal",
+      "operation": "regex",
+      "field": "pattern",
+      "fingerprint": "ba1108bf6fa591a5",
+      "occurrence": 1,
+      "note": "reviewed path, ID, schema, timestamp, control-character, URL or structural boundary"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.retainsContent",
+      "kind": "equality",
+      "operation": "===",
+      "field": "tool",
+      "fingerprint": "57a4d2bb1f5b9f77",
+      "occurrence": 1,
+      "note": "reviewed protocol tool/schema/status/configuration enum comparison; structural, not natural-language matching"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.afterTools",
+      "kind": "equality",
+      "operation": "===",
+      "field": "kind",
+      "fingerprint": "29d6d5ae21a5b8b0",
+      "occurrence": 1,
+      "note": "reviewed protocol tool/schema/status/configuration enum comparison; structural, not natural-language matching"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.runTurn",
+      "kind": "equality",
+      "operation": "===",
+      "field": "name",
+      "fingerprint": "b64aa42e896b6e6b",
+      "occurrence": 1,
+      "note": "reviewed protocol tool/schema/status/configuration enum comparison; structural, not natural-language matching"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.runTurn",
+      "kind": "equality",
+      "operation": "===",
+      "field": "name",
+      "fingerprint": "16a208f18211ce86",
+      "occurrence": 1,
+      "note": "reviewed protocol tool/schema/status/configuration enum comparison; structural, not natural-language matching"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.runTurn.anonymous.anonymous",
+      "kind": "equality",
+      "operation": "===",
+      "field": "outcome",
+      "fingerprint": "edfdf2c1223d538c",
+      "occurrence": 1,
+      "note": "reviewed protocol tool/schema/status/configuration enum comparison; structural, not natural-language matching"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.runTurn",
+      "kind": "equality",
+      "operation": "===",
+      "field": "name",
+      "fingerprint": "b8b8fb710cc177fa",
+      "occurrence": 1,
+      "note": "reviewed protocol tool/schema/status/configuration enum comparison; structural, not natural-language matching"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.runTurn.anonymous",
+      "kind": "equality",
+      "operation": "===",
+      "field": "tool",
+      "fingerprint": "c41e6e8badf56b12",
+      "occurrence": 1,
+      "note": "reviewed protocol tool/schema/status/configuration enum comparison; structural, not natural-language matching"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.runTurn.anonymous",
+      "kind": "equality",
+      "operation": "===",
+      "field": "tool",
+      "fingerprint": "c41e6e8badf56b12",
+      "occurrence": 2,
+      "note": "reviewed protocol tool/schema/status/configuration enum comparison; structural, not natural-language matching"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.runTurn.anonymous",
+      "kind": "equality",
+      "operation": "===",
+      "field": "tool",
+      "fingerprint": "c41e6e8badf56b12",
+      "occurrence": 3,
+      "note": "reviewed protocol tool/schema/status/configuration enum comparison; structural, not natural-language matching"
+    },
+    {
+      "file": "src/onboarding.ts",
+      "symbol": "<module>.dropStyleLine",
+      "kind": "call",
+      "operation": "includes",
+      "field": "text",
+      "fingerprint": "d2348d8e356cab3c",
+      "occurrence": 1,
+      "note": "reviewed profile line-ending check; structural, not natural-language matching"
+    },
+    {
+      "file": "src/onboarding.ts",
+      "symbol": "<module>.dropStyleLine.anonymous",
+      "kind": "call",
+      "operation": "startsWith",
+      "field": "line",
+      "fingerprint": "59e4c704664d15de",
+      "occurrence": 1,
+      "note": "reviewed profile schema label check (Style:); structural, not natural-language matching"
+    },
+    {
+      "file": "src/overview.ts",
+      "symbol": "<module>.currentMemoryOutput",
+      "kind": "equality",
+      "operation": "===",
+      "field": "status",
+      "fingerprint": "13d7a70cd5ab13f7",
+      "occurrence": 1,
+      "note": "reviewed protocol status enum comparison; structural, not natural-language matching"
+    },
+    {
+      "file": "src/background.ts",
+      "symbol": "<module>.prepareSleep.allowedSaved.anonymous",
+      "kind": "call",
+      "operation": "startsWith",
+      "field": "ref",
+      "fingerprint": "9792f5813e189821",
+      "occurrence": 1,
+      "note": "reviewed filesystem, Markdown, CLI/chat command, URL/HTML or schema protocol operation"
+    },
+    {
+      "file": "src/background.ts",
+      "symbol": "<module>.prepareSleep",
+      "kind": "equality",
+      "operation": "===",
+      "field": "category",
+      "fingerprint": "51cbe033c660e137",
+      "occurrence": 1,
+      "note": "reviewed protocol enum/status/configuration/CLI value comparison"
+    },
+    {
+      "file": "src/pi/runtime.ts",
+      "symbol": "<module>.openRuntime.execute.anonymous",
+      "kind": "regex-literal",
+      "operation": "regex",
+      "field": "pattern",
+      "fingerprint": "29d61982a1dc92fd",
+      "occurrence": 1,
+      "note": "reviewed path, ID, schema, timestamp, control-character, URL/HTML or Markdown structural pattern"
+    },
+    {
+      "file": "src/stores.ts",
+      "symbol": "RecordStore.anonymous",
+      "kind": "regex-literal",
+      "operation": "regex",
+      "field": "pattern",
+      "fingerprint": "48d3562d2a96ff97",
+      "occurrence": 4,
       "note": "reviewed path, ID, schema, timestamp, control-character, URL/HTML or Markdown structural pattern"
     }
   ],

@@ -1398,6 +1398,20 @@ export class MemoryStore {
       }));
   }
 
+  recentFactTitles(limit = 12) {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 20)
+      refuse('invalid recent fact limit');
+    return this.visible('facts')
+      .map((fact) => ({ fact, mtime: stat(fact.path)?.mtimeMs ?? 0 }))
+      .sort((a, b) => b.mtime - a.mtime || b.fact.id.localeCompare(a.fact.id))
+      .slice(0, limit)
+      .map(({ fact }) => ({
+        id: fact.id,
+        title: fact.title,
+        revision: fact.revision,
+      }));
+  }
+
   // One category in a stable order (record ID, never title, mtime or readdir
   // order). The caller decides which statuses count as outstanding work.
   memoryList(category: Category) {
@@ -1460,12 +1474,13 @@ export class MemoryStore {
       refuse('invalid fact provenance');
     const category = input.category;
     const { due, priority } = scheduleFields(input.due, input.priority);
-    if (
-      (due !== undefined || priority !== undefined) &&
-      !['tasks', 'goals'].includes(category)
-    )
+    if (due !== undefined && !['tasks', 'goals'].includes(category))
       refuse(
-        'title corrections, due dates and priority apply to tasks and goals',
+        'due applies only to tasks and goals; omit due for this record category',
+      );
+    if (priority !== undefined && !['tasks', 'goals'].includes(category))
+      refuse(
+        'priority applies only to tasks and goals; omit priority for this record category',
       );
     const active = this.requireReadable();
     const dir = this.dir(category, true);
@@ -2674,9 +2689,26 @@ export class MemoryStore {
         ]),
       ),
       (fact) => {
-        if (changes && !['tasks', 'goals'].includes(fact.category))
+        if (
+          schedule.due !== undefined &&
+          !['tasks', 'goals'].includes(fact.category)
+        )
           refuse(
-            'title corrections, due dates and priority apply to tasks and goals',
+            'due applies only to tasks and goals; omit due for this record category',
+          );
+        if (
+          schedule.priority !== undefined &&
+          !['tasks', 'goals'].includes(fact.category)
+        )
+          refuse(
+            'priority applies only to tasks and goals; omit priority for this record category',
+          );
+        if (
+          schedule.title !== undefined &&
+          !['facts', 'tasks', 'goals'].includes(fact.category)
+        )
+          refuse(
+            'title changes apply only to facts, tasks and goals; this record title is fixed',
           );
         let next = body;
         if (chat?.append) {
@@ -2690,7 +2722,7 @@ export class MemoryStore {
             const target = chat.replace.trim();
             if (!target)
               refuse(
-                'Nothing changed. Set replace to one unique complete old paragraph or sentence from memory_inspect, and body to the new user text. Never replace the entire multi-paragraph record.',
+                'replace must be one unique complete old paragraph or sentence from memory_inspect; body is the replacement text.',
                 'bad_argument',
               );
             const paragraphs = parts.flatMap((part, index) =>
@@ -2711,7 +2743,7 @@ export class MemoryStore {
             });
             if (paragraphs.length + unitMatches.length !== 1)
               refuse(
-                'Nothing changed. Set replace to one unique complete old paragraph or sentence from memory_inspect, and body to the new user text. Never replace the entire multi-paragraph record.',
+                'replace must match one unique complete old paragraph or sentence from memory_inspect, not the new text; body is the replacement text. Use append to add new detail.',
                 'bad_argument',
               );
             const offsetOf = (index: number) =>
@@ -2746,7 +2778,7 @@ export class MemoryStore {
                 ).length;
                 if (count > oldCount(unit.text))
                   refuse(
-                    'Nothing changed. body replaces only the matched old sentence or paragraph; it must not repeat the record’s other sentences. Set body to the replacement text only, or to the whole record with every unchanged sentence byte-for-byte.',
+                    'body replaces only the matched old sentence or paragraph and must not repeat the record’s other sentences. Set body to the replacement text only, or to the whole record with every unchanged sentence byte-for-byte.',
                     'bad_argument',
                   );
               }
@@ -2758,7 +2790,7 @@ export class MemoryStore {
               const oldUnits = sentenceUnits(oldParagraph).length;
               if (oldUnits > 1 && sentenceUnits(body).length < oldUnits)
                 refuse(
-                  'Nothing changed. Replace one exact old sentence instead of the whole multi-sentence paragraph so its neighbours stay; set replace to that sentence from memory_inspect.',
+                  'Replace one exact old sentence instead of the whole multi-sentence paragraph so its neighbours stay; set replace to that sentence from memory_inspect.',
                   'bad_argument',
                 );
               const start = offsetOf(index);
@@ -2777,7 +2809,7 @@ export class MemoryStore {
             sentenceEditUnits(fact.body).length > 1
           ) {
             refuse(
-              'Nothing changed. Multi-sentence and multi-paragraph corrections require replace set to one unique complete old sentence or paragraph from memory_inspect.',
+              'This record has multiple sentences or paragraphs. Set replace to one unique complete old sentence or paragraph from memory_inspect and body to its replacement, or use append to add detail.',
               'bad_argument',
             );
           }

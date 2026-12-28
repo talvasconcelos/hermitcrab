@@ -329,7 +329,7 @@ A suspected key exposure needs a deliberate rotation. Deleting the key file is n
 8. Verify with `hc channels npub`, `hc channels status` and `hc gateway status`. The new npub is the assistant's new address.
 9. Give contacts the new npub and retire the old key deliberately. Keep the old npub only for recognising old messages; anyone who held the old key can decrypt messages encrypted to it.
 
-Your own public key and its binding do not change; only the assistant identity is rotated. If you cannot complete the rotation, keep the gateway stopped and ask your inviter or maintainer for help.
+Your own public key and its binding do not change; only the assistant identity is rotated. If you cannot complete the rotation, keep the gateway stopped and ask for help in the project issue tracker.
 
 ### Binding authorisation and restart behaviour
 

@@ -33,6 +33,7 @@ import { Reminders, reminderReceipts } from '../dist/reminders.js';
 import { MemoryStore } from '../dist/memory/store.js';
 import { openRuntime, prefixFor } from '../dist/pi/runtime.js';
 import { scriptedRef } from '../dist-test/scripted.js';
+import { RecordStore } from '../dist/stores.js';
 import { Refusal, sha, Workspace } from '../dist/workspace.js';
 import { isSleepRequest, sse } from './helpers.mjs';
 
@@ -1510,5 +1511,56 @@ test('an edited fact remains in Sleep evidence and survives restart and recall',
   );
   assert.ok(
     !restarted.recall('oat milk').some((row) => /oat milk/i.test(row.body)),
+  );
+});
+
+test('Sleep evidence supplies current profiles and requires duplicate checking', async (t) => {
+  const store = fixture(t);
+  writeFileSync(
+    join(store.ws.identityRoot, 'USER.md'),
+    '# User\n\n## About the person\n- Occupation: bicycle mechanic\n',
+  );
+  writeFileSync(
+    join(store.ws.identityRoot, 'IDENTITY.md'),
+    'Name: Maré\n# Identity\n\n## Onboarding Insights\n- Short warm replies.\n',
+  );
+  await seedAt(store, 'Please use short warm replies.');
+  const people = new RecordStore(store.ws, 'people');
+  people.create({
+    title: 'Joana',
+    body: 'Volunteer who comes on Wednesdays.',
+    source: 'owner:fixture',
+  });
+  new RecordStore(store.ws, 'lists').create({
+    title: 'Ferramentas',
+    body: '- [ ] pump\n',
+    source: 'owner:fixture',
+  });
+  await store.create({
+    category: 'tasks',
+    title: 'Oficina Aberta',
+    body: 'Oficina Aberta is on 2 May 2027.',
+    source: 'owner:fixture',
+  });
+  await seedAt(
+    store,
+    'Joana helps at Oficina Aberta and needs the pump on the Ferramentas checklist.',
+  );
+  const plan = await prepareSleep(store);
+  assert.ok(plan.prompt);
+  const evidence = JSON.parse(plan.prompt);
+  assert.match(evidence.profile.user, /Occupation: bicycle mechanic/);
+  assert.match(evidence.profile.identity, /Short warm replies/);
+  const saved = evidence.saved.map((row) => `${row.store}:${row.title}`);
+  assert.ok(saved.includes('people:Joana'), saved.join(','));
+  assert.ok(saved.includes('lists:Ferramentas'), saved.join(','));
+  assert.ok(saved.includes('tasks:Oficina Aberta'), saved.join(','));
+  assert.match(sleepInstructions, /Saved-memory check/);
+  assert.match(sleepInstructions, /evidence\.saved/);
+  assert.match(sleepInstructions, /Fidelity check/);
+  assert.match(sleepInstructions, /never swap or move details/i);
+  assert.match(
+    sleepInstructions,
+    /Never duplicate an existing note, profile entry or saved contact/,
   );
 });

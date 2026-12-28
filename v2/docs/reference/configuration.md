@@ -229,7 +229,7 @@ Only these keys are accepted. The server is exposed to the assistant as a deferr
 | `timezone` | IANA time zone, or `--clear` | current identity | `UTC` | Sets the identity time zone for reminders and the supplied local date. Takes effect for schedules created or advanced afterwards. |
 | `default-model` | registry name, or `--clear` | workspace | none | Sets `defaultModel`; affects new sessions only. Existing sessions keep their bound model. |
 | `hosted` | `PROVIDER/MODEL` or `off` | current identity | consent off | Adds one exact provider/model pair to the identity's hosted consent list, or revokes all consent with `off`. Include the provider even when the model ID contains a slash. Takes effect for the next model call. |
-| `background.sleep` | registry name, `--default` or `--off` | current identity | off | Select Sleep's model, follow the effective chat model, or disable Sleep. At most one request per local day after 30 idle minutes; input ≤24,000 chars, output ≤16,384 (see Sleep limits below) tokens, timeout 90s. Hosted use also requires hosted consent for combined chat, tool failures and relevant notes. Legacy extraction/reflection/journal keys are inert. |
+| `background.sleep` | registry name, `--default` or `--off` | current identity | off | Select Sleep's model, follow the effective chat model, or disable Sleep. At most one request per local day after 30 idle minutes; input ≤24,000 chars, output ≤16,384 (see Sleep limits below) tokens, timeout 240s. Hosted use also requires hosted consent for combined chat, tool failures and relevant notes. Legacy extraction/reflection/journal keys are inert. |
 | `interactive-max-turns` | positive integer, or `--clear` | workspace | `20` | Tool rounds per user-initiated turn, applied to the next request. Scheduled and maintenance work keep their own budgets. |
 
 `hc users hosted SLUG MODEL|off` and `hc users model SLUG NAME|--clear` make the same identity-level changes for another identity. `hc users add` creates an identity with hosted access disabled.
@@ -251,7 +251,7 @@ The same rule applies per identity with `hc users hosted SLUG off` followed by `
 | Interactive tool rounds | 20 per user-initiated turn |
 | Named models | up to 64 in `workspace.json` |
 | Model tuning entries | up to 64 pairs |
-| Sleep | off for every fresh and existing identity until explicitly configured; at most one attempt per identity per local day after 30 idle minutes; ≤24,000 input chars, ≤16,384 (see Sleep limits below) output tokens, 90s timeout |
+| Sleep | off for every fresh and existing identity until explicitly configured; at most one attempt per identity per local day after 30 idle minutes; ≤24,000 input chars, ≤16,384 (see Sleep limits below) output tokens, 240s timeout |
 | Hosted consent | off for every identity and model until granted |
 | Identity time zone | `UTC` when unset |
 | Gateway bindings | 1–100 |

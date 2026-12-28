@@ -19,6 +19,7 @@ import { MemoryStore } from '../dist/memory/store.js';
 import { Onboarding } from '../dist/onboarding.js';
 import { instructions } from '../dist/pi/guidance.js';
 import { openRuntime } from '../dist/pi/runtime.js';
+import { sessionView } from '../dist/pi/sessions.js';
 import { scriptedRef } from '../dist-test/scripted.js';
 import { RecordStore } from '../dist/stores.js';
 import { Refusal, Workspace } from '../dist/workspace.js';
@@ -438,6 +439,33 @@ test('local slash confirmations enter Pi conversation context for the next model
   assert.ok(
     context.includes('Created reminder 11111111-1111-4111-8111-111111111111'),
   );
+  const reader = await openRuntime(store, model, clock);
+  try {
+    const rows = await sessionView(ws, reader.harness, 'list');
+    assert.equal(rows.length, 1);
+    const exported = await sessionView(
+      ws,
+      reader.harness,
+      'export',
+      rows[0].ref,
+    );
+    assert.deepEqual(
+      exported.entries.map(({ kind, text }) => [kind, text]),
+      [
+        ['user', 'Hello.'],
+        ['assistant', 'Acknowledged.'],
+        ['user', '/confirm abc'],
+        [
+          'assistant',
+          'Created reminder 11111111-1111-4111-8111-111111111111 and linked the task.',
+        ],
+        ['user', 'What happened after my confirmation?'],
+        ['assistant', 'Acknowledged.'],
+      ],
+    );
+  } finally {
+    await reader.close();
+  }
 });
 
 test('persistent context keeps people before truncation and marks the clip', async (t) => {

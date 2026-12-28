@@ -10,6 +10,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { assistantNameTransition, MemoryStore } from './memory/store.js';
+import { piId } from './pi/sessions.js';
 import { directUserText } from './pi/provenance.js';
 import { correctedRecord, record } from './records.js';
 import { allow } from './policy.js';
@@ -55,11 +56,26 @@ type State = {
   turns: number;
   sessions: number;
   last_conversation: string | null;
+  seen_conversations?: string[];
   last_extraction_turn: number;
   learning_retry?: number;
   last_submission?: number;
   retried_submissions?: number[];
 };
+const validConversation = (id: unknown) => typeof id === 'string' && piId(id);
+
+// Older profiles tracked just the last conversation. Preserve their count.
+function sessionProgress(state: State, conversation?: string) {
+  const seen =
+    state.seen_conversations ??
+    (state.last_conversation ? [state.last_conversation] : []);
+  if (!conversation || seen.includes(conversation))
+    return { sessions: state.sessions, seen_conversations: seen };
+  return {
+    sessions: Math.min(maxSessions, state.sessions + Number(seen.length > 0)),
+    seen_conversations: [...seen, conversation].slice(-maxSessions),
+  };
+}
 const section = '## Onboarding Insights';
 const about = '## About the person';
 const normalize = (text: string) =>
@@ -67,6 +83,13 @@ const normalize = (text: string) =>
 const key = (text: string) => normalize(text).toLowerCase();
 const preferenceSource = / <!-- memory:([a-f0-9-]{36}) -->(?=\r?$)/u;
 const displayLine = (line: string) => line.replace(preferenceSource, '');
+const dropStyleLine = (text: string) => {
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  return text
+    .split(eol)
+    .filter((line) => !line.startsWith('Style:'))
+    .join(eol);
+};
 const printable = (text: string) => !/[\p{C}\p{Zl}\p{Zp}]/u.test(text);
 const count = (n: unknown, min: number, max: number): n is number =>
   typeof n === 'number' && Number.isSafeInteger(n) && n >= min && n <= max;
@@ -84,6 +107,7 @@ const fresh = (now: string): State => ({
   last_conversation: null,
   last_extraction_turn: 0,
   learning_retry: 0,
+  seen_conversations: undefined,
   retried_submissions: undefined,
 });
 
@@ -363,9 +387,14 @@ export class Onboarding {
         !count(s.last_extraction_turn, 0, s.turns) ||
         !count(s.learning_retry ?? 0, 0, recoveryLimit) ||
         (s.last_conversation !== null &&
-          (typeof s.last_conversation !== 'string' ||
-            !/^[1-9][0-9]{0,15}$/u.test(s.last_conversation) ||
-            !Number.isSafeInteger(Number(s.last_conversation)))) ||
+          !validConversation(s.last_conversation)) ||
+        (s.seen_conversations !== undefined &&
+          (!Array.isArray(s.seen_conversations) ||
+            s.seen_conversations.length > s.sessions ||
+            !s.seen_conversations.every(validConversation) ||
+            new Set(s.seen_conversations).size !==
+              s.seen_conversations.length ||
+            !s.seen_conversations.includes(s.last_conversation))) ||
         (s.last_submission !== undefined &&
           !count(s.last_submission, 1, Number.MAX_SAFE_INTEGER)) ||
         (s.retried_submissions !== undefined &&
@@ -408,6 +437,7 @@ export class Onboarding {
         last_conversation: null,
         last_extraction_turn: 0,
         learning_retry: 0,
+        seen_conversations: undefined,
         retried_submissions: undefined,
       });
     else if (action === 'pause') next.status = 'paused';
@@ -420,16 +450,7 @@ export class Onboarding {
   tier(conversation?: string) {
     try {
       const s = this.state();
-      const sessions = s
-        ? s.sessions +
-          Number(
-            Boolean(
-              conversation &&
-              s.last_conversation &&
-              conversation !== s.last_conversation,
-            ),
-          )
-        : 0;
+      const sessions = s ? sessionProgress(s, conversation).sessions : 0;
       if (
         s?.status === 'active' &&
         s.turns < maxTurns &&
@@ -916,6 +937,7 @@ export class Onboarding {
         eol +
         text.slice(before.length);
     }
+    if (!field) next = dropStyleLine(next);
     if (Buffer.byteLength(next) > profilePromptCaps[target])
       refuse('profile prompt limit reached');
     if (stat(seen)) return;
@@ -998,6 +1020,7 @@ export class Onboarding {
     const heading = tombstone?.heading ?? item?.heading ?? section;
     const items = managed(text, heading).bullets;
     let next = items;
+    let dropStyle = false;
     const store = new MemoryStore(this.ws);
     let sourceChange:
       | {
@@ -1035,6 +1058,7 @@ export class Onboarding {
         };
       }
       if (!items.includes(restored)) next = [...items, restored];
+      dropStyle = true;
       delete removed[id];
     } else {
       if (!item) refuse('profile insight not found');
@@ -1049,6 +1073,7 @@ export class Onboarding {
         refuse('invalid or suppressed profile replacement');
       if (replacement && this.id(target, replacement) === id)
         return { status: 'unchanged' };
+      dropStyle = Boolean(replacement);
       if (!['correct', 'reject', 'forget'].includes(args.action))
         refuse('unknown profile action');
       next = items.filter((line) => this.id(target, line) !== id);
@@ -1104,7 +1129,8 @@ export class Onboarding {
             }
           : { status: 'rejected' };
     }
-    const nextProfile = replaceManaged(text, next, heading);
+    let nextProfile = replaceManaged(text, next, heading);
+    if (dropStyle) nextProfile = dropStyleLine(nextProfile);
     const filled =
       heading === about
         ? next.filter((line) => !blankPersonalField(line))
@@ -1151,21 +1177,16 @@ export class Onboarding {
       )
         return;
       const turns = Math.min(maxTurns, state.turns + 1);
-      const sessions = Math.min(
-        maxSessions,
-        state.sessions +
-          Number(
-            Boolean(
-              state.last_conversation &&
-              state.last_conversation !== conversation,
-            ),
-          ),
+      const { sessions, seen_conversations } = sessionProgress(
+        state,
+        conversation,
       );
       const faded = turns >= maxTurns || sessions >= maxSessions;
       this.save({
         ...state,
         turns,
         sessions,
+        seen_conversations,
         last_conversation: conversation,
         last_submission: Math.max(last, submission),
         ...(retried ? { retried_submissions: [...retries, submission] } : {}),

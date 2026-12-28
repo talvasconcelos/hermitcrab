@@ -263,12 +263,16 @@ function calendarFields(local_time: unknown, days: unknown) {
     typeof local_time !== 'string' ||
     !/^([01]\d|2[0-3]):[0-5]\d$/u.test(local_time)
   )
-    refuse('use a calendar local time such as 09:00');
+    refuse('calendar local_time must be HH:MM such as 09:00');
   if (!Array.isArray(days) || !days.length || days.length > 7)
-    refuse('choose one or more distinct calendar weekdays');
+    refuse(
+      'calendar days must list one or more distinct weekdays from sun, mon, tue, wed, thu, fri, sat',
+    );
   const ordered = calendarWeekdays.filter((day) => days.includes(day));
   if (ordered.length !== days.length)
-    refuse('choose distinct weekdays from sun, mon, tue, wed, thu, fri, sat');
+    refuse(
+      'calendar days must contain only distinct weekdays from sun, mon, tue, wed, thu, fri, sat',
+    );
   return { local_time, days: ordered };
 }
 const weekday = (day: number) => calendarWeekdays[new Date(day).getUTCDay()];
@@ -312,9 +316,26 @@ function scheduleOf(input: ScheduleInput, tz: string, now: number): Schedule {
       at: iso(atTime(input.event_at, tz) - input.remind_before * 60_000),
     };
   }
-  if (input.kind === 'at' && input.seconds === undefined && !calendar)
+  if (input.kind === 'at') {
+    if (calendar)
+      refuse(
+        'invalid reminder schedule: kind "at" takes at or event_at/remind_before, not local_time or days; use kind "calendar" for a daily or weekday time',
+      );
+    if (input.seconds !== undefined)
+      refuse(
+        'invalid reminder schedule: kind "at" takes at, not seconds; use kind "every" for a fixed interval',
+      );
     return { kind: 'at', at: iso(atTime(input.at, tz)) };
-  if (input.kind === 'every' && input.at === undefined && !calendar) {
+  }
+  if (input.kind === 'every') {
+    if (calendar)
+      refuse(
+        'invalid reminder schedule: kind "every" takes seconds and cannot take local_time or days; use kind "calendar" with local_time and optional days for a daily or weekday pattern',
+      );
+    if (input.at !== undefined)
+      refuse(
+        'invalid reminder schedule: kind "every" takes seconds, not at; use kind "at" for one timestamp',
+      );
     const interval = seconds(input.seconds);
     return {
       kind: 'every',
@@ -322,11 +343,11 @@ function scheduleOf(input: ScheduleInput, tz: string, now: number): Schedule {
       first: iso(now + interval * 1000),
     };
   }
-  if (
-    input.kind === 'calendar' &&
-    input.at === undefined &&
-    input.seconds === undefined
-  ) {
+  if (input.kind === 'calendar') {
+    if (input.at !== undefined || input.seconds !== undefined)
+      refuse(
+        'invalid reminder schedule: kind "calendar" takes local_time and optional days, not at or seconds',
+      );
     const fields = calendarFields(
       input.local_time,
       input.days ?? [...calendarWeekdays],
@@ -342,7 +363,9 @@ function scheduleOf(input: ScheduleInput, tz: string, now: number): Schedule {
     }
     return { kind: 'calendar', ...fields, first_day: iso(day).slice(0, 10) };
   }
-  return refuse('invalid reminder schedule');
+  return refuse(
+    'invalid reminder schedule: use kind "at" with at (UTC ISO timestamp), kind "every" with seconds, or kind "calendar" with local_time and optional days',
+  );
 }
 
 type Schedule =

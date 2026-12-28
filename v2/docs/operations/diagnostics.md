@@ -74,7 +74,7 @@ Sleep      openrouter/deepseek/deepseek-v4.1-flash (online); last 2026-12-14 com
 Sessions   present
 Reminders  2 active, next 2026-01-31 09:00:00 UTC
 Gateway    2 binding(s); socket present
-Receipts   4
+Channel receipts 4
 ```
 
 The fields mean:
@@ -87,7 +87,7 @@ The fields mean:
 - **Sessions** — whether the durable database exists.
 - **Reminders** — number of active reminders and the next due time.
 - **Gateway** — number of remote channel bindings and local socket presence.
-- **Receipts** — the number of channel delivery receipts, not reminder receipts.
+- **Channel receipts** — the number of channel delivery receipts, not reminder receipts.
 
 `hc status --json` returns the same information with the `workspace`, `model`, `sessions`, `reminders`, `gateway`, `memory`, `background` and `sleep` keys. `memory.chat` is `on` or `off` independently of Sleep; `background` keeps the existing Sleep destination string for CLI compatibility. `sleep` contains `enabled`, `last` (`day`, `status`, `reason`, `request`, `model`, `usage`, `attempts`, `createdAt`, `applied`, `outcomes` and `evidence`), `pendingEvidence` and `nextEligibility` (`at`, `reason`). The last diagnosis remains visible after a later same-day budget tick. HermitCrab still keeps no aggregate spend report or local spend cap, so your provider's dashboard is the authority for usage and charges.
 
@@ -185,7 +185,7 @@ hc session failure SUBMISSION_REF
 - `session list` prints one reference per conversation with `live` or `archived` and an entry count.
 - `session show` prints the entries of one conversation, with their role and whether the conversation is live.
 - `session search` prints matching entries with their entry references.
-- `session export` prints a portable JSON export of one conversation.
+- `session export` prints a portable JSON export of one conversation, including local slash-command confirmations such as `/confirm` and `/undo` and their replies.
 - `session failure` prints a redacted report for an unanswered submission. It is available after a restart and contains the submission, correlation ID, outcome, provider/model and a fixed explanation. It does not contain the prompt or the reply.
 
 ```json

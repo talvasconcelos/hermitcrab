@@ -62,6 +62,8 @@ test('status reports chat memory and Sleep independently with Sleep off', async 
   assert.match(report.text, /Memory\s+chat: on \(facts, profiles, recall\)/);
   assert.match(report.text, /Sleep\s+off; no attempts yet/);
   assert.match(report.text, /next eligible never \(disabled\)/);
+  assert.match(report.text, /Channel receipts 0/);
+  assert.doesNotMatch(report.text, /^Receipts/m);
   assert.doesNotMatch(report.text, /Memory\s+off/);
   assert.doesNotMatch(report.text, /Memory\s+sleep:/);
 });

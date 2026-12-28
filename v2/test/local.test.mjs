@@ -1292,7 +1292,7 @@ test('a cut-off local answer is reported as incomplete once and keeps its tool e
   );
   assert.match(partial.text, /A fixture answer that ran out of room/);
   assert.equal(
-    partial.text.match(/This answer is incomplete/g)?.length,
+    partial.text.match(/The answer got cut off/g)?.length,
     1,
     'incomplete notice appears once',
   );
@@ -1314,7 +1314,7 @@ test('a cut-off local answer is reported as incomplete once and keeps its tool e
     '66666666-6666-4666-8666-666666666667',
     JSON.stringify({ cutoff: 'thinking' }),
   );
-  assert.match(silent.text, /reached its output limit while reasoning/);
+  assert.match(silent.text, /got cut off while thinking/);
   assert.doesNotMatch(silent.text, /inspect the session history/);
   assert.equal(
     JSON.parse(run(root, ['reminder', 'list', '--json']).stdout).length,
@@ -1503,7 +1503,7 @@ test('a resumed turn reports the same cut-off answer', async (t) => {
     ),
   );
   assert.match(resumed.text, /A fixture answer that ran out of room/);
-  assert.match(resumed.text, /This answer is incomplete/);
+  assert.match(resumed.text, /The answer got cut off/);
   const after = (await connection.command('status', [ref])).value;
   assert.deepEqual(after.model, model);
   assert.equal(after.state, 'incomplete');
@@ -3187,4 +3187,53 @@ test('terminal chat task links use host preview and confirm for cancel effect', 
     0,
   );
   assert.equal(store.show(other.id).status, 'open');
+});
+
+test('terminal chat forgets a saved record only after host preview and confirm', async (t) => {
+  const root = workspace(t);
+  const ws = new Workspace(root, 'alpha');
+  const store = new MemoryStore(ws);
+  const fact = await store.create({
+    category: 'facts',
+    title: 'Old nickname',
+    body: 'The old nickname is Captain Potato.',
+    source: 'owner:fixture',
+  });
+  await gateway(t, root);
+  const client = await connectLocal(ws);
+  t.after(() => client.close());
+  const { session } = await client.command('new', []);
+  let n = 0;
+  const ask = async (text) => {
+    const events = [];
+    const reply = await client.turn(
+      '40404040-4040-4040-8040-' + String(++n).padStart(12, '0'),
+      text,
+      { ref: session },
+      (event) => events.push(event),
+    );
+    return {
+      text: reply.text,
+      preview: events
+        .filter(({ type }) => type === 'guidance-warning')
+        .map(({ text: warning }) => warning)
+        .join('\n'),
+    };
+  };
+  const proposal = await ask(
+    JSON.stringify({
+      call: { name: 'memory_forget', arguments: { id: fact.id } },
+    }),
+  );
+  assert.match(proposal.preview, /Forget this saved record\?/);
+  assert.ok(proposal.preview.includes('Captain Potato'));
+  const confirm = proposal.preview.match(/\/confirm [a-f0-9]+/u)[0];
+  assert.equal(store.recall('Captain Potato').length, 1);
+  const forgotten = await ask(confirm);
+  assert.match(forgotten.text, /Forgotten/);
+  assert.equal(store.recall('Captain Potato').length, 0);
+  assert.throws(() => store.show(fact.id), /not found/i);
+  const restored = await ask('/undo');
+  assert.match(restored.text, /Restored/);
+  assert.equal(store.recall('Captain Potato').length, 1);
 });

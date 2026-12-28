@@ -69,7 +69,7 @@ For most style changes, simply describe the change and whether it is temporary.
 | Brevity | "Default to three or four sentences unless I ask for detail." | `USER.md` preference or `IDENTITY.md` Style line |
 | Technical depth | "Explain technical answers for a beginner, then add the exact terms." | `USER.md` preference or `IDENTITY.md` voice prose |
 
-The Style line is the shortest lever: it is read separately from the prose and appears in the assistant's own identity note. The Voice, Values and Operating principles sections are for richer instructions such as "ask before making assumptions" or "show the trade-off, not just the recommendation".
+The Style line is the shortest lever: it is read separately from the prose and appears in the assistant's own identity note. A later `Assistant voice` profile preference replaces that short Style line instead of leaving two conflicting styles. The Voice, Values and Operating principles sections are for richer instructions such as "ask before making assumptions" or "show the trade-off, not just the recommendation".
 
 You can change a temporary style at any time in the same conversation by asking again. A standing change can be corrected later with another ordinary message; see the next sections.
 

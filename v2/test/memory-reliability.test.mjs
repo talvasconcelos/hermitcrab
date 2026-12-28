@@ -246,7 +246,57 @@ test('reminder: a failed request cannot present a model success as the result', 
   }
 });
 
-test('reminder: a missing-time attempt and a later save have non-conflicting outcomes', async (t) => {
+test('reminder: a failed scheduled action cannot present a model success as the result', async (t) => {
+  const { ws, store } = fixture(t);
+  let step = 0;
+  mockProvider(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user' && step === 0) {
+      step = 1;
+      return sse(
+        { tool: 'tool_search', args: { query: 'schedule_action', limit: 1 } },
+        'tool_calls',
+      );
+    }
+    if (last.role === 'tool' && step === 1) {
+      step = 2;
+      return sse(
+        {
+          tool: 'schedule_action',
+          args: {
+            title: 'Check open tasks',
+            body: 'List my open tasks.',
+            kind: 'every',
+            seconds: 30,
+          },
+        },
+        'tool_calls',
+      );
+    }
+    if (last.role === 'tool') return sse('Scheduled every 30 seconds.');
+    return sse('No action.');
+  });
+  const runtime = await openRuntime(store, model, clock, undefined, {
+    authorize: () => {},
+    destination: 'a'.repeat(64),
+    surface: 'cli',
+  });
+  try {
+    const result = await runtime.turn({
+      request: 'scheduled-action-too-fast',
+      prompt: 'Check my open tasks every 30 seconds.',
+    });
+    assert.equal(result.status, 'done');
+    assert.equal(result.suppressAnswer, true);
+    assert.equal(result.receipt, 'Not saved.');
+    assert.match(result.warning ?? '', /at least five minutes/);
+    assert.deepEqual(new Reminders(ws, clock).list(), []);
+  } finally {
+    await runtime.close();
+  }
+});
+
+test('reminder: a missing-time attempt superseded by a later save shows only Saved', async (t) => {
   const { ws, store } = fixture(t);
   let attempts = 0;
   mockProvider(t, (request) => {
@@ -276,17 +326,81 @@ test('reminder: a missing-time attempt and a later save have non-conflicting out
       prompt: 'Remind me to check the green lantern tomorrow.',
     });
     assert.equal(result.status, 'done');
-    assert.equal(result.suppressAnswer, true);
-    assert.equal(
-      result.receipt,
-      'One reminder attempt failed. One reminder was saved or already existed. Check your reminders before retrying.',
-    );
+    assert.equal(result.suppressAnswer, undefined);
+    assert.equal(result.warning, undefined);
+    assert.equal(result.receipt, 'Saved.');
     const rows = new Reminders(ws, clock).list();
     assert.equal(rows.length, 1);
     assert.equal(rows[0].next_due_at, '2026-12-20T15:15:00.000Z');
   } finally {
     await runtime.close();
   }
+});
+
+test('reminder: calendar retry after an every-with-days refusal supersedes the failure and names the field', async (t) => {
+  const { ws, store } = fixture(t);
+  let step = 0;
+  let refusal = '';
+  mockProvider(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user') {
+      step = 1;
+      return sse(
+        {
+          tool: 'reminder_create',
+          args: {
+            title: 'Send invoices',
+            body: 'Send the invoices.',
+            kind: 'every',
+            days: ['mon'],
+            local_time: '09:00',
+          },
+        },
+        'tool_calls',
+      );
+    }
+    if (last.role === 'tool') {
+      if (step === 1) {
+        refusal = textOf(last);
+        step = 2;
+        return sse(
+          {
+            tool: 'reminder_create',
+            args: {
+              title: 'Send invoices',
+              body: 'Send the invoices.',
+              kind: 'calendar',
+              days: ['mon'],
+              local_time: '09:00',
+            },
+          },
+          'tool_calls',
+        );
+      }
+      return sse('Done — every Monday at 9.');
+    }
+    return sse('No action.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const result = await runtime.turn({
+      request: 'reminder-calendar-retry',
+      prompt: 'Remind me every Monday at 9am to send my invoices.',
+    });
+    assert.equal(result.status, 'done');
+    assert.equal(result.suppressAnswer, undefined);
+    assert.equal(result.warning, undefined);
+    assert.equal(result.receipt, 'Saved.');
+  } finally {
+    await runtime.close();
+  }
+  assert.match(refusal, /kind "every"/);
+  assert.match(refusal, /kind "calendar"/);
+  const rows = new Reminders(ws, clock).list();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].schedule?.kind, 'calendar');
+  assert.equal(rows[0].schedule?.local_time, '09:00');
+  assert.deepEqual(rows[0].schedule?.days, ['mon']);
 });
 
 test('reminder: separate failed requests remain visible after another save', async (t) => {
@@ -538,6 +652,26 @@ test('guidance keeps a small set of core behavior contracts', (t) => {
     [
       'research presentation stays bounded',
       /Summarize research in one short paragraph unless asked for detail/,
+    ],
+    [
+      'own name never becomes a user fact',
+      /own name is never a fact about the user/,
+    ],
+    [
+      'bulk cleanup lists changes before acting',
+      /cleanup or bulk memory changes[\s\S]*confirm that list before acting/,
+    ],
+    [
+      'contacts are found through person_profile',
+      /memory_recall omits contacts/,
+    ],
+    [
+      'ambiguous relationships ask or answer for both',
+      /two saved people or facts fit one relationship[\s\S]*ask which person is meant or answer for both/,
+    ],
+    [
+      'forget uses host confirmation',
+      /use memory_forget; the host previews it and requires user confirmation/,
     ],
   ])
     assert.match(prompt.fixed, pattern, label);
@@ -1453,7 +1587,7 @@ test('correction: ambiguous initials and lowercase boundaries never lose sibling
       'pi:t1',
       { append: false },
     ),
-    /Multi-sentence/,
+    /multiple sentences or paragraphs/,
   );
   await assert.rejects(
     store.correct(
@@ -1502,7 +1636,7 @@ test('correction: ambiguous initials and lowercase boundaries never lose sibling
       'pi:t3',
       { append: false },
     ),
-    /Multi-sentence/,
+    /multiple sentences or paragraphs/,
   );
   await store.correct(
     lower.id,
@@ -1654,6 +1788,165 @@ test('receipt: event_at retry matching the at instant prints only Saved', async 
   const rows = new Reminders(ws, clock).list();
   assert.equal(rows.length, 1);
   assert.equal(rows[0].next_due_at, '2026-12-20T15:15:00.000Z');
+});
+
+test('correction: replace without body and a multi-unit body name the required fields', async (t) => {
+  const { store } = fixture(t);
+  const record = await store.create({
+    category: 'facts',
+    title: "Kids' weekly schedule",
+    body: familyBody,
+    source: 'fixture:family',
+  });
+  const before = store.show(record.id);
+  let step = 0;
+  const hints = [];
+  mockProvider(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user') {
+      step = 1;
+      return sse(
+        {
+          tool: 'memory_correct',
+          args: {
+            id: record.id,
+            revision: before.revision,
+            replace: 'Piano is Monday.',
+            reason: 'Fix piano day.',
+          },
+        },
+        'tool_calls',
+      );
+    }
+    if (last.role === 'tool') {
+      hints.push(textOf(last));
+      if (step === 1) {
+        step = 2;
+        return sse(
+          {
+            tool: 'memory_correct',
+            args: {
+              id: record.id,
+              revision: before.revision,
+              body: 'Piano is Wednesday.',
+              reason: 'Fix piano day.',
+            },
+          },
+          'tool_calls',
+        );
+      }
+      return sse('I could not update that.');
+    }
+    return sse('No action.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const result = await runtime.turn({
+      request: 'correction-field-hints',
+      prompt: 'Piano is Wednesday.',
+    });
+    assert.equal(result.status, 'done');
+  } finally {
+    await runtime.close();
+  }
+  assert.match(hints[0], /replace requires body/);
+  assert.match(hints[1], /several sentences or paragraphs/);
+  assert.doesNotMatch(hints.join('\n'), /Nothing changed/);
+  assert.deepEqual(store.show(record.id), before);
+});
+
+test('facts reject priority with a field-specific refusal and allow retitling', async (t) => {
+  const { store } = fixture(t);
+  const record = await store.create({
+    category: 'facts',
+    title: "Sister's name is Ana",
+    body: 'My sister is called Ana.',
+    source: 'owner:fixture',
+  });
+  await assert.rejects(
+    store.correct(
+      record.id,
+      record.revision,
+      'My sister is called Ana.',
+      undefined,
+      'owner:fixture',
+      undefined,
+      { priority: 'p1' },
+    ),
+    /priority applies only to tasks and goals/,
+  );
+  await assert.rejects(
+    store.correct(
+      record.id,
+      record.revision,
+      'My sister is called Ana.',
+      undefined,
+      'owner:fixture',
+      undefined,
+      { due: '2027-01-01' },
+    ),
+    /due applies only to tasks and goals/,
+  );
+  const retitled = await store.correct(
+    record.id,
+    record.revision,
+    'My sisters are Vanessa and Marta.',
+    undefined,
+    'owner:fixture',
+    undefined,
+    { title: 'Sisters' },
+  );
+  assert.equal(retitled.status, 'corrected');
+  assert.equal(store.show(record.id).title, 'Sisters');
+  assert.equal(store.show(record.id).body, 'My sisters are Vanessa and Marta.');
+  const decision = await store.create({
+    category: 'decisions',
+    title: 'Chosen venue',
+    body: 'Use the community hall.',
+    source: 'owner:fixture',
+  });
+  await assert.rejects(
+    store.correct(
+      decision.id,
+      decision.revision,
+      'Use the community hall.',
+      undefined,
+      'owner:fixture',
+      undefined,
+      { title: 'Venue' },
+    ),
+    /title changes apply only to facts, tasks and goals/,
+  );
+});
+
+test('memory_inspect identifies a revision passed in place of a record id', async (t) => {
+  const { store } = fixture(t);
+  let hint = '';
+  mockProvider(t, (request) => {
+    const last = request.messages.at(-1);
+    if (last.role === 'user')
+      return sse(
+        { tool: 'memory_inspect', args: { id: 'a'.repeat(64) } },
+        'tool_calls',
+      );
+    if (last.role === 'tool') {
+      hint = textOf(last);
+      return sse('That is a revision, not a record id.');
+    }
+    return sse('No action.');
+  });
+  const runtime = await openRuntime(store, model, clock);
+  try {
+    const result = await runtime.turn({
+      request: 'inspect-revision-hint',
+      prompt: 'Inspect that record.',
+    });
+    assert.equal(result.status, 'done');
+  } finally {
+    await runtime.close();
+  }
+  assert.match(hint, /record ID \(UUID\), not a 64-character revision/);
+  assert.match(hint, /Use the id from memory_recall or memory_inspect/);
 });
 
 test('provenance: a sentence with a title abbreviation stays one unit', () => {

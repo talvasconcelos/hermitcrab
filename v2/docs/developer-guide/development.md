@@ -7,7 +7,7 @@ This page takes you from a fresh checkout to a working local build, a disposable
 | Requirement | Why | Check |
 | --- | --- | --- |
 | Linux | The runtime uses Linux process locking and Unix sockets. macOS and Windows are not supported. | `uname -s` |
-| Node.js 22.19 or newer | The package declares `engines.node >= 22.19.0`; the source checkout and tests need a supported Node.js (the kit installer supplies a private copy when it is missing). | `node --version` |
+| Node.js 22.19 or newer | The package declares `engines.node >= 22.19.0`; the source checkout and tests need a supported Node.js (the installer supplies a private copy when it is missing). | `node --version` |
 | npm | Installs dependencies and creates the local `hc` link. | `npm --version` |
 | util-linux `flock` | Enforces one writer per workspace. | `command -v flock` |
 | Bubblewrap (optional) | Runs the offline installer test in an isolated network namespace; the test skips if unavailable. | `command -v bwrap` |
@@ -183,9 +183,15 @@ bash install.sh "$PWD/hermitcrab-0.2.0-beta.4.tgz"
 
 The installer verifies a sibling `SHA512SUMS` when present, requires `flock`, uses Node 22.19+ with npm when available or downloads a verified private runtime, installs under `$HERMITCRAB_INSTALL_PREFIX` (default `~/.local`), verifies `dist/cli.js` and the `hc` launcher, and then either opens `hc` or prints the next commands. Set `HERMITCRAB_NO_WIZARD=1` to keep it from opening the wizard in a terminal and `HERMITCRAB_NO_PATH_SETUP=1` to avoid profile edits.
 
-> **Private beta:** the installer can verify an HTTPS download only when the caller supplies the 128-character SHA-512 digest published beside the archive. Public download hosting is not configured and no public one-line install address is advertised. Until that changes, this path is for private-beta testers and local archives.
+> **Release copy:** the published `install.sh` embeds the pinned HTTPS archive URL and SHA-512 digest as defaults, so running it with no arguments downloads and verifies the release archive (or still prefers a sibling local archive). Generate that copy from `install.sh` after packing and recording the digest:
+>
+> ```sh
+> node scripts/release-install.mjs https://github.com/talvasconcelos/hermitcrab/releases/download/v0.2.0-beta.4/hermitcrab-0.2.0-beta.4.tgz <128-char-sha512> /path/to/install.sh
+> ```
+>
+> Explicit local archive paths and `HTTPS_URL EXPECTED_SHA512` remain supported.
 
-Reinstalling replaces the program under the prefix. It does not touch the workspace, vault, model credentials or the assistant key. A package you built yourself is not signed; publish and verify the digest separately from the archive.
+Reinstalling replaces the program under the prefix. It does not touch the workspace, vault, model credentials or the assistant key. A package you built yourself is not signed; publish and verify the digest separately from the archive. The public beta supports Linux x86_64 and arm64 only and starts with a fresh workspace; there is no migration from the earlier Python product.
 
 ## Dependency baseline and upgrades
 

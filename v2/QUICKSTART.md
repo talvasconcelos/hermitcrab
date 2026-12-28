@@ -4,25 +4,29 @@ This guide takes you from "I have heard about HermitCrab" to a useful first
 conversation in about ten minutes. It covers installation, the setup wizard, your
 first conversation and one genuinely useful task. Everything else can wait.
 
-> **Private beta.** HermitCrab currently runs on Linux. There is no public
-> download page yet; the person who invited you will send the beta kit files. The
-> [private beta notes](#private-beta-installation) explain exactly what is still
-> missing for a public one-line download.
+> **Public beta for Linux.** Expect bugs. Test with noncritical data and verify
+> important reminders. Choose your model through Pi. Model capabilities and costs
+> vary. Hosted providers receive data you send them.
+>
+> Start fresh. Both versions use `~/.hermitcrab`. Stop the old gateway and
+> services first. Rename the old folder to an unused backup name or delete it only
+> if you intend to lose its contents. There is no migration. Start setup with the
+> original path vacant. Never run both gateways on the same accounts. To roll
+> back, stop the beta, move its folder aside and restore the old folder and Python
+> service.
 
 ## Install with one pasted command
 
-Put the beta kit files in one folder (for example `~/Downloads/hermitcrab-kit`).
-Open a terminal in that folder: on most Linux desktops, right-click the folder
-and choose **Open in Terminal**. Then copy-paste this single line and press
-Enter:
+Open a terminal and copy-paste this single line, then press Enter:
 
-```bash
-bash install.sh
+```sh
+(f=$(mktemp) && trap 'rm -f "$f"' EXIT && curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/talvasconcelos/hermitcrab/releases/download/v0.2.0-beta.4/install.sh -o "$f" && sh "$f")
 ```
 
 That is the whole installation. The script:
 
-- checks that `SHA512SUMS` matches the `hermitcrab-*.tgz` archive in the folder;
+- downloads the pinned `v0.2.0-beta.4` release archive and verifies its SHA-512
+  checksum before installing anything;
 - uses Node.js 22.19 or newer with `npm` if it is already installed, or
   downloads a verified private copy of Node.js into
   `~/.local/lib/hermitcrab/node` (no root or sudo needed);
@@ -30,19 +34,15 @@ That is the whole installation. The script:
 - adds `~/.local/bin` to your shell profile if it is not already on `PATH`;
 - starts the setup wizard so you can choose a model and your time zone.
 
-You only need Linux, a terminal, about 1 GB of free disk space and either an
-internet connection or an already installed Node.js 22.19+. `flock` from
-util-linux is also required; it is present on normal Linux systems.
-
-If `bash install.sh` says it cannot find the archive, make sure the terminal is
-in the folder that contains `install.sh`, the `hermitcrab-*.tgz` archive and
-`SHA512SUMS`. You can also pass the path from any folder:
-`bash /full/path/to/hermitcrab-kit/install.sh`.
+You need recent 64-bit Linux on x86_64 or arm64, a terminal, `curl`, util-linux
+`flock`, `tar`, `gzip`, about 1 GB of free disk space and either an internet
+connection or an already installed Node.js 22.19+ with `npm`. macOS and Windows
+are not supported in this beta.
 
 ### Advanced users and contributors: clone from source
 
 If you already have Git, Node.js 22.19+ and `npm`, and you want the source
-checkout instead of the beta kit:
+checkout instead of the release installer:
 
 ```bash
 git clone https://github.com/talvasconcelos/hermitcrab.git
@@ -57,32 +57,40 @@ hc
 [development guide](docs/developer-guide/development.md) covers the full
 contributor setup and test commands.
 
-## Get your beta kit first
+## Manual download and checksum verification
 
-Before you start, confirm that the person who invited you has given you all of
-these. If any item is missing, stop and ask them; you cannot get it from the
-documentation.
+If you prefer not to pipe a remote script to `sh`, download these files from the
+[v0.2.0-beta.4 release](https://github.com/talvasconcelos/hermitcrab/releases/tag/v0.2.0-beta.4):
 
 | Item | What to check |
 | --- | --- |
-| The installer script | A file named `install.sh`. |
-| The package archive | A file such as `hermitcrab-0.2.0-beta.4.tgz`. |
-| Integrity check | Get `SHA512SUMS` from the person who invited you through a trusted channel. |
-| Model | Use OpenRouter with your own API key. For example, try `deepseek/deepseek-v4.1-flash` or `thinkingmachines/inkling-2-mini`. |
-| About ten minutes | For installation and the first conversation. |
+| The installer script | `install.sh`, downloaded from the same release tag. |
+| The package archive | `hermitcrab-0.2.0-beta.4.tgz`. |
+| Integrity check | `SHA512SUMS` from the same release page. |
 
-Put the installer, checksum file and archive in the same folder. You will run the
-installer from that folder.
+Put the installer, checksum file and archive in one folder. Verify the archive
+and install it from that folder:
+
+```sh
+sha512sum --check SHA512SUMS
+bash install.sh
+```
+
+The installer finds the single `hermitcrab-*.tgz` archive next to it and verifies
+it against `SHA512SUMS` again before installing. To run it from elsewhere, pass
+the archive path: `bash /full/path/to/install.sh /full/path/to/hermitcrab-0.2.0-beta.4.tgz`.
+You can also use the explicit HTTPS form:
+`bash install.sh HTTPS_URL EXPECTED_SHA512`.
 
 ## What you need
 
 | Need | Details |
 | --- | --- |
-| Linux | A recent 64-bit Linux distribution (x86_64 or arm64). macOS and Windows are not supported yet. |
+| Linux | Recent 64-bit Linux on x86_64 or arm64. macOS and Windows are not supported in this beta. |
 | A terminal | Any terminal where you can type commands and answer prompts. |
-| Beta kit | `install.sh`, `SHA512SUMS` and the `hermitcrab-*.tgz` archive in one folder. |
-| Node.js | Optional: the installer uses Node.js 22.19+ with `npm` when present, or downloads a verified private copy automatically. No manual Node.js setup is needed. |
-| `flock` | Part of util-linux; normally already installed. Check with `flock --version` if in doubt. |
+| Basic tools | `curl` for the one-line install, util-linux `flock`, `tar` and `gzip`. |
+| Disk space | About 1 GB free for the program, bundled dependencies and optional private Node.js runtime. |
+| Node.js | Optional: the installer uses Node.js 22.19+ with `npm` when present, or downloads a verified private copy automatically for x86_64 or arm64. No manual Node.js setup is needed. |
 | A model provider | A hosted provider account and its API key, or a local OpenAI-compatible model server. See [Choosing a model](docs/getting-started/choosing-a-model.md). |
 | About ten minutes | The first conversation, not the whole product. |
 
@@ -104,22 +112,25 @@ HermitCrab itself is free. The model is not always free:
 ## Step 1 — Install HermitCrab
 
 This is a fresh installation. If you have an older Python workspace in
-`~/.hermitcrab`, stop its services, back it up and move it aside intact first.
-There is no import. Never run both programs against the same directory.
+`~/.hermitcrab`, stop its gateway and services, back it up and move it aside
+intact first. There is no import. Start setup with `~/.hermitcrab` vacant and
+never run both programs against the same directory or accounts.
 
-From the folder with the installer, checksum file and archive, copy-paste:
+Use the one-line command from above. To install from manually downloaded files,
+verify them and run the installer in their folder:
 
-```bash
+```sh
+sha512sum --check SHA512SUMS
 bash install.sh
 ```
 
-The installer finds the `hermitcrab-*.tgz` archive in that folder, checks it
-against `SHA512SUMS`, sets up Node.js if needed, installs HermitCrab and opens
-the setup wizard. If you pass an archive path instead
+The installer finds the `hermitcrab-*.tgz` archive, checks it against
+`SHA512SUMS`, sets up Node.js if needed, installs HermitCrab and opens the setup
+wizard. If you pass an archive path instead
 (`bash install.sh /path/to/hermitcrab-0.2.0-beta.4.tgz`), the installer still
 checks a `SHA512SUMS` file sitting next to it.
 
-If the person who invited you gave you an HTTPS URL and its digest instead:
+For an explicit HTTPS download and digest:
 
 ```sh
 bash install.sh HTTPS_URL EXPECTED_SHA512
@@ -132,10 +143,11 @@ archive. The installer refuses to continue if the digest does not match. Only
 
 ### What the installer does
 
-1. Checks that this is Linux and that util-linux `flock`, `tar` and `gzip` are
-   available.
-2. Verifies the archive against `SHA512SUMS` (or the supplied HTTPS digest)
-   before installing anything.
+1. Checks that this is Linux with x86_64 or arm64 and that util-linux `flock`,
+   `tar` and `gzip` are available.
+2. Downloads the pinned release archive when run from the published copy, or
+   uses the local archive, and verifies it against `SHA512SUMS` (or the supplied
+   HTTPS digest) before installing anything.
 3. Uses Node.js 22.19 or newer with `npm` when it is already installed.
    Otherwise it downloads the official Node.js 24.16.0 build for x86_64 or
    arm64, checks its SHA-256 digest, and unpacks a private copy under
@@ -340,36 +352,32 @@ never run a second bot poller on the same Telegram bot or the same Nostr identit
 | Symptom | First safe check |
 | --- | --- |
 | `hc: command not found` | Open a new terminal; the installer adds `~/.local/bin` to your profile. If it still fails, run `export PATH="$HOME/.local/bin:$PATH"`. |
-| `bash install.sh` says no archive was found | Open a terminal in the folder containing `install.sh`, `SHA512SUMS` and `hermitcrab-*.tgz`, or pass the archive path explicitly. |
+| The one-line install fails before downloading | Check `curl`, `flock`, `tar`, `gzip` and free disk space, then retry. For manual files, run `bash install.sh` in the folder containing `install.sh`, `SHA512SUMS` and `hermitcrab-*.tgz`, or pass the archive path explicitly. |
 | No model is configured | `hc doctor`, then `hc settings` or `hc setup`. |
 | Provider rejected the request | `hc doctor` checks configuration, not live access. Check the provider key and account, then retry. |
 | The assistant did not reply | `hc gateway status` and `hc status`; look at `hc audit list --limit 20`. |
 | A reminder did not arrive | `hc reminder list`, `hc reminder receipts`, and check that the gateway was running at the due time. |
 | A fact looks wrong | `hc list facts`, `hc show <ID> --json` for the revision, then `hc correct <ID> <REVISION> <TEXT>` (stop the gateway first) or ask in chat. |
 | A mutating command says `workspace already has a writer` | The gateway is running. Run `hc gateway stop`, repeat the command, then `hc gateway start`. Reads and the `forget`/`restore` commands work while it runs. |
-| Something else is wrong | Start with [Troubleshooting](docs/troubleshooting.md). In the beta, contact the person who invited you with `hc doctor`, `hc status` and, for delivery problems, `hc reminder receipts` output. Never include keys, tokens or message bodies. |
+| Something else is wrong | Start with [Troubleshooting](docs/troubleshooting.md). If you report an issue, include the output of `hc --version`, `hc doctor`, `hc status` and, for delivery problems, `hc reminder receipts`. Never include keys, tokens, message bodies or full logs. |
 
 The [troubleshooting guide](docs/troubleshooting.md) covers these symptoms in
 depth, and [Known limitations](docs/known-limitations.md) explains what the
 current release cannot do.
 
-## Private beta installation
+## Public beta notes
 
-This section is temporary and describes the current private beta only.
-
-The one-paste kit install above works today, but a public download URL does not
-exist yet because:
-
-- there is no public download hosting for the package archive;
-- the installer is meant to be downloaded from a trusted release page with a
-  published SHA-512 digest;
-- guided phone pairing, a desktop app and macOS/Windows installers are future work;
-- live Telegram and Nostr checks are still being run with real accounts.
-
-Until public hosting is configured, the person who invited you supplies the
-`install.sh`, `SHA512SUMS` and `hermitcrab-*.tgz` files, or an HTTPS URL plus its
-digest. When public hosting exists, the same installer command will work with
-that URL and digest instead. This section will be removed at that point.
+- Expect bugs. Test with noncritical data and verify important reminders.
+- This beta is Linux only on x86_64 and arm64; there is no macOS or Windows
+  support, and Docker is not a supported installation.
+- Start with a fresh workspace. There is no migration from the earlier Python
+  version. Move the old `~/.hermitcrab` folder aside and keep it for rollback.
+- Container results do not establish desktop, systemd, live channel or model
+  compatibility in every environment.
+- Report issues at <https://github.com/talvasconcelos/hermitcrab/issues> with the
+  installed `hc --version` output, channel, approximate time and time zone, what
+  you tried and what happened. Never send keys, tokens, the workspace or complete
+  logs.
 
 ## Next steps
 

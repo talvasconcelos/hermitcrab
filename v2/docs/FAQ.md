@@ -21,19 +21,23 @@ costs only your hardware and electricity. See
 
 ## What do I need to run it?
 
-A Linux computer or server, util-linux `flock`, a terminal, and either a
-provider account or a local model server. The beta-kit installer uses an existing
-Node.js 22.19+ with `npm`, or downloads a verified private copy for you, so you do
-not need to install Node.js manually. Building from source needs Node.js 22.19+
-and npm. Telegram needs a bot token and your numeric user ID; Nostr needs a
-NIP-17 client. See [Installation](getting-started/installation.md).
+Recent 64-bit Linux on x86_64 or arm64, a terminal, `curl`, util-linux `flock`,
+`tar`, `gzip`, about 1 GB of free disk space, and either a provider account or a
+local model server. The installer uses an existing Node.js 22.19+ with `npm`, or
+downloads a verified private copy for you, so you do not need to install Node.js
+manually. Building from source needs Node.js 22.19+ and npm. macOS and Windows
+are not supported in this beta. Telegram needs a bot token and your numeric user
+ID; Nostr needs a NIP-17 client. See
+[Installation](getting-started/installation.md).
 
 ## Which models can I use?
 
-HermitCrab supports the full range of models available through Pi. The beta matrix uses OpenRouter with `deepseek/deepseek-v4.1-flash` or
+HermitCrab supports the full range of models available through Pi. Model
+capabilities, tool reliability and costs vary. The beta acceptance matrix uses
+OpenRouter with `deepseek/deepseek-v4.1-flash` or
 `thinkingmachines/inkling-2-mini`. Other providers and model IDs are available but
-not certified on this platform. A local OpenAI-compatible server is supported in
-code but not certified. See
+not certified on every environment. A local OpenAI-compatible server is
+supported in code but not certified. See
 [Models and providers](advanced/models-and-providers.md).
 
 ## Does it work offline?
@@ -123,9 +127,9 @@ empty directory. See
 
 ## How do I update it?
 
-There is no public update channel yet. If you installed from a private-beta archive,
-install a newer archive the same way; reinstall replaces the program and leaves
-`~/.hermitcrab` untouched. Take a backup and read
+Install the newer release with its pinned installer or archive the same way;
+reinstall replaces the program and leaves `~/.hermitcrab` untouched. There is no
+automatic update channel. Take a backup and read
 [Upgrades](operations/upgrades.md) before changing versions.
 
 ## What if it forgets something or behaves oddly?
@@ -156,11 +160,14 @@ model. Retry later, or switch models with `/new NAME`. See
 
 ## How do I install it?
 
-For now the supported path is Linux with util-linux `flock`. The kit installer
-supplies a verified private Node.js runtime when Node.js 22.19+ is missing. A
-private-beta tester uses a kit (`install.sh`, `SHA512SUMS` and the built archive)
-or an HTTPS URL plus its SHA-512 digest. There is no public download link yet.
-See [Installation](getting-started/installation.md) and
+Use the pinned
+[v0.2.0-beta.4 release](https://github.com/talvasconcelos/hermitcrab/releases/tag/v0.2.0-beta.4)
+one-line install command on recent 64-bit Linux (x86_64 or arm64), or download
+`install.sh`, `SHA512SUMS` and `hermitcrab-0.2.0-beta.4.tgz` and run
+`bash install.sh`. The installer supplies a verified private Node.js runtime when
+Node.js 22.19+ is missing. It starts a fresh workspace; move an older Python
+`~/.hermitcrab` aside first because there is no migration. macOS and Windows are
+not supported. See [Installation](getting-started/installation.md) and
 [Known limitations](known-limitations.md).
 
 ## Does it support voice, email, a calendar or a web interface?
@@ -178,10 +185,11 @@ OS account or set `HERMITCRAB_NOSTR_KEY_FILE`. See
 
 ## How do I get help?
 
-Start with [Troubleshooting](troubleshooting.md). In the beta, contact the person or
-maintainer who invited you, attaching the output of `hc doctor`, `hc status` and,
-for delivery problems, `hc reminder receipts`. Remove tokens, private keys and
-message bodies first. Report security issues privately through the process in
+Start with [Troubleshooting](troubleshooting.md). Open an issue at
+<https://github.com/talvasconcelos/hermitcrab/issues> and attach the output of
+`hc --version`, `hc doctor`, `hc status` and, for delivery problems,
+`hc reminder receipts`. Remove tokens, private keys and message bodies first.
+Report security issues privately through the process in
 [Privacy and security](privacy-and-security.md#reporting-a-security-issue), not
 through ordinary support; do not open a public issue for a vulnerability.
 

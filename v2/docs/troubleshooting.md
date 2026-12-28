@@ -30,12 +30,14 @@ locks, reset the database or paste a token into chat as a first step.
 > change through the conversation, or run `hc gateway stop`, repeat the command,
 > then `hc gateway start`.
 
-> **Getting help in the beta:** if the checks on this page do not solve it, contact
-> the person or maintainer who invited you to the beta. Attach the output of
-> `hc doctor`, `hc status` and, for delivery problems, `hc reminder receipts`.
-> Never send tokens, private keys, message bodies or screenshots that show them.
-> Security issues use the repository's private reporting process
-> ([SECURITY.md](https://github.com/talvasconcelos/hermitcrab/blob/main/SECURITY.md)), not ordinary support.
+> **Getting help in the public beta:** if the checks on this page do not solve it,
+> open an issue at <https://github.com/talvasconcelos/hermitcrab/issues>. Attach
+> the output of `hc --version`, `hc doctor`, `hc status` and, for delivery
+> problems, `hc reminder receipts`. Never send tokens, private keys, message
+> bodies or screenshots that show them. Security issues use the repository's
+> private reporting process
+> ([SECURITY.md](https://github.com/talvasconcelos/hermitcrab/blob/main/SECURITY.md)),
+> not ordinary support.
 
 ## Installation failed
 
@@ -43,25 +45,28 @@ locks, reset the database or paste a token into chat as a first step.
   Node.js message, such as "No hermitcrab-*.tgz archive was found next to
   install.sh.", "Package SHA-512 digest does not match.", "Install curl or wget
   first" or "The downloaded Node.js archive failed its checksum check".
-- **Safe check.** Run the installer from the folder containing `install.sh`,
-  `SHA512SUMS` and the archive, or pass the archive path:
-  `bash install.sh /absolute/path/archive.tgz`. Check `uname -s`,
-  `command -v flock`, `ls -l "${HERMITCRAB_INSTALL_PREFIX:-$HOME/.local}/bin/hc"`.
-- **Recovery.** The easy installer supplies Node.js 22.19+ privately when it is
-  missing, so normally you only need Linux, `flock`, `tar` and `gzip`, plus
-  `curl` or `wget` for downloads. If the archive digest does not match, stop and
-  ask your inviter for a fresh kit through a trusted channel; never bypass the
-  check. For a local archive, keep `SHA512SUMS` in the same folder. Use
+- **Safe check.** Re-run the pinned one-line command, or run the installer from
+  the folder containing `install.sh`, `SHA512SUMS` and the archive, or pass the
+  archive path: `bash install.sh /absolute/path/archive.tgz`. Check `uname -s`,
+  `uname -m`, `command -v curl flock tar gzip`,
+  `ls -l "${HERMITCRAB_INSTALL_PREFIX:-$HOME/.local}/bin/hc"`.
+- **Recovery.** The installer supplies Node.js 22.19+ privately for x86_64 or
+  arm64 when it is missing, so normally you only need recent 64-bit Linux,
+  `curl`, `flock`, `tar`, `gzip` and about 1 GB free. If the archive digest does
+  not match, download `install.sh`, `hermitcrab-0.2.0-beta.4.tgz` and
+  `SHA512SUMS` again from the pinned release page; never bypass the check. For a
+  local archive, keep `SHA512SUMS` in the same folder. Use
   `HERMITCRAB_NO_PATH_SETUP=1` to skip shell profile edits and
   `HERMITCRAB_NO_WIZARD=1` for unattended installs.
 - **Verify and escalate.** Check `command -v hc` after opening a new terminal and
-  run `hc --help`; escalate if the installer reports a missing `dist/cli.js` or
-  launcher after a clean reinstall.
+  run `hc --help`; open an issue if the installer reports a missing `dist/cli.js`
+  or launcher after a clean reinstall.
 
-> **Private beta:** independent installation from a public link is not available
-> yet. Testers receive the kit (`install.sh`, `SHA512SUMS` and the built archive)
-> and run `bash install.sh` in that folder, or use an HTTPS URL with its
-> 128-character SHA-512 digest. See
+> **Public beta for Linux:** install from the
+> [v0.2.0-beta.4 release](https://github.com/talvasconcelos/hermitcrab/releases/tag/v0.2.0-beta.4)
+> with the one-line command, or download `install.sh`, `SHA512SUMS` and
+> `hermitcrab-0.2.0-beta.4.tgz` and run `bash install.sh` in that folder. An old
+> Python workspace must be moved aside first; there is no migration. See
 > [Installation](getting-started/installation.md).
 
 ## `hc` command not found

@@ -171,7 +171,7 @@ test('OpenRouter uses a bounded native reply budget and keeps reported cache acc
     );
     assert.equal(headers.get('x-openrouter-categories'), 'productivity,agent');
     assert.equal(init.redirect, 'error');
-    assert.equal(JSON.parse(init.body).max_completion_tokens, 2048);
+    assert.equal(JSON.parse(init.body).max_completion_tokens, 16384);
     const chunk = {
       id: 'bounded',
       object: 'chat.completion.chunk',
@@ -308,9 +308,9 @@ test('named model tuning applies to interactive requests and clears on the same 
     [false, 'low', 8192],
     [false, 'low', 8192],
     [false, 'low', 8192],
-    [false, 'low', 2048],
-    [false, 'none', 2048],
-    [false, 'high', 2048],
+    [false, 'low', 16384],
+    [false, 'none', 16384],
+    [false, 'high', 16384],
   ]);
 });
 
@@ -981,7 +981,7 @@ test('free router defaults to low reasoning and denies unauthorized identities b
     assert.equal(init.redirect, 'error');
     const body = JSON.parse(init.body);
     assert.equal(body.model, 'openrouter/free');
-    assert.equal(body.max_completion_tokens, 2048);
+    assert.equal(body.max_completion_tokens, 4096);
     assert.deepEqual(body.reasoning, { effort: 'low' });
     assert.match(init.body, /ALPHA-CANARY/);
     assert.doesNotMatch(init.body, /BETA-CANARY/);

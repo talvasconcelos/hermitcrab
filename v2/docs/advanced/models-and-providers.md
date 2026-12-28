@@ -2,7 +2,7 @@
 
 This page explains how HermitCrab talks to a model: how providers and credentials are configured, how named models and per-identity selections work, how to tune reasoning and reply size, and what data leaves the workspace on each kind of request. It is for technically inclined owners who are comfortable with API keys, model catalogs and terminal commands. Exact command syntax is in the [Command reference](../reference/commands.md); the consolidated privacy story is in [Privacy and security](../privacy-and-security.md).
 
-> **Private beta:** Hosted providers are the supported route for this release, but public distribution and a general installer are not available yet. This page assumes HermitCrab is installed. Never paste a provider key, bot token or private key into chat, a record, a screenshot or a support message.
+> **Public beta:** This Linux beta supports any model available through Pi. Model capabilities, tool reliability and costs vary, and hosted providers receive data you send them. This page assumes HermitCrab is installed. Never paste a provider key, bot token or private key into chat, a record, a screenshot or a support message.
 
 ## The moving parts
 
@@ -135,7 +135,7 @@ Tuning applies from the next interactive turn, including in an existing conversa
 
 Two provider-level defaults are worth knowing:
 
-- Online OpenRouter replies use at most 2048 output tokens unless you tuned a different ceiling or the model's own maximum is lower. The catalog maximum is not used as the reply budget, because routed endpoints can reject very large budgets.
+- Online OpenRouter replies use at most 16,384 output tokens unless you tuned a different ceiling or the model's own maximum is lower. The catalog maximum is not used as the reply budget, because routed endpoints can reject very large budgets.
 - Reflection jobs use at most 2048 output tokens and wait up to 90 seconds. See [Memory and learning](memory-and-learning.md).
 
 ## Choosing a model for a conversation

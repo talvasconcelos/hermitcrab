@@ -154,7 +154,7 @@ Scheduled actions run in a restricted mode so a schedule cannot quietly become a
 - Only read-only workspace tools are offered: outstanding work, memory inspection and recall, store and checklist reads, and project follow-ups. No memory writes, no journal, no shell execution, no web search, no MCP, no file writes, no subagents.
 - The turn has a three-tool-round ceiling and a 45-second timeout. Output is capped at 4000 characters; a longer report is truncated with an explicit notice.
 - Delegated background tasks are tool-free and use their own instruction.
-- Model tuning does not apply to scheduled turns. Routed OpenRouter requests still use their default reply budget of 2048 output tokens.
+- Model tuning does not apply to scheduled turns. Routed OpenRouter requests still use their default reply budget of 16,384 output tokens, capped by the model's catalog maximum.
 - The scheduled destination, hosted consent and suppression state are rechecked before the request, and suppressed content is filtered from the output. If anything changed, the occurrence fails rather than sending stale or unauthorised content.
 
 ## Approvals and cost
@@ -162,7 +162,7 @@ Scheduled actions run in a restricted mode so a schedule cannot quietly become a
 Scheduled work consumes model requests, and those requests bill your provider when the model is hosted. Practical implications:
 
 - Each scheduled action occurrence is one scheduled model turn, which can include up to three tool rounds and therefore more than one provider request; it also sends a message.
-- Sleep makes at most one model request per identity per local day, only after 30 minutes idle, with a 24,000-character input cap, a 16,384-token output cap and a 90-second limit; empty, unchanged or waiting work makes no request. Legacy extraction/reflection/journal jobs never run. Sleep requests low reasoning when supported. Lower model limits still apply.
+- Sleep makes at most one model request per identity per local day, only after 30 minutes idle, with a 24,000-character input cap, a 16,384-token output cap and a 240-second limit; empty, unchanged or waiting work makes no request. Legacy extraction/reflection/journal jobs never run. Sleep requests low reasoning when supported. Lower model limits still apply.
 - Hosted consent for the selected model is required at execution time. If you revoke consent, subsequent scheduled turns fail rather than quietly switching to another model.
 - A local pinned model keeps work local; a hosted pinned model sends the stored instruction and tool results to that provider.
 - You do not approve individual occurrences. Create, pause or cancel the schedule, and use `--off` for learning jobs you do not want. Purges and irreversible file changes cannot be scheduled.

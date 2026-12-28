@@ -679,6 +679,12 @@ test('naming and profile changes require current explicit scope and exact revisi
     );
     assert.equal(existsSync(join(f.alpha, 'IDENTITY.md')), false);
   }
+  const naming = 'Vou chamar-te Maré. Prefiro respostas breves.';
+  assert.match(
+    await ask(naming, 'assistant_name', { name: 'Maré', style: 'Concise' }),
+    /retry assistant_name with name only/,
+  );
+  assert.equal(existsSync(join(f.alpha, 'IDENTITY.md')), false);
   assert.equal(
     await ask('/name Pebble | Concise', 'assistant_name', {
       name: 'Pebble',
@@ -784,8 +790,16 @@ test('onboarding counts settled sessions once and still fades the first-contact 
   onboarding.settle('2', 3);
   assert.equal(onboarding.tier('2'), 'brief');
   assert.equal(onboarding.tier('3'), 'brief');
-  onboarding.settle('3', 4);
+  const resumed = new Onboarding(new Workspace(f.root, 'alpha'), clock);
+  resumed.settle('1', 4);
+  assert.equal(json(f.state).sessions, 2);
+  assert.equal(json(f.state).turns, 4);
+  resumed.settle('3', 5);
   assert.equal(json(f.state).sessions, 3);
+  resumed.control('reset');
+  resumed.settle('2', 6);
+  resumed.settle('1', 7);
+  assert.equal(json(f.state).sessions, 2);
   assert.equal(json(f.state).status, 'active');
 });
 
@@ -3144,6 +3158,10 @@ test('daily review promotes sourced preferences and preserves owner changes thro
     assert.match(
       JSON.stringify(request.messages),
       /one enduring USER\.md routine\/preference/u,
+    );
+    assert.match(
+      JSON.stringify(request.messages),
+      /at most 12 facts and 12 merges/,
     );
     const evidence = sleepEvidence(request);
     const call = sleepCalls++;

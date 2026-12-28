@@ -663,7 +663,7 @@ export function humanStatus(report: Awaited<ReturnType<typeof statusReport>>) {
     `Sessions   ${report.sessions}`,
     `Reminders  ${report.reminders.active} active${report.reminders.next ? `, next ${report.reminders.next}` : ''}`,
     `Gateway    ${report.gateway.configured ? `${report.gateway.bindings} binding(s)` : (report.gateway.note ?? 'not configured')}; socket ${report.gateway.socket}`,
-    `Receipts   ${report.gateway.receipts}`,
+    `Channel receipts ${report.gateway.receipts}`,
   ];
   return lines.join('\n');
 }

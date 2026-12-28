@@ -163,7 +163,7 @@ Each identity has its own private directory, `system/hermitcrab/<identity>/`. Ta
 | `~/.hermitcrab-nostr/<workspace-id>.key` | The assistant's Nostr secret key, mode `0600`. | No — back it up separately and keep it private. |
 | `~/.config/hermitcrab/gateway.env` | Optional environment file for the systemd user unit, mode `0600`. | No |
 | Installed program (`~/.local/lib/node_modules/hermitcrab`, `~/.local/bin/hc`, `~/.local/bin/hc-demo`) | The executable. | No |
-| Optional private Node.js runtime (`~/.local/lib/hermitcrab/node`) | Created by the kit installer when Node.js 22.19+ was missing; the `hc` launchers use it. Reinstalling reuses it. | No |
+| Optional private Node.js runtime (`~/.local/lib/hermitcrab/node`) | Created by the installer when Node.js 22.19+ was missing; the `hc` launchers use it. Reinstalling reuses it. | No |
 | Shell profile lines (`~/.profile`, `~/.bashrc`, `~/.zshrc` and similar) | The installer adds `<prefix>/bin` to `PATH` once when it is missing. Set `HERMITCRAB_NO_PATH_SETUP=1` to skip. | No |
 | A backup destination you choose | Operational clone or encrypted archive. | Not part of the live workspace |
 

@@ -37,7 +37,7 @@ import { refuse } from './workspace.js';
 const help = [
   'Commands: /new [MODEL], /model MODEL, /resume, /name NAME [| STYLE],',
   '/profile show [TARGET] | correct TARGET ID REVISION BULLET | reject|forget|restore TARGET ID REVISION,',
-  '/review [N] to check pending memories, /review N 1|2|3 to replace, keep both or dismiss, /confirm TOKEN to approve a pending proposal, /cancel to stop, /status, /exit. Enter sends. Alt+Enter, Ctrl+J or a trailing backslash before Enter adds a line.',
+  '/review [N] to check pending memories, /review N 1|2|3 to replace, keep both or dismiss, /confirm TOKEN to approve a pending proposal, /undo to restore a just-forgotten fact, /cancel to stop, /status, /exit. Enter sends. Alt+Enter, Ctrl+J or a trailing backslash before Enter adds a line.',
 ].join(' ');
 const clean = (text: string) =>
   text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu, '');
@@ -376,6 +376,7 @@ export async function interactiveChat(
     try {
       if (
         text.startsWith('/') &&
+        text !== '/undo' &&
         !/^\/(?:review|cancel|confirm)(?:\s|$)/u.test(text)
       ) {
         const [name, ...values] = text.slice(1).split(/\s+/u);

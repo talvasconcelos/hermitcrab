@@ -376,6 +376,7 @@ function withProviderFailureDiagnostic<T extends object>(
 }
 
 export const providerRequestTimeoutMs = 90_000;
+export const sleepRequestTimeoutMs = 240_000;
 
 export function classifyProviderFailure(error: unknown): {
   kind: ProviderFailureKind;

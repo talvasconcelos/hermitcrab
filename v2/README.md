@@ -13,9 +13,16 @@ Most AI chats start from scratch. HermitCrab is built around continuity: the
 things you tell it about yourself, your projects and the way you like to be helped
 stay available, and you remain in control of them.
 
-> HermitCrab is in a private beta. It runs on Linux and is installed from a
-> kit supplied to testers with one copy-pasted command. There is no public
-> download link yet. See [Getting started](#getting-started).
+> **Public beta for Linux.** Expect bugs. Test with noncritical data and verify
+> important reminders. Choose your model through Pi. Model capabilities and costs
+> vary. Hosted providers receive data you send them.
+>
+> Start fresh. Both versions use `~/.hermitcrab`. Stop the old gateway and
+> services first. Rename the old folder to an unused backup name or delete it only
+> if you intend to lose its contents. There is no migration. Start setup with the
+> original path vacant. Never run both gateways on the same accounts. To roll
+> back, stop the beta, move its folder aside and restore the old folder and Python
+> service. See [Getting started](#getting-started).
 
 ## What it feels like
 
@@ -125,13 +132,13 @@ information into any assistant.
 
 ## What you need
 
-- **Linux.** HermitCrab currently supports Linux. macOS and Windows are not
-  supported yet.
-- **The standard `flock` utility** from util-linux, present on normal Linux
-  systems.
-- **Node.js 22.19 or newer with `npm`** if you install from source. From the
-  beta kit, the installer uses an existing Node.js 22.19+ or downloads a
-  verified private copy for you, so no manual Node.js setup is needed.
+- **Linux.** A recent 64-bit Linux system on x86_64 or arm64. macOS and Windows
+  are not supported in this beta.
+- **Standard tools.** `curl`, util-linux `flock`, `tar`, `gzip` and about 1 GB of
+  free disk space.
+- **Node.js 22.19 or newer with `npm`** if you install from source. The installer
+  uses an existing Node.js 22.19+ with `npm` or downloads a verified private copy
+  for x86_64 or arm64, so no manual Node.js setup is needed.
 - **A model provider.** The supported and tested setup is a hosted provider with
   an API key. You can also point HermitCrab at a local OpenAI-compatible server,
   but local inference is not yet certified on this platform.
@@ -146,17 +153,23 @@ requests can cost money; nothing is sent to a model before you approve it.
 
 ### Easy install (recommended)
 
-Put the beta kit files in one folder, open a terminal in that folder, and
-copy-paste this line:
+Open a terminal and copy-paste this single command:
 
-```bash
-bash install.sh
+```sh
+(f=$(mktemp) && trap 'rm -f "$f"' EXIT && curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/talvasconcelos/hermitcrab/releases/download/v0.2.0-beta.4/install.sh -o "$f" && sh "$f")
 ```
 
-The installer verifies the archive against `SHA512SUMS`, sets up a private
-Node.js runtime if one is not already available, installs HermitCrab under
-`~/.local`, adds it to your shell profile when needed, and opens the setup
-wizard. The full walkthrough is in
+The installer downloads the pinned release archive, verifies its SHA-512
+checksum, sets up a private Node.js runtime when Node.js 22.19+ with `npm` is not
+available, installs HermitCrab under `~/.local`, adds it to your shell profile
+when needed, and opens the setup wizard.
+
+To download manually, get `install.sh`, `hermitcrab-0.2.0-beta.4.tgz` and
+`SHA512SUMS` from the
+[v0.2.0-beta.4 release](https://github.com/talvasconcelos/hermitcrab/releases/tag/v0.2.0-beta.4),
+verify the archive with `sha512sum --check SHA512SUMS`, then run `bash install.sh`
+in that folder. You can also pass an HTTPS archive URL and its 128-character
+SHA-512 digest: `bash install.sh HTTPS_URL EXPECTED_SHA512`. The full walkthrough is in
 [Installation](docs/getting-started/installation.md).
 
 ### From source (advanced users and contributors)
@@ -219,9 +232,11 @@ HermitCrab is honest about its limits:
 - It is **not a secure vault**. Forgetting is suppression, not cryptographic
   erasure, and anyone with access to your operating-system account can read the
   workspace.
-- The **private beta is not yet publicly hosted**. Installing still needs the
-  beta kit from your inviter; there is no public download URL, no guided pairing
-  for phones and no macOS or Windows installer.
+- **Public beta is Linux only and starts fresh.** There is no import or
+  migration from the earlier Python version, no macOS or Windows installer and
+  no guided phone pairing. The installer supports x86_64 and arm64; desktop,
+  systemd and live channel or model compatibility are not certified for every
+  environment.
 - **Live model behaviour varies between providers and runs.** The repository's
   scripted checks and `hc-demo` prove the host rules, tool contracts and prompt
   content. Check important dates and assignments, and confirm saved details with

@@ -45,7 +45,7 @@ HermitCrab's documentation is part of the product, and user-facing behavior that
 
 - **Update the page that owns the behavior.** The published documentation lives in the package's `docs/` directory; the index and task-based entry points are in [docs/README.md](../README.md). Cross-link pages instead of duplicating an explanation.
 - **Keep the page contract.** Each page opens with its purpose, audience and outcome, and ends with a Next or Related section. Use relative links only. Do not invent commands, flags, menu names, URLs or screenshots.
-- **Label private-beta-only instructions** and keep them isolated in a blockquote so they can be removed at public release.
+- **Label beta limitations and untested paths** clearly instead of implying support for untested environments.
 - **Do not publish internal history**, private machine details or an unreleased plan. Public pages describe the product as it is.
 - **Check the links you touch.** Every relative target must exist. If you add a page, add it to the documentation index and confirm the final page map still links it.
 - **Unpublished notes stay unpublished.** Verification notes and internal fact files are not part of the product documentation, and public pages must not link to them.

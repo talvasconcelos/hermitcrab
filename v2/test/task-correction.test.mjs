@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -345,4 +352,90 @@ test('contact body and role corrections are atomic per record across restart', a
   assert.equal(reload.show(created.id).role, 'Operations lead');
   assert.equal(reload.show(created.id).id, created.id);
   assert.deepEqual(reload.show(another.id), beforeOther);
+});
+
+test('contact rename updates its title and file while preserving history and undo', async (t) => {
+  const root = fixture(t);
+  const store = new MemoryStore(new Workspace(root, 'alpha'));
+  const created = await callTool(store, 'person_profile', {
+    action: 'create',
+    name: 'Joana',
+    notes: 'Voluntária que vem às terças.',
+    role: 'voluntária',
+    aliases: ['Jo'],
+  });
+  assert.equal(created.status, 'created');
+  const people = new RecordStore(new Workspace(root, 'alpha'), 'people');
+  const before = people.show(created.id);
+  const updated = await callTool(store, 'person_profile', {
+    action: 'update',
+    id: created.id,
+    revision: before.revision,
+    name: 'Joana Lopes',
+    notes: 'Voluntária que vem às quartas.',
+    reason: 'Correção de nome e dia',
+  });
+  assert.equal(updated.status, 'updated');
+  assert.equal(updated.id, created.id);
+  const after = people.show(created.id);
+  assert.equal(after.title, 'Joana Lopes');
+  assert.equal(after.body, 'Voluntária que vem às quartas.');
+  assert.equal(after.role, 'voluntária');
+  assert.deepEqual(after.aliases, ['Jo']);
+  assert.equal(people.find(created.id).name, 'joana-lopes.md');
+  assert.equal(
+    existsSync(join(people.ws.identityRoot, 'people', 'joana.md')),
+    false,
+  );
+  const history = people.revisions(created.id);
+  assert.equal(history.revisions.length, 1);
+  assert.equal(history.revisions[0].body, 'Voluntária que vem às terças.');
+
+  const undone = people.undo(created.id);
+  assert.equal(undone.status, 'updated');
+  const restored = people.show(created.id);
+  assert.equal(restored.title, 'Joana');
+  assert.equal(restored.body, 'Voluntária que vem às terças.');
+  assert.equal(people.find(created.id).name, 'joana.md');
+
+  const renamed = await callTool(store, 'person_profile', {
+    action: 'update',
+    id: created.id,
+    revision: restored.revision,
+    name: 'Joana Lopes',
+    reason: 'Correção apenas do nome',
+  });
+  assert.equal(renamed.status, 'updated');
+  const renamedRecord = people.show(created.id);
+  assert.equal(renamedRecord.title, 'Joana Lopes');
+  assert.equal(renamedRecord.body, 'Voluntária que vem às terças.');
+  assert.equal(renamedRecord.role, 'voluntária');
+
+  for (const name of ['', 'x'.repeat(201), 'Joana\nLopes']) {
+    const refused = await callTool(store, 'person_profile', {
+      action: 'update',
+      id: created.id,
+      revision: renamedRecord.revision,
+      name,
+      reason: 'Invalid name check',
+    });
+    assert.match(String(refused), /invalid contact name/);
+    assert.equal(people.show(created.id).revision, renamedRecord.revision);
+  }
+
+  const another = await callTool(store, 'person_profile', {
+    action: 'create',
+    name: 'Maria',
+    notes: 'Outra pessoa.',
+  });
+  const duplicate = await callTool(store, 'person_profile', {
+    action: 'update',
+    id: created.id,
+    revision: renamedRecord.revision,
+    name: 'Maria',
+    reason: 'Duplicate name check',
+  });
+  assert.match(String(duplicate), /person already exists/);
+  assert.equal(people.show(created.id).title, 'Joana Lopes');
+  assert.equal(people.show(another.id).title, 'Maria');
 });

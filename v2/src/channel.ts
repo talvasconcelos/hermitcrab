@@ -54,6 +54,7 @@ import { changeSuppression, MemoryStore } from './memory/store.js';
 import { includesForgotten } from './pi/suppression.js';
 import {
   openRuntime,
+  type MemoryForgetProposal,
   type ReminderConfirmationProposal,
   type TaskLinkConfirmation,
   type TaskLinkPayload,
@@ -260,8 +261,8 @@ function replyText(
   const answer = !cutOff
     ? text
     : text
-      ? `${text}\n\nThis answer is incomplete: the model reached its output limit before finishing.`
-      : 'The model reached its output limit while reasoning and wrote no answer. Ask again with a narrower request.';
+      ? `${text}\n\nThe answer got cut off — say “continue” and I’ll finish it.`
+      : 'I got cut off while thinking and didn’t write an answer. Ask me to try again.';
   return [warning, answer].filter(Boolean).join('\n\n');
 }
 
@@ -598,6 +599,42 @@ export async function runGateway(
         payload,
       };
       addAction(route, action);
+      return { command: confirm, preview: previewText };
+    };
+  const proposeMemoryForget =
+    (route: string, authorize: () => void) =>
+    (proposal: MemoryForgetProposal): TaskLinkConfirmation => {
+      authorize();
+      if (!permitted(store.ws, 'memory:write'))
+        refuse('forgetting a saved record requires memory write permission');
+      if (proposal.identity !== ws.identity)
+        refuse('memory forget identity mismatch');
+      const current = new MemoryStore(ws).show(proposal.id);
+      if (current.revision !== proposal.revision)
+        refuse('record changed; inspect it again before forgetting');
+      const fact = `${current.title}\n${current.body.trim()}`;
+      if (
+        fact.length > 3000 ||
+        /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u.test(fact)
+      )
+        refuse(
+          'this record is too large or unsafe to preview in chat; review it in the local workspace',
+        );
+      const confirm = uniqueConfirm(16);
+      addAction(route, {
+        kind: 'forget',
+        id: current.id,
+        revision: current.revision,
+        confirm,
+        expires: clock() + 300000,
+      });
+      const previewText = [
+        'Forget this saved record? Confirmation required within five minutes; nothing is forgotten until you confirm.',
+        `Record: ${current.id} (revision ${current.revision})`,
+        fact,
+        'This hides it from recall and learning. Local history and a recoverable copy remain.',
+        `Send ${confirm} to forget or /cancel to discard.`,
+      ].join('\n\n');
       return { command: confirm, preview: previewText };
     };
   const handleMemoryAction = async (
@@ -1573,6 +1610,7 @@ export async function runGateway(
           p.route,
           guard,
         ),
+        proposeMemoryForget: proposeMemoryForget(p.route, guard),
         ...(ch?.sendFile
           ? {
               sendFile: async (file: MarkdownFile, resource: () => void) => {
@@ -1984,6 +2022,7 @@ export async function runGateway(
       localRoute(ws),
       authorizeLocal,
     ),
+    proposeMemoryForget: proposeMemoryForget(localRoute(ws), authorizeLocal),
   };
   const readSession = () => {
     const raw = json(sessionPath, 4096);
@@ -2297,7 +2336,9 @@ export async function runGateway(
         const answer = replyText(messages, result.warning);
         reply({
           type: 'reply',
-          text: answer || 'No text reply; inspect the session history.',
+          text:
+            answer ||
+            'I couldn’t finish that reply. Tell me how you want me to continue.',
           messages,
           receipt: result.receipt,
           session: ref,
@@ -2466,7 +2507,7 @@ export async function runGateway(
       reply({ type: 'reply', text: message, session: request.ref });
       return;
     }
-    if (/^\/confirm(?:\s|$)/u.test(localText)) {
+    if (localText === '/undo' || /^\/confirm(?:\s|$)/u.test(localText)) {
       const reader = await openRuntime(store, undefined, clock);
       let pending;
       let handled;
@@ -2569,7 +2610,9 @@ export async function runGateway(
       );
       reply({
         type: 'reply',
-        text: answer || 'No text reply; inspect the session history.',
+        text:
+          answer ||
+          'I couldn’t finish that reply. Tell me how you want me to continue.',
         messages,
         receipt: result.receipt,
         session: scopeOf(ws) + conversation,

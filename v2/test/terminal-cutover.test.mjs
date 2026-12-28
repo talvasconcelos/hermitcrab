@@ -231,8 +231,11 @@ test(
     const frames = f.terminal([
       { command: '/help', expect: 'approve a pending proposal' },
       { command: '/confirm deadbeef', expect: 'No matching confirmation' },
+      { command: '/undo', expect: 'No matching memory action' },
     ]);
     assert.match(frames[1], /\/confirm/);
+    assert.match(frames[1], /\/undo/);
+    assert.match(frames[3], /No matching memory action/);
     assert.match(frames[1], /approve a pending proposal/);
     assert.match(frames[2], /No matching confirmation/);
     assert.doesNotMatch(frames[2], /Unknown command \/confirm/);

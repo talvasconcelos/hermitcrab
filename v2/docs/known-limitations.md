@@ -8,26 +8,27 @@ These are descriptions of the current product, not promises about later releases
 
 ## Platform and installation
 
-- **Linux only.** macOS and Windows are not supported. The installer refuses a
-  non-Linux platform. Locking, local sockets and file permissions are tested on Linux.
+- **Linux only.** This public beta supports recent 64-bit Linux on x86_64 and
+  arm64. macOS and Windows are not supported. The installer refuses a non-Linux
+  platform. Locking, local sockets and file permissions are tested on Linux.
 - **No Docker support.** There is no supported container image or Compose setup.
-- **No public download.** Public download hosting is not configured, so a normal
-  user cannot yet install from a public link. A private-beta tester installs from a
-  kit (`install.sh`, `SHA512SUMS` and the built archive) with one copy-pasted
-  command, or from an HTTPS URL plus its 128-character SHA-512 digest.
-- **Node.js 22.19+ with `npm` runs the program, and util-linux `flock` is
-  required.** The kit installer downloads a verified private Node.js 24.16.0
-  runtime when a suitable Node.js is missing, so manual Node.js setup is optional.
-  Minimal systems that lack `flock`, `tar` or `gzip` are still refused; downloading
-  Node.js also needs `curl` or `wget`.
+  Container checks do not establish desktop, systemd, live channel or model
+  compatibility in every environment.
+- **Public beta starts fresh.** Install from the pinned release one-line command
+  or manual download and checksum verification. There is no migration from the
+  earlier Python product: move the old `~/.hermitcrab` folder aside and start
+  setup with the original path vacant. See
+  [Installation](getting-started/installation.md).
+- **Install prerequisites.** The installer needs `curl` for the one-line
+  command, util-linux `flock`, `tar`, `gzip` and about 1 GB of free disk space.
+- **Node.js 22.19+ with `npm` runs the program.** The installer uses an existing
+  Node.js 22.19+ with `npm`, or downloads a verified private Node.js 24.16.0
+  runtime for x86_64 or arm64 when a suitable Node.js is missing, so manual
+  Node.js setup is optional. Minimal systems that lack `flock`, `tar` or `gzip`
+  are still refused; downloading Node.js also needs `curl` or `wget`.
 - **Version and build stamp.** `hc --version` (or `hc version`) prints the
   installed build stamp; `--json` returns `{version, build}`. The same stamp is
   stored in `dist/build.json`, and the release number is in `package.json`.
-
-> **Private beta only:** installation instructions for testers are kept in
-> [Installation](getting-started/installation.md) and on the
-> [troubleshooting](troubleshooting.md) page. They will be removed or replaced when
-> public distribution exists.
 
 **Meanwhile:** run HermitCrab on a Linux machine, a Linux VM or a Linux server
 under a dedicated account. Do not expect a macOS or Windows install to work, even
@@ -38,11 +39,11 @@ if the code builds.
 - **Hosted models need your own provider account.** HermitCrab does not include a
   bundled model, free inference or a subscription. You sign in with a provider or
   run a compatible model server yourself, and you pay the provider for usage.
-- **Beta testing covers a subset of Pi models.** HermitCrab supports the full range of models available through Pi. The beta matrix uses
-  OpenRouter with `deepseek/deepseek-v4.1-flash` or
-  `thinkingmachines/inkling-2-mini`. Other providers and model IDs appear in
-  `hc provider list` but are not certified on this platform, and provider
-  behaviour can change without notice.
+- **Choose any model available through Pi.** Model capabilities, tool
+  reliability and costs vary. The beta acceptance matrix uses OpenRouter with
+  `deepseek/deepseek-v4.1-flash` or `thinkingmachines/inkling-2-mini`; other
+  providers and model IDs appear in `hc provider list` but are not certified on
+  every environment, and provider behaviour can change without notice.
 - **Local inference is supported in code but not certified.** A loopback
   OpenAI-compatible server works in principle, and setup asks you to confirm it
   does not forward requests. HermitCrab cannot prove that a server runs offline,
@@ -230,7 +231,7 @@ account, and ask for the work in a single clear turn when it needs several tools
 | Something to happen later | A reminder or a scheduled read-only report. |
 | Real separation between people | Separate OS accounts or machines. |
 | Offline inference | A local model server you validated yourself; it is not certified. |
-| A public installer | Wait for public distribution; private-beta archives are manual. |
+| A macOS or Windows install | Use a Linux machine or VM; this beta has no macOS or Windows installer. |
 | Voice or email | Use another tool; HermitCrab does not connect to these. |
 | More than one model at once | Run work in sequence; the gateway serializes model jobs. |
 

@@ -62,7 +62,7 @@ The safest local way to find it:
 
 The value is a plain number, for example `987654321`, not an `@username` and not a phone number. A username will not work in setup.
 
-If you cannot find `result.json`, cannot open it, or the field is missing, ask the person who invited you to the beta to help you find your numeric ID. Do not post your ID, phone number, export or account details publicly, and do not paste your account into an unknown bot or website. The numeric ID is less sensitive than a token, but it identifies your account.
+If you cannot find `result.json`, cannot open it, or the field is missing, check Telegram's export instructions or ask for help in the project issue tracker without posting your ID, phone number, export or account details publicly. Do not paste your account into an unknown bot or website. The numeric ID is less sensitive than a token, but it identifies your account.
 
 ### Why the numeric ID is required
 
@@ -82,7 +82,7 @@ The command may first run the normal model and time-zone questions if the worksp
 Create a dedicated bot with @BotFather in Telegram and keep its token private.
 Stop any other poller and remove any webhook for this bot.
 Only the numeric user ID you enter here can DM this assistant; usernames are not IDs.
-Find your own numeric ID with the Telegram Desktop export method in Step 2, or ask the person who invited you to the beta to help.
+Find your own numeric ID with the Telegram Desktop export method in Step 2, or ask for help in the project issue tracker.
 ```
 
 If this is your first bot, the poller and webhook lines do not apply yet; they matter only if you or another service has used this bot before.

@@ -284,7 +284,12 @@ test('task deadlines and priority survive save, list, show and overview', (t) =>
   refused(
     root,
     ['save', 'facts', 'Tea', 'Earl grey', '--due', 'tomorrow'],
-    /apply to tasks and goals/,
+    /due applies only to tasks and goals/,
+  );
+  refused(
+    root,
+    ['save', 'facts', 'Tea priority', 'Earl grey', '--priority', 'p2'],
+    /priority applies only to tasks and goals/,
   );
 });
 
@@ -422,10 +427,7 @@ test('the prompt carries bounded relevant memory and the behavioral baseline', (
   assert.match(prompt, /Help first/);
   assert.match(prompt, /Do not expose tool deliberation/);
   assert.match(prompt, /Use the tools for exact reads and requested changes/);
-  assert.match(
-    prompt,
-    /Other record forgetting and restoration remain owner CLI controls/,
-  );
+  assert.match(prompt, /use memory_forget.*host asks the user to confirm/i);
   ok(root, [
     'save',
     'facts',
@@ -1011,6 +1013,7 @@ test('tool schemas are tightened, examples lead core descriptions, and routing s
     'journal_append',
     'scratchpad',
     'assistant_name',
+    'memory_forget',
     'file_send',
   ];
   t.mock.method(globalThis, 'fetch', async (_url, init) => {
@@ -1133,7 +1136,15 @@ test('tool schemas are tightened, examples lead core descriptions, and routing s
     ['remember', /use profile_manage/],
     ['memory_correct', /titlePolicy/],
     ['memory_correct', /session_read/],
+    ['memory_correct', /memory_forget/],
+    ['memory_correct', /general category word/],
     ['memory_recall', /check both title and body/],
+    ['memory_recall', /person_profile/],
+    ['memory_recall', /empty result is not proof/],
+    ['memory_recall', /alone or unaccompanied/],
+    ['profile_manage', /replaces the short Style line/],
+    ['reminder_create', /kind "calendar"/],
+    ['reminder_create', /kind "every" with seconds/],
     ['session_search', /never before saving a new fact/],
     ['reminder_create', /placeholder/],
     ['reminder_list', /include completed reminders/],
@@ -1156,6 +1167,10 @@ test('tool schemas are tightened, examples lead core descriptions, and routing s
     /Use remember for other durable context|Use memory_save for explicit|Next call profile_manage|to complete, cancel or reopen a task|For a broad what-do-you-remember|call reminder_list including completed|Use web_search only for explicit|pickup duty|supervision|travel time|To correct a contextual preference/,
   );
   assert.match(prompt.fixed, /use tool_search by name for a missing tool/);
+  assert.match(prompt.fixed, /After an empty recall, retry variants/);
+  assert.match(prompt.fixed, /alone or unaccompanied/);
+  assert.match(prompt.fixed, /replaces the Style line/);
+  assert.match(prompt.fixed, /general category word/);
 });
 
 test('the first request exposes only everyday tools', () => {

@@ -19,7 +19,7 @@ Two further layers are not "configuration" in this sense and are covered in [Cus
 
 The default workspace is `~/.hermitcrab` with identity `owner`. Pass `--workspace PATH` and `--identity ID` before the command to address another one, for example `hc --workspace ~/assistant --identity owner status`.
 
-> **Private beta:** public download hosting and a general installer are not available yet. This page assumes HermitCrab is already installed and `hc` runs. Installation is covered separately.
+> This page assumes HermitCrab is already installed and `hc` runs. Installation for the Linux public beta is covered separately.
 
 ## Precedence: which setting wins
 

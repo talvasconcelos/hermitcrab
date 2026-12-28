@@ -27,7 +27,12 @@ import {
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { MemoryStore } from '../dist/memory/store.js';
 import { openRuntime, prefixFor } from '../dist/pi/runtime.js';
-import { historyBytes, sessionView, sourceEntry } from '../dist/pi/sessions.js';
+import {
+  historyBytes,
+  readTranscriptEntry,
+  sessionView,
+  sourceEntry,
+} from '../dist/pi/sessions.js';
 import { sha, Workspace } from '../dist/workspace.js';
 
 const childHost = fileURLToPath(new URL('child.mjs', import.meta.url));
@@ -1294,6 +1299,31 @@ test('import approval binds the reviewed bytes and leaves changed bundles unappl
   );
   assert.equal(ok(target, 'restore', forgotten).status, 'restored');
   assert.ok(ok(target, 'recall', 'FORGOTTEN_CANARY').length);
+});
+
+test('session read distinguishes a whole-conversation ref from an invalid offset', async () => {
+  await assert.rejects(
+    readTranscriptEntry(
+      {},
+      {},
+      '448cede0-ec61-42b1-83c0-95bd861533a4:alpha:1',
+      0,
+      1,
+      () => true,
+    ),
+    /transcript entry reference.*whole-conversation/,
+  );
+  await assert.rejects(
+    readTranscriptEntry(
+      {},
+      {},
+      '448cede0-ec61-42b1-83c0-95bd861533a4:alpha:1:2',
+      -1,
+      1,
+      () => true,
+    ),
+    /offset must be a nonnegative integer/,
+  );
 });
 
 test('approval binds empty-destination import and the same reviewed buffer is parsed despite replacement', async (t) => {

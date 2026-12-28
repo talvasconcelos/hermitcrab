@@ -57,7 +57,7 @@ The revision of a record is the SHA-256 of its raw bytes. Corrections compare re
 
 Two things happen on every interactive turn.
 
-**The assistant can search explicitly.** `memory_recall`, `memory_inspect`, `whats_left`, store tools and `session_search` are tools the model calls when it needs detail. Recall returns up to 10 records by default, ranked by bounded BM25 over Unicode-segmented title and body tokens with deterministic ties and an exact-key substring boost. Each returned record carries its full saved body, record ID, category, status and revision, plus a short excerpt anchored on the best-matching words for ranking and quick display. Search covers the live, unsuppressed Markdown in the current identity only. Retrieval folds case and accents for matching but keeps original text for evidence, suppression and IDs; it applies no number-word, exercise-synonym or stopword lists. Because wording and morphology are not guessed by the host, the model may pass up to five short local query variants (for example another word, script or inflection) to `memory_recall`; they are searched together on the local snapshot and never sent elsewhere. Without variants, raw lexical recall still works. Prompt context requires stronger overlap than a single weak body or title word, while a short follow-up can reuse the previous query.
+**The assistant can search explicitly.** `memory_recall`, `memory_inspect`, `whats_left`, store tools and `session_search` are tools the model calls when it needs detail. Recall returns up to 10 records by default, ranked by bounded BM25 over Unicode-segmented title and body tokens with deterministic ties and an exact-key substring boost. Each returned record carries its full saved body, record ID, category, status and revision, plus a short excerpt anchored on the best-matching words for ranking and quick display. Search covers the live, unsuppressed Markdown in the current identity only. Retrieval folds case and accents for matching but keeps original text for evidence, suppression and IDs; it applies no number-word, exercise-synonym or stopword lists. Because wording and morphology are not guessed by the host, the model may pass up to five short local query variants (for example another word, script or inflection) to `memory_recall`; they are searched together on the local snapshot and never sent elsewhere. Without variants, raw lexical recall still works; an empty result returns a retry hint and a bounded list of recent fact titles so the model tries broader or alternate wording instead of treating one miss as absence. Prompt context requires stronger overlap than a single weak body or title word, while a short follow-up can reuse the previous query.
 
 **The host also injects a bounded snapshot.** Before the model sees the turn, HermitCrab builds "persistent context" from the current identity and clips it to a byte budget. The snapshot contains:
 
@@ -163,12 +163,13 @@ runs one model job at a time. Sleep is eligible only after 30 minutes without
 activity, at most once per identity per local day, including manual `hc tick`.
 Manual ticks and the gateway share the same local-day reservation. Inputs combine
 settled chat turns, tool failures or corrections, relevant changed notes and the day
-context under local labels; already saved evidence, forgotten content, secrets and
-other identities are excluded. Credential filtering matches structural formats and
+context under local labels; current profiles and saved notes are supplied so Sleep
+omits duplicate facts and style entries, while already saved sentences, forgotten
+content, secrets and other identities are excluded. Credential filtering matches structural formats and
 opaque-looking tokens; an unlabeled secret written as ordinary prose cannot be
 reliably recognized and relies on Sleep's model route consent and your suppression
 controls. Empty, unchanged, dismissed and ineligible work makes no request. The request has a 24,000-character input cap, 16,384 output tokens
-and a 90-second timeout; a failed or uncertain send is never retried automatically.
+and a 240-second timeout; a failed or uncertain send is never retried automatically.
 Late and missed work is carried forward oldest first and journal output is labelled
 as a partial day. Options are resolved as described in [Models and providers](models-and-providers.md).
 A pinned local model never falls back to a hosted one, and legacy extraction,
@@ -269,7 +270,7 @@ To stop Sleep without deleting anything, run `hc config set background.sleep --o
 ## What learning costs
 
 - Chat-time capture through `remember` is part of the current turn's model request; there is no extra after-reply model call.
-- Sleep makes at most one model request per identity per local day after 30 idle minutes, shared by manual `hc tick` and the gateway. Its input is capped at 24,000 characters, output at 16,384 tokens, and elapsed time at 90 seconds. Sleep requests low reasoning when supported. Lower model limits still apply.
+- Sleep makes at most one model request per identity per local day after 30 idle minutes, shared by manual `hc tick` and the gateway. Its input is capped at 24,000 characters, output at 16,384 tokens, and elapsed time at 240 seconds. Sleep requests low reasoning when supported. Lower model limits still apply.
 - A hosted Sleep model bills that provider's usage; `--default` inherits a hosted chat model, while `--off` guarantees no Sleep requests. Legacy `extraction`/`reflection`/`journal` settings never run.
 
 HermitCrab does not publish prices, keep an aggregate spend or token report, or provide a budget cap; your provider's own dashboard is the authority for usage and charges. Use `hc status` before enabling a hosted job to confirm its destination and model. The only detailed usage output is the debug `hc turn ...` command, which reports one turn and requires the gateway stopped.

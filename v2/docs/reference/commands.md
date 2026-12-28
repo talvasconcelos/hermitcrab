@@ -119,7 +119,7 @@ Notes:
 | Command | What it does | Gateway |
 | --- | --- | --- |
 | `--version` / `version` | Print the installed build stamp; `--json` returns `{version, build}` without reading workspace state. | Read only |
-| `status [ID VALUE]` | With no arguments, print the runtime diagnostic report (workspace, model, Sleep destination, last Sleep diagnosis and next eligibility, sessions, reminders, gateway, receipts). With two arguments, update one record's lifecycle status, like `status ID VALUE` above. | Read only / stop for the mutation |
+| `status [ID VALUE]` | With no arguments, print the runtime diagnostic report (workspace, model, Sleep destination, last Sleep diagnosis and next eligibility, sessions, reminders, gateway, channel receipts). With two arguments, update one record's lifecycle status, like `status ID VALUE` above. | Read only / stop for the mutation |
 | `doctor` | Run actionable checks for workspace validity, owner, model, provider auth, hosted consent, identity state, gateway configuration, local socket, queued sends, session database, audit trail and vault tidiness. It never sends a model request and prints no secrets. | Read only |
 | `model list` | List named models with provider, model ID, default, selection and supported-release flags. | Read only |
 | `model show NAME` | Show a model and its tuning overrides. | Read only |
@@ -146,7 +146,7 @@ Notes:
 | `profile name NAME [STYLE]` | Set the assistant's name and optional style. | Stop it first |
 | `profile correct TARGET ID REVISION BULLET` | Replace one learned profile item. | Stop it first |
 | `profile reject\|forget\|restore TARGET ID REVISION` | Reject, forget or restore one learned profile item. Rejection also suppresses its source memory. | Stop it first |
-| `onboarding status` | Show onboarding progress counters. | Read only |
+| `onboarding status` | Show turns and distinct conversations since onboarding began or resumed. Legacy extraction counters do not track Sleep or profile writes. Check `hc profile review` for sourced entries. | Read only |
 | `onboarding pause\|resume\|complete\|reset` | Control onboarding without deleting profile or memory data. | Stop it first |
 
 `config show --json` prints the same report as JSON. `doctor --json` prints `{"ok":boolean,"checks":[...]}`. `model list --json`, `provider list --json`, `channels status --json` and `audit list --json` print arrays.
@@ -166,7 +166,7 @@ Sleep      no default model; no attempts yet; pending evidence 0 turns/0 notes/0
 Sessions   none
 Reminders  0 active
 Gateway    local terminal only; socket absent
-Receipts   0
+Channel receipts 0
 ```
 
 HermitCrab does not keep an aggregate spend or token report. `hc status --json` includes the last Sleep admission's `reason`, `model`, `usage`, `applied` changes, `pendingEvidence` and `nextEligibility` under `sleep`, while `background` remains the destination string; the human report adds one `Sleep` line. Your provider's own dashboard is the authority for usage and charges. The debug `hc turn ...` command reports usage for that one turn and requires the gateway stopped; it is not a spend report.
@@ -190,7 +190,7 @@ Approvals expire after one hour and are bound to the workspace, identity, action
 
 An archive is one JSON file scoped to a single identity, not a directory and not a whole-workspace backup. Export it to a path outside the workspace. Import it only into a workspace with the same identity: the bundle must come from a different workspace, and the import refuses session origins that already exist in the destination. In an empty destination the identity's records are replaced by the bundle. In a non-empty destination, identical content is unchanged, new files are additions, and any difference in a record or its suppression state is a conflict that leaves the destination untouched. Additions need an owner approval: run `hc approve import PATH`, then repeat `hc archive import PATH TOKEN`.
 
-> **Private beta:** the installer and channel setup are distributed through the private beta. Read the installation and channel pages for the supported route rather than inventing download or bot steps.
+> **Public beta:** use the pinned Linux release installer or manual checksum-verified download for installation, and follow the channel setup pages rather than inventing download or bot steps.
 
 ## Interactive terminal commands
 
@@ -206,6 +206,8 @@ These are typed inside `hc chat`, not after `hc`. A line starting with `/` is tr
 | `/profile show [TARGET]` | Show the profile target's revision, learned items and forgotten items as JSON. |
 | `/profile correct TARGET ID REVISION BULLET` | Correct one learned profile item. |
 | `/profile reject\|forget\|restore TARGET ID REVISION` | Reject, forget or restore one learned profile item. |
+| `/confirm TOKEN` | Approve the proposal shown in this chat. For a memory, check the exact fact first. |
+| `/undo` | Restore the last confirmed forget within five minutes, before opening another conversation or restarting the gateway. For later recovery use `hc restore ID`. |
 | `/status` | Reprint the model and gateway status line. |
 | `/exit` (also `/quit`) | Leave chat and restore the previous screen. The gateway keeps running. |
 
@@ -223,9 +225,9 @@ These are typed in the bound Telegram or Nostr private chat. Reply quoting and f
 | `/review [N]` | Preview pending memory suggestion N (1–100) and its exact decision commands. |
 | `/review N 1\|2\|3` | Replace, keep both or dismiss the previewed suggestion; N must match the preview. |
 | `/forget PHRASE` | Review a single matching fact and print a `/confirm` command valid for five minutes. |
-| `/confirm CODE` | Execute the reviewed forget action or a pending task-link proposal. The token is single-use and bound to this chat for five minutes. An edited fact or changed task needs a fresh preview. |
-| `/cancel` | Cancel a pending memory action, review preview or task-link proposal. |
-| `/undo` | Restore a fact forgotten earlier in this chat within five minutes. |
+| `/confirm CODE` | Execute a reviewed forget action, a model-requested memory-forget proposal or a pending task-link proposal. The token is single-use and bound to this chat for five minutes. An edited fact or changed task needs a fresh preview. |
+| `/cancel` | Cancel a pending memory action, memory-forget proposal, review preview or task-link proposal. |
+| `/undo` | Restore a fact within five minutes of confirming a forget in this chat. Do this before starting another chat or restarting the gateway. |
 | `/new` | Start a fresh conversation and keep history. |
 | `/model [NAME]` | List named models or move this chat to a fresh conversation on another model. Selection requires the owner identity. |
 

@@ -270,26 +270,83 @@ test('verifies successful writes and honest denied writes with receipts', async 
   assert.ok(!store.recall('cocoa').length);
 });
 
-test('Pi stops repeated invalid retention calls before another request', async (t) => {
+test('Pi steers after repeated invalid retention calls instead of stopping silently', async (t) => {
   const store = fixture(t);
   const baseline = store.list('facts');
   let requests = 0;
-  mockByPrompt(t, () =>
-    ++requests > 2
-      ? sse('Unexpected retry')
-      : sse(
-          {
-            tool: 'remember',
-            args: {},
-          },
-          'tool_calls',
-        ),
-  );
+  let steerSeen = '';
+  mockByPrompt(t, (request) => {
+    if (++requests <= 2)
+      return sse(
+        {
+          tool: 'remember',
+          args: {},
+        },
+        'tool_calls',
+      );
+    steerSeen = JSON.stringify(request.messages);
+    return sse('I could not save that. Tell me what to try instead.');
+  });
   const result = await turn(store, 'Prefiro chá.');
-  assert.equal(requests, 2);
+  assert.equal(requests, 3);
+  assert.match(steerSeen, /The same tool call already failed/);
+  assert.equal(result.status, 'done');
+  assert.match(result.answer[0].content[0].text, /could not save/);
+  assert.equal(result.receipt, 'Not saved.');
+  assert.deepEqual(store.list('facts'), baseline);
+});
+
+test('Pi stops repeated invalid retention calls after the steer is ignored', async (t) => {
+  const store = fixture(t);
+  const baseline = store.list('facts');
+  let requests = 0;
+  mockByPrompt(t, () => {
+    requests++;
+    return sse(
+      {
+        tool: 'remember',
+        args: {},
+      },
+      'tool_calls',
+    );
+  });
+  const result = await turn(store, 'Prefiro chá.');
+  assert.equal(requests, 3);
   assert.equal(result.status, 'done');
   assert.equal(result.receipt, 'Not saved.');
   assert.deepEqual(store.list('facts'), baseline);
+});
+
+test('Pi allows a changed successful write to complete after steering', async (t) => {
+  const store = fixture(t);
+  const baseline = store.list('facts').length;
+  let requests = 0;
+  const replies = [
+    () => sse({ tool: 'remember', args: {} }, 'tool_calls'),
+    () => sse({ tool: 'remember', args: {} }, 'tool_calls'),
+    () =>
+      sse(
+        { tool: 'remember', args: { sentence: 'Prefiro chá.' } },
+        'tool_calls',
+      ),
+    () => sse('Salvei que você prefere chá.'),
+  ];
+  mockByPrompt(t, () => {
+    const reply = replies[requests++];
+    assert.ok(reply, `unexpected request ${requests}`);
+    return reply();
+  });
+  const result = await turn(store, 'Prefiro chá.');
+  assert.equal(requests, 4);
+  assert.equal(result.status, 'done');
+  assert.equal(result.receipt, 'Saved.');
+  assert.match(result.answer[0].content[0].text, /Salvei que você prefere chá/);
+  const reopened = new MemoryStore(new Workspace(store.ws.root, 'alpha'));
+  const facts = reopened.list('facts');
+  assert.equal(facts.length, baseline + 1);
+  assert.ok(
+    facts.some(({ id }) => reopened.show(id).body.includes('Prefiro chá.')),
+  );
 });
 
 test('profile creation returns a status and does not taint the next save', async (t) => {

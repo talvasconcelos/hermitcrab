@@ -2748,7 +2748,7 @@ if (process.argv[2] === '--crash-sleep') {
     );
   });
 
-  test('records attempts, usage and enforces 90s, output and input bounds', async (t) => {
+  test('records attempts, usage and enforces 240s, output and input bounds', async (t) => {
     const root = await fixture(t);
     writeModels(root, (value) => {
       value.models = { local: localRef };
@@ -2763,9 +2763,9 @@ if (process.argv[2] === '--crash-sleep') {
       Date.parse('2026-12-14T18:00:00Z'),
     );
     const original = AbortSignal.timeout;
-    let timeoutMs;
+    const timeouts = [];
     t.mock.method(AbortSignal, 'timeout', (ms) => {
-      timeoutMs = ms;
+      timeouts.push(ms);
       return original.call(AbortSignal, ms);
     });
     const requests = [];
@@ -2800,7 +2800,8 @@ if (process.argv[2] === '--crash-sleep') {
       ),
       { sleep: 'complete' },
     );
-    assert.equal(timeoutMs, 90_000);
+    assert.ok(timeouts.includes(240_000), JSON.stringify(timeouts));
+    assert.ok(!timeouts.includes(90_000), JSON.stringify(timeouts));
     const request = requests[0];
     assert.equal(request.tools, undefined);
     assert.ok((request.max_completion_tokens ?? request.max_tokens) <= 2048);

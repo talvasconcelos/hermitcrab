@@ -218,7 +218,7 @@ test('chat creates only sourced profile entries, within the cap and independentl
     create(`${retrieved} <!-- memory:fake -->`),
   ]);
   assert.ok(read.includes(retrieved));
-  assert.equal(JSON.parse(read).titlePolicy, 'fixed');
+  assert.equal(JSON.parse(read).titlePolicy, 'editable');
   assert.match(system, /Check Assistant profile.*before asking/i);
   assert.match(system, /never guess a time zone conversion/i);
   assert.match(system, /For permission or approval changes/);
@@ -497,4 +497,40 @@ test('two fresh workspaces meet independently and keep one relationship across s
   const returning = await ask(a, 'Hi again');
   assert.match(returning, /Pebble/);
   assert.doesNotMatch(returning, /just hatched/i);
+});
+
+test('a new Assistant voice preference replaces the conflicting short Style line', async (t) => {
+  t.mock.method(console, 'log', () => {});
+  const root = mkdtempSync(join(tmpdir(), 'hc-style-replace-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  assert.equal(
+    await main(
+      ['--workspace', root, '--identity', 'alpha', 'init'],
+      undefined,
+      clock,
+    ),
+    0,
+  );
+  const ws = new Workspace(root, 'alpha');
+  const store = new MemoryStore(ws);
+  const onboarding = new Onboarding(ws, clock);
+  onboarding.name('Clover', 'Warm and concise');
+  const style =
+    'Calm and practical. Keep replies plain and steady; when planning, use short checklists and call out uncertainties.';
+  const source = `pi:${ws.binding.workspace}:alpha:3:10`;
+  const fact = await store.create({
+    category: 'facts',
+    title: style,
+    body: style,
+    source,
+  });
+  onboarding.promote('IDENTITY.md', store, fact.id, source, style);
+  const text = readFileSync(join(ws.identityRoot, 'IDENTITY.md'), 'utf8');
+  assert.match(text, /^Name: Clover$/m);
+  assert.doesNotMatch(text, /^Style:/m);
+  assert.ok(text.includes(style));
+  assert.equal(identityLabels(text).style, undefined);
+  const guide = instructions(ws, clock).fixed;
+  assert.ok(guide.includes(style));
+  assert.doesNotMatch(guide, /Warm and concise/);
 });
