@@ -274,7 +274,6 @@ export async function createEncryptedBackup(
       linkSync(output, destination);
     } finally {
       data.destroy();
-      archive.destroy();
     }
   } finally {
     rmSync(stage, { recursive: true, force: true });
@@ -374,28 +373,23 @@ export async function restoreBackup(
         const archive = await decrypter.decrypt(
           Readable.toWeb(sealed) as ReadableStream<Uint8Array>,
         );
-        await pipeline(
-          archive,
-          async function* (chunks) {
-            for await (const chunk of chunks) yield Buffer.from(chunk);
+        await extract({
+          input: archive,
+          cwd: stage,
+          strict: true,
+          preserveOwner: false,
+          umask: 0o077,
+          filter: (path, entry) => {
+            if (
+              path.startsWith('/') ||
+              path.split('/').includes('..') ||
+              !('type' in entry) ||
+              !['File', 'Directory'].includes(entry.type)
+            )
+              refuse('unsupported encrypted backup archive entry');
+            return true;
           },
-          extract({
-            cwd: stage,
-            strict: true,
-            preserveOwner: false,
-            umask: 0o077,
-            filter: (path, entry) => {
-              if (
-                path.startsWith('/') ||
-                path.split('/').includes('..') ||
-                !('type' in entry) ||
-                !['File', 'Directory'].includes(entry.type)
-              )
-                refuse('unsupported encrypted backup archive entry');
-              return true;
-            },
-          }),
-        );
+        });
       } catch (error) {
         if (error instanceof Refusal) throw error;
         refuse(

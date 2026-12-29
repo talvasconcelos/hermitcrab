@@ -199,7 +199,7 @@ Dependencies are pinned exactly, with no ranges, and `package-lock.json` is comm
 
 | Group | Pinned versions |
 | --- | --- |
-| Pi family | `@earendil-works/pi-durable`, `pi-ai`, `pi-coding-agent`, `pi-mcp`, `pi-schema`, `pi-tui`, `chord` at `1.11.0` |
+| Pi family | `@earendil-works/pi-durable`, `pi-ai`, `pi-coding-agent`, `pi-mcp`, `pi-schema`, `pi-tui`, `chord` at `1.12.0` |
 | Runtime libraries | `age-encryption` 0.3.1, `nostr-tools` 2.26.1, `tar` 7.5.24, `yaml` 2.9.1 |
 | Development | `typescript` 7.0.2, `prettier` 3.10.1, `@types/node` 22.20.7 |
 

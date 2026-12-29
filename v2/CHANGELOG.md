@@ -24,6 +24,8 @@ Start fresh. Both versions use `~/.hermitcrab`. Stop the old gateway and service
 
 ### Reliability fixes
 
+- Updated Pi to 1.12.0 and upgraded the archive and WebSocket dependencies.
+  Encrypted backups created with the earlier archive version remain restorable.
 - Repeated identical failing tool calls now send the model a steering message
   once. A changed call that succeeds completes normally instead of triggering a
   stale failure stop, the whole-turn ceiling still applies, and repeating the
