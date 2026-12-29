@@ -973,6 +973,7 @@ export class MemoryStore {
     }));
     return {
       id,
+      refs: () => sources(fact.raw),
       category: fact.category,
       title: fact.title,
       revision: fact.revision,

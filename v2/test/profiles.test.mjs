@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { syncBuiltinESMExports } from 'node:module';
 import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
+  unlinkSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -86,7 +90,7 @@ async function fixture(t, initOptions = ['--empty']) {
   };
   mkdirSync(join(root, 'identities', 'beta'));
   writeFileSync(config, JSON.stringify(value, null, 2) + '\n');
-  return { root };
+  return { root, cli };
 }
 
 const auditEvents = (ws) => {
@@ -629,3 +633,131 @@ test('provenance admits complete English and CJK sentences, not fragments or quo
   for (const [source, evidence, accepted] of cases)
     assert.equal(sourceSentence(source, evidence), accepted, source);
 });
+
+for (const reversal of ['undo', 'forget']) {
+  test(`review keeps absorbed profile evidence across reopen and ${reversal}`, async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: at });
+    let next = 0;
+    const ids = t.mock.method(
+      crypto,
+      'randomUUID',
+      () => `10000000-0000-4000-8000-${String(++next).padStart(12, '0')}`,
+    );
+    syncBuiltinESMExports();
+    t.after(() => {
+      ids.mock.restore();
+      syncBuiltinESMExports();
+    });
+    const { root, cli } = await fixture(t);
+    const ws = new Workspace(root, 'alpha');
+    const store = new MemoryStore(ws);
+    const user = join(ws.identityRoot, 'USER.md');
+    const identity = join(ws.identityRoot, 'IDENTITY.md');
+    writeFileSync(user, '## Onboarding Insights\n- Café curto.\n');
+    writeFileSync(identity, 'Name: Cove\n');
+    const source = `pi:${ws.binding.workspace}:alpha:1:42`;
+    const body = 'Chamo-me Ana.';
+    const a = await store.create({
+      category: 'facts',
+      title: 'Name: Ana',
+      body,
+      source,
+    });
+    const b = await store.create({
+      category: 'facts',
+      title: 'Ofício',
+      body: 'Faço cerâmica.',
+      source: 'owner:fixture',
+    });
+    assert.equal(
+      new Onboarding(ws, clock).promote(
+        'USER.md',
+        store,
+        a.id,
+        source,
+        body,
+        'Name',
+      ),
+      'created',
+    );
+    const read = async (...args) => {
+      const result = await cli(['profile', ...args]);
+      assert.equal(result.code, 0, result.error);
+      return result.lines[0];
+    };
+    const before = await read('review', 'USER.md');
+    const cited = before.items.find((item) => item.source);
+    assert.deepEqual(cited.source, { id: a.id, refs: [source] });
+    assert.equal(cited.bullet, '- Name: Ana');
+    assert.ok(before.items.some((item) => item.bullet === '- Café curto.'));
+    const merged = await store.consolidate({
+      participants: [a, b].map(({ id, revision }) => ({ id, revision })),
+      survivor: b.id,
+      preserveAll: true,
+    });
+    assert.equal(merged.id, b.id);
+    assert.deepEqual(merged.archived, [a.id]);
+    const reopened = new MemoryStore(new Workspace(root, 'alpha'));
+    assert.deepEqual(
+      reopened.recall('Ana').map((row) => row.id),
+      [b.id],
+    );
+    assert.throws(() => reopened.provenance(a.id), /fact not found/);
+    const files = () =>
+      [user, identity].map((path) => readFileSync(path, 'utf8'));
+    const snapshot = files();
+    const both = await read('review');
+    assert.deepEqual(
+      both.find((row) => row.target === 'USER.md'),
+      before,
+    );
+    assert.deepEqual(await read('review', 'USER.md'), before);
+    assert.deepEqual(
+      await read('review', 'IDENTITY.md'),
+      both.find((row) => row.target === 'IDENTITY.md'),
+    );
+    assert.deepEqual(
+      (await read('show')).items,
+      before.items.map(({ source, ...item }) => item),
+    );
+    assert.deepEqual(files(), snapshot);
+    const foreign = new Workspace(root, 'beta');
+    writeFileSync(join(foreign.identityRoot, 'USER.md'), snapshot[0]);
+    assert.throws(
+      () => new MemoryStore(foreign).showSource(a.id),
+      /fact not found/,
+    );
+    const hidden = async (slug) => {
+      const result = await cli(['profile', 'review', 'USER.md'], slug);
+      assert.equal(result.code, 0, result.error);
+      assert.deepEqual(
+        result.lines[0].items.map((item) => item.bullet),
+        ['- Café curto.'],
+      );
+      assert.ok(!JSON.stringify(result.lines).includes(source));
+    };
+    await hidden('beta');
+    const archive = join(ws.identityRoot, 'memory', 'archive');
+    const path = join(
+      archive,
+      readdirSync(archive, { recursive: true }).find((name) =>
+        name.endsWith(`-${a.id}.md`),
+      ),
+    );
+    const original = readFileSync(path, 'utf8');
+    unlinkSync(path);
+    await hidden('alpha');
+    writeFileSync(path, original.replaceAll(a.id, 'invalid-id'));
+    await hidden('alpha');
+    writeFileSync(path, original);
+    if (reversal === 'undo') {
+      await reopened.undoMerge(merged.merge);
+      assert.deepEqual(reopened.provenance(a.id), [source]);
+    } else {
+      await reopened.forget(a.id);
+      await hidden('alpha');
+      await reopened.restore(a.id);
+    }
+    assert.deepEqual(await read('review', 'USER.md'), before);
+  });
+}
