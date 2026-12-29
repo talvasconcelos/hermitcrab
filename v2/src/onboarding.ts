@@ -989,7 +989,6 @@ export class Onboarding {
         ({ id, bullet }) => bullet !== undefined && !Object.hasOwn(removed, id),
       );
     if (review || args.action === 'inspect') {
-      const store = review && new MemoryStore(this.ws);
       return {
         target,
         revision,
@@ -998,8 +997,8 @@ export class Onboarding {
           return {
             id,
             bullet,
-            ...(memory && store
-              ? { source: { id: memory, refs: store.provenance(memory) } }
+            ...(memory
+              ? { source: { id: memory, refs: fact(memory)!.refs() } }
               : {}),
           };
         }),
