@@ -36,6 +36,20 @@ current.md
 spec/
 specs/
 *.spec.md
+/review_dec_9.md
+/MEMORY_REFACTOR_SUMMARY.md
+/MEMORY_SCHEMA_AUDIT.md
+/MANUAL_TESTING_LEARNING_QUALITY.md
+/QWEN_NOSTR_REFERENCE.md
+/v2/docs/beta-live-replay-report.md
+/poc/results/
+/v2/evidence/
+/v2/docs-internal/
+/v2/verify/README.md
+/v2/verify/history.tsv
+/v2/verify/ledger.tsv
+/v2/verify/mutation/
+/v2/verify/red/
 
 CODEX_AUDIT
 .opencode/

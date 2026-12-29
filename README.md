@@ -32,7 +32,7 @@ delete it only if you intend to lose its contents). Start setup with the origina
 path vacant. Never run both gateways on the same accounts.
 
 To roll back, stop the beta, move its workspace aside, and restore the old folder
-and Python service. The [Python release instructions](https://github.com/talvasconcelos/hermitcrab/blob/302de67098d003b04a78a142a285e571bc26db0a/README.md)
+and Python service. The [Python release instructions](https://github.com/talvasconcelos/hermitcrab/blob/legacy/python-main/README.md)
 remain available at the preserved Python revision.
 
 For source installation and development, see the [v2 README](v2/README.md).
