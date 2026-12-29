@@ -4,6 +4,13 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.ref_type }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -13,6 +20,8 @@ jobs:
         python-version: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v6
       - uses: actions/setup-python@v5
         with:
@@ -20,3 +29,35 @@ jobs:
       - run: uv sync --locked --extra dev
       - run: uv run ruff check hermitcrab tests
       - run: uv run pytest -q
+
+  typescript:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ["22.19.0", "24"]
+    defaults:
+      run:
+        working-directory: v2
+    env:
+      OPENROUTER_API_KEY: ""
+      HERMITCRAB_TELEGRAM_TOKEN: ""
+      HERMITCRAB_NOSTR_KEY_FILE: ""
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+          cache-dependency-path: v2/package-lock.json
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          /usr/bin/bwrap --unshare-net --ro-bind / / /bin/true
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run format:check
+      - run: npm test
